@@ -51,6 +51,70 @@
         return { currency, balance };
     }
 
+    async function testExtendedBalances() {
+        try {
+            const rawAuthData = localStorage.getItem("bynex_token");
+            if (!rawAuthData) {
+                log("Проверка расширенного баланса: токен не найден в localStorage.");
+                return;
+            }
+
+            let authData;
+            try {
+                authData = JSON.parse(rawAuthData);
+            } catch {
+                log("Проверка расширенного баланса: не удалось разобрать данные авторизации.");
+                return;
+            }
+
+            const token = authData && typeof authData.token === "string"
+                ? authData.token
+                : "";
+            if (!token) {
+                log("Проверка расширенного баланса: поле token не найдено.");
+                return;
+            }
+
+            const response = await fetch(
+                "https://bynex.io/trading/ru/api/balance/extended",
+                {
+                    method: "GET",
+                    headers: {
+                        "Accept": "application/json, text/plain, */*",
+                        "Authorization": "Bearer " + token
+                    },
+                    referrer: "https://bynex.io/trading/ru/wallets",
+                    mode: "cors",
+                    credentials: "include"
+                }
+            );
+
+            if (!response.ok) {
+                log("Проверка расширенного баланса: HTTP", response.status);
+                return;
+            }
+
+            const data = await response.json();
+            if (!Array.isArray(data)) {
+                log("Проверка расширенного баланса: неожиданный формат ответа.");
+                return;
+            }
+
+            const assets = data
+                .filter(item => ["BYN", "USD", "USDT"].includes(item.currency))
+                .map(item => ({
+                    currency: item.currency,
+                    balance: Number(item.balance),
+                    ordersAmount: Number(item.ordersAmount),
+                    total: Number(item.balance) + Number(item.ordersAmount)
+                }));
+
+            log("Проверка расширенного баланса: HTTP 200. Валюты:", assets);
+        } catch (error) {
+            console.error("[BYNEX Monitor] Ошибка проверки расширенного баланса:", error);
+        }
+    }
+
     async function sendWalletBalance() {
         const activeInstance = instance;
         if (!activeInstance || activeInstance.stopped) return;
@@ -161,6 +225,7 @@
 
         dispatchSessionActivity();
         sendWalletBalance();
+        testExtendedBalances();
 
         log("Bridge запущен. Перезагрузка страницы — каждые 10 минут.");
     }
