@@ -931,7 +931,6 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 if not isinstance(payload, dict) or not isinstance(payload.get("assets"), list):
                     raise ValueError("Ожидался список активов")
 
-                allowed = {"BYN", "USD", "USDT"}
                 received = {}
                 for item in payload["assets"]:
                     if not isinstance(item, dict):
@@ -939,8 +938,11 @@ class BynexHandler(SimpleHTTPRequestHandler):
                     currency = str(item.get("currency", "")).upper().strip()
                     balance = item.get("balance")
                     orders_amount = item.get("ordersAmount")
-                    if currency not in allowed or currency in received:
-                        raise ValueError("Неподдерживаемая или повторяющаяся валюта")
+                    if (
+                        not re.fullmatch(r"[A-Z0-9]{2,12}", currency)
+                        or currency in received
+                    ):
+                        raise ValueError("Некорректный или повторяющийся код валюты")
                     for value in (balance, orders_amount):
                         if (
                             isinstance(value, bool)
@@ -949,19 +951,20 @@ class BynexHandler(SimpleHTTPRequestHandler):
                             or value < 0
                         ):
                             raise ValueError("Некорректное значение остатка")
-                    received[currency] = {
-                        "currency": currency,
-                        "balance": float(balance),
-                        "ordersAmount": float(orders_amount),
-                        "total": float(balance) + float(orders_amount),
-                    }
-
-                if set(received) != allowed:
-                    raise ValueError("Необходимо передать BYN, USD и USDT")
+                    total = float(balance) + float(orders_amount)
+                    if not math.isfinite(total):
+                        raise ValueError("Некорректный общий остаток")
+                    if total > 0:
+                        received[currency] = {
+                            "currency": currency,
+                            "balance": float(balance),
+                            "ordersAmount": float(orders_amount),
+                            "total": total,
+                        }
 
                 with lock:
                     wallet_assets_state.update({
-                        "assets": [received[currency] for currency in ("BYN", "USD", "USDT")],
+                        "assets": list(received.values()),
                         "received_at": utc_now(),
                     })
                     self.send_json(200, {
