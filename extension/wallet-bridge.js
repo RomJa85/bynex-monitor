@@ -65,8 +65,8 @@
 
         const signature = current.currency + ":" + current.balance;
         const now = Date.now();
-        if (!force && signature === instance.lastSignature &&
-            now - instance.lastSentAt < HEARTBEAT_MS) return;
+        if (!force && signature === activeInstance.lastSignature &&
+            now - activeInstance.lastSentAt < HEARTBEAT_MS) return;
 
         const apiUrl = activeInstance.apiUrl;
         if (!apiUrl) {
