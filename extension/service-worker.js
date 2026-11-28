@@ -55,10 +55,14 @@ chrome.runtime.onStartup.addListener(() => {
 });
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName !== "local" || !changes.enabled) return;
+    if (areaName !== "local") return;
+    if (!changes.enabled && !changes.apiUrl) return;
 
-    ensureReloadAlarm();
-    notifyWalletTabs(changes.enabled.newValue ? "BYNEX_START" : "BYNEX_STOP");
+    if (changes.enabled) ensureReloadAlarm();
+
+    getSettings().then(settings => {
+        notifyWalletTabs(settings.enabled ? "BYNEX_START" : "BYNEX_STOP");
+    });
 });
 
 chrome.alarms.onAlarm.addListener(async alarm => {
