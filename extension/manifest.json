@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "BYNEX Monitor Bridge",
+  "version": "0.1.0",
+  "description": "Автоматическое поддержание BYNEX-сессии и передача общего баланса в BYNEX Monitor.",
+  "minimum_chrome_version": "120",
+  "permissions": [
+    "alarms",
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://bynex.io/*"
+  ],
+  "background": {
+    "service_worker": "service-worker.js"
+  },
+  "action": {
+    "default_title": "BYNEX Monitor Bridge",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://bynex.io/trading/ru/wallets*"
+      ],
+      "js": [
+        "wallet-bridge.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
