@@ -63,6 +63,14 @@ wallet_assets_state = {
     "assets": [],
     "received_at": None,
 }
+bynex_connection_state = {
+    "page_present": False,
+    "auth_state": "unknown",
+    "api_status": None,
+    "last_seen_at": None,
+    "last_api_check_at": None,
+    "last_api_success_at": None,
+}
 monitor_thread = None
 stop_event = threading.Event()
 wake_event = threading.Event()
@@ -753,7 +761,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
         path = urlparse(self.path).path
         origin_allowed = (
             origin == GITHUB_ORIGIN
-            or (origin == BYNEX_ORIGIN and path in ("/api/wallet-balance", "/api/wallet-assets"))
+            or (origin == BYNEX_ORIGIN and path in ("/api/wallet-balance", "/api/wallet-assets", "/api/bynex-connection"))
         )
         if origin_allowed:
             self.send_header("Access-Control-Allow-Origin", origin)
@@ -783,6 +791,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             "/api/status",
             "/api/wallet-balance",
             "/api/wallet-assets",
+            "/api/bynex-connection",
         )
         if parsed.path not in allowed_paths:
             self.send_error(404, "Not found")
@@ -791,7 +800,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
         origin_allowed = (
             origin == GITHUB_ORIGIN
             or (
-                parsed.path in ("/api/wallet-balance", "/api/wallet-assets")
+                parsed.path in ("/api/wallet-balance", "/api/wallet-assets", "/api/bynex-connection")
                 and origin == BYNEX_ORIGIN
             )
         )
@@ -842,6 +851,17 @@ class BynexHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/wallet-assets":
             with lock:
                 self.send_json(200, dict(wallet_assets_state))
+            return
+
+        if parsed.path == "/api/bynex-connection":
+            with lock:
+                state = dict(bynex_connection_state)
+                now = time.time()
+                state["page_online"] = bool(
+                    state["last_seen_at"] and
+                    now - datetime.fromisoformat(state["last_seen_at"]).timestamp() <= 45
+                )
+                self.send_json(200, state)
             return
 
         if parsed.path == "/api/config":
@@ -913,6 +933,43 @@ class BynexHandler(SimpleHTTPRequestHandler):
                         "wallet_balance": dict(wallet_balance_state),
                     })
 
+            except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
+                self.send_json(400, {"error": str(error)})
+            return
+
+        if parsed.path == "/api/bynex-connection":
+            if self.headers.get("Origin") != BYNEX_ORIGIN:
+                self.send_json(403, {"error": "Origin not allowed"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 2048:
+                    self.send_json(400, {"error": "Некорректный размер запроса"})
+                    return
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("Ожидался JSON-объект")
+                auth_state = str(payload.get("auth_state", "")).strip()
+                allowed_states = {"unknown", "checking", "authenticated", "unauthorized", "no_token", "invalid_token_data", "api_error", "api_unreachable", "unexpected_response"}
+                if auth_state and auth_state not in allowed_states:
+                    raise ValueError("Некорректное состояние авторизации")
+                api_check = payload.get("api_check") is True
+                api_status = payload.get("api_status")
+                if api_status is not None and (isinstance(api_status, bool) or not isinstance(api_status, int) or not 100 <= api_status <= 599):
+                    raise ValueError("Некорректный HTTP-статус")
+                if "page_present" in payload and not isinstance(payload["page_present"], bool):
+                    raise ValueError("Некорректный признак страницы")
+                with lock:
+                    bynex_connection_state["page_present"] = payload.get("page_present", True)
+                    bynex_connection_state["last_seen_at"] = utc_now()
+                    if auth_state:
+                        bynex_connection_state["auth_state"] = auth_state
+                    if api_check:
+                        bynex_connection_state["last_api_check_at"] = utc_now()
+                        bynex_connection_state["api_status"] = api_status
+                        if payload.get("api_ok") is True and auth_state == "authenticated":
+                            bynex_connection_state["last_api_success_at"] = utc_now()
+                    self.send_json(200, {"ok": True, "connection": dict(bynex_connection_state)})
             except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
                 self.send_json(400, {"error": str(error)})
             return
