@@ -71,6 +71,14 @@ h1 {
     font-size: 12px;
 }
 
+.bynex-connection-panel { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.bynex-connection-indicator { display: inline-flex; align-items: center; gap: 9px; font-weight: 600; }
+.bynex-connection-dot { width: 11px; height: 11px; border-radius: 50%; background: #8792a2; box-shadow: 0 0 0 3px rgba(135,146,162,.15); flex: 0 0 auto; }
+.bynex-connection-indicator.connected .bynex-connection-dot { background: #25c58a; box-shadow: 0 0 0 3px rgba(37,197,138,.16); }
+.bynex-connection-indicator.warning .bynex-connection-dot { background: #e5ad45; box-shadow: 0 0 0 3px rgba(229,173,69,.16); }
+.bynex-connection-indicator.offline .bynex-connection-dot { background: #e05c62; box-shadow: 0 0 0 3px rgba(224,92,98,.16); }
+.bynex-connection-meta { color: #aab6c5; font-size: 12px; margin-top: 6px; }
+
 .wallet-balance-state.stale {
     color: #f0b45c;
 }
@@ -627,6 +635,19 @@ input[type="checkbox"] {
         <div id="walletBalanceValue" class="wallet-balance-value">—</div>
         <div id="walletBalanceMeta" class="wallet-balance-meta">
             Валюта: —<br>Последнее обновление: —
+        </div>
+    </div>
+
+    <div class="panel">
+        <h2>Связь с BYNEX</h2>
+        <div class="bynex-connection-panel">
+            <div>
+                <div id="bynexConnectionIndicator" class="bynex-connection-indicator">
+                    <span class="bynex-connection-dot"></span>
+                    <span id="bynexConnectionLabel">Ожидание сигнала от страницы</span>
+                </div>
+                <div id="bynexConnectionMeta" class="bynex-connection-meta">Последний сигнал: — · Последний успешный ответ API: —</div>
+            </div>
         </div>
     </div>
 
@@ -1790,6 +1811,61 @@ async function pollWalletBalance() {
     }
 }
 
+const bynexConnectionIndicator = document.getElementById("bynexConnectionIndicator");
+const bynexConnectionLabel = document.getElementById("bynexConnectionLabel");
+const bynexConnectionMeta = document.getElementById("bynexConnectionMeta");
+
+function connectionTime(value) {
+    if (!value) return "—";
+    const date = new Date(value);
+    return Number.isFinite(date.getTime()) ? date.toLocaleString("ru-RU") : "—";
+}
+
+function renderBynexConnection(data) {
+    const lastSeen = data?.last_seen_at ? new Date(data.last_seen_at) : null;
+    const online = !!lastSeen && Date.now() - lastSeen.getTime() <= 45_000;
+    const lastSuccess = data?.last_api_success_at ? new Date(data.last_api_success_at) : null;
+    const apiFresh = !!lastSuccess && Date.now() - lastSuccess.getTime() <= 130_000;
+    let state = "offline";
+    let label = "Нет связи со страницей BYNEX";
+
+    if (online) {
+        if (data.auth_state === "authenticated" && apiFresh && data.api_status === 200) {
+            state = "connected";
+            label = "BYNEX подключён · авторизация подтверждена";
+        } else if (data.auth_state === "unauthorized" || data.auth_state === "no_token" || data.auth_state === "invalid_token_data") {
+            state = "warning";
+            label = "Требуется авторизация в BYNEX";
+        } else if (data.auth_state === "api_error" || data.auth_state === "api_unreachable") {
+            state = "warning";
+            label = data.api_status ? "BYNEX API недоступен · HTTP " + data.api_status : "Нет ответа от BYNEX API";
+        } else if (data.auth_state === "unexpected_response") {
+            state = "warning";
+            label = "BYNEX вернул неожиданный ответ";
+        } else {
+            state = "warning";
+            label = "Страница активна · проверка авторизации";
+        }
+    }
+
+    bynexConnectionIndicator.className = "bynex-connection-indicator " + state;
+    bynexConnectionLabel.textContent = label;
+    bynexConnectionMeta.textContent = "Последний сигнал: " + connectionTime(data?.last_seen_at) +
+        " · Последний успешный ответ API: " + connectionTime(data?.last_api_success_at);
+}
+
+async function pollBynexConnection() {
+    try {
+        const response = await fetch(API_BASE + "/api/bynex-connection", { method: "GET", cache: "no-store" });
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        renderBynexConnection(await response.json());
+    } catch (error) {
+        bynexConnectionIndicator.className = "bynex-connection-indicator offline";
+        bynexConnectionLabel.textContent = "Нет связи с сервером";
+        console.warn("BYNEX connection diagnostics:", error);
+    }
+}
+
 const walletAssetsState = document.getElementById("walletAssetsState");
 const walletAssetsGrid = document.getElementById("walletAssetsGrid");
 const walletAssetsMeta = document.getElementById("walletAssetsMeta");
@@ -1885,6 +1961,8 @@ async function initializeMonitor() {
     setInterval(pollWalletBalance, 3000);
     pollWalletAssets();
     setInterval(pollWalletAssets, 3000);
+    pollBynexConnection();
+    setInterval(pollBynexConnection, 3000);
 }
 
 initializeMonitor();
