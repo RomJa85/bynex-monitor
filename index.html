@@ -75,6 +75,58 @@ h1 {
     color: #f0b45c;
 }
 
+.wallet-assets-panel h2 {
+    margin: 0 0 14px;
+    font-size: 18px;
+}
+
+.wallet-assets-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+}
+
+.wallet-asset-card {
+    min-width: 0;
+    padding: 14px;
+    background: #202e3e;
+    border: 1px solid #35465b;
+    border-radius: 9px;
+}
+
+.wallet-asset-currency {
+    color: #aab6c5;
+    font-size: 13px;
+    font-weight: 700;
+    margin-bottom: 8px;
+}
+
+.wallet-asset-total {
+    font-size: 22px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+
+.wallet-asset-detail {
+    margin-top: 7px;
+    color: #8d9aab;
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.wallet-assets-meta {
+    margin-top: 12px;
+    color: #8d9aab;
+    font-size: 12px;
+}
+
+@media (max-width: 700px) {
+    .wallet-assets-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
 @media (max-width: 600px) {
     .wallet-balance-meta {
         width: 100%;
@@ -576,6 +628,18 @@ input[type="checkbox"] {
         <div id="walletBalanceMeta" class="wallet-balance-meta">
             Валюта: —<br>Последнее обновление: —
         </div>
+    </div>
+
+    <!-- Остатки BYN, USD и USDT из расширенного баланса BYNEX -->
+    <div class="panel wallet-assets-panel">
+        <h2>Остатки валют BYNEX</h2>
+        <div id="walletAssetsState" class="wallet-balance-state">Ожидание данных с BYNEX</div>
+        <div id="walletAssetsGrid" class="wallet-assets-grid">
+            <div class="wallet-asset-card"><div class="wallet-asset-currency">BYN</div><div class="wallet-asset-total">—</div></div>
+            <div class="wallet-asset-card"><div class="wallet-asset-currency">USD</div><div class="wallet-asset-total">—</div></div>
+            <div class="wallet-asset-card"><div class="wallet-asset-currency">USDT</div><div class="wallet-asset-total">—</div></div>
+        </div>
+        <div id="walletAssetsMeta" class="wallet-assets-meta">Последнее обновление: —</div>
     </div>
 
 <!-- Арбитражный модуль -->
@@ -1726,6 +1790,82 @@ async function pollWalletBalance() {
     }
 }
 
+const walletAssetsState = document.getElementById("walletAssetsState");
+const walletAssetsGrid = document.getElementById("walletAssetsGrid");
+const walletAssetsMeta = document.getElementById("walletAssetsMeta");
+
+function walletAssetFormat(value) {
+    return Number(value).toLocaleString("ru-RU", {
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 10
+    });
+}
+
+function renderWalletAssets(data) {
+    const assets = Array.isArray(data?.assets) ? data.assets : [];
+    const receivedAt = data?.received_at ? new Date(data.received_at) : null;
+    const valid = assets.length === 3 &&
+        ["BYN", "USD", "USDT"].every(currency =>
+            assets.some(asset => asset.currency === currency)
+        ) &&
+        receivedAt && Number.isFinite(receivedAt.getTime());
+
+    if (!valid) {
+        walletAssetsState.textContent = "Ожидание данных с BYNEX";
+        walletAssetsState.className = "wallet-balance-state";
+        walletAssetsMeta.textContent = "Последнее обновление: —";
+        return;
+    }
+
+    walletAssetsGrid.replaceChildren();
+    ["BYN", "USD", "USDT"].forEach(currency => {
+        const asset = assets.find(item => item.currency === currency);
+        const card = document.createElement("div");
+        card.className = "wallet-asset-card";
+
+        const title = document.createElement("div");
+        title.className = "wallet-asset-currency";
+        title.textContent = currency;
+
+        const total = document.createElement("div");
+        total.className = "wallet-asset-total";
+        total.textContent = walletAssetFormat(asset.total) + " " + currency;
+
+        const detail = document.createElement("div");
+        detail.className = "wallet-asset-detail";
+        detail.textContent =
+            "Баланс: " + walletAssetFormat(asset.balance) + " " + currency +
+            "\\nВ ордерах: " + walletAssetFormat(asset.ordersAmount) + " " + currency;
+
+        card.append(title, total, detail);
+        walletAssetsGrid.append(card);
+    });
+
+    const ageMs = Date.now() - receivedAt.getTime();
+    const isStale = !Number.isFinite(ageMs) || ageMs > 3 * 60_000;
+    walletAssetsState.textContent = isStale ? "Данные устарели" : "Получено с BYNEX";
+    walletAssetsState.className = isStale
+        ? "wallet-balance-state stale"
+        : "wallet-balance-state";
+    walletAssetsMeta.textContent = "Последнее обновление: " +
+        receivedAt.toLocaleString("ru-RU");
+}
+
+async function pollWalletAssets() {
+    try {
+        const response = await fetch(API_BASE + "/api/wallet-assets", {
+            method: "GET",
+            cache: "no-store"
+        });
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        renderWalletAssets(await response.json());
+    } catch (error) {
+        walletAssetsState.textContent = "Нет связи с сервером";
+        walletAssetsState.className = "wallet-balance-state stale";
+        console.warn("BYNEX wallet assets polling:", error);
+    }
+}
+
 async function initializeMonitor() {
     try {
         const config = await apiGetConfig();
@@ -1739,6 +1879,8 @@ async function initializeMonitor() {
 
     pollWalletBalance();
     setInterval(pollWalletBalance, 3000);
+    pollWalletAssets();
+    setInterval(pollWalletAssets, 3000);
 }
 
 initializeMonitor();
