@@ -1835,7 +1835,7 @@ function renderWalletAssets(data) {
         detail.className = "wallet-asset-detail";
         detail.textContent =
             "Баланс: " + walletAssetFormat(asset.balance) + " " + currency +
-            "\\nВ ордерах: " + walletAssetFormat(asset.ordersAmount) + " " + currency;
+            "\nВ ордерах: " + walletAssetFormat(asset.ordersAmount) + " " + currency;
 
         card.append(title, total, detail);
         walletAssetsGrid.append(card);
