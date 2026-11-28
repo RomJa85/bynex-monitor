@@ -21,6 +21,25 @@
         console.info("[BYNEX Monitor]", ...args);
     }
 
+    async function sendConnectionDiagnostic(details = {}) {
+        const activeInstance = instance;
+        if (!activeInstance || activeInstance.stopped || !activeInstance.apiUrl) return;
+        try {
+            const endpoint = new URL(activeInstance.apiUrl);
+            if (!endpoint.pathname.endsWith("/api/wallet-balance")) return;
+            endpoint.pathname = endpoint.pathname.replace(/\\/api\\/wallet-balance$/, "/api/bynex-connection");
+            await fetch(endpoint.toString(), {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(details),
+                cache: "no-store",
+                credentials: "omit"
+            });
+        } catch (error) {
+            console.warn("[BYNEX Monitor] Не удалось передать диагностику связи:", error.message);
+        }
+    }
+
     function stopBridge() {
         startRequestId += 1;
         if (!instance) return;
@@ -30,6 +49,7 @@
         if (instance.sessionActivityTimer !== null) clearTimeout(instance.sessionActivityTimer);
         if (instance.domRetryTimer !== null) clearTimeout(instance.domRetryTimer);
         if (instance.extendedBalancesTimer !== null) clearInterval(instance.extendedBalancesTimer);
+        if (instance.connectionHeartbeatTimer !== null) clearInterval(instance.connectionHeartbeatTimer);
         instance = null;
         log("Bridge остановлен.");
     }
@@ -58,18 +78,25 @@
 
         try {
             const rawAuthData = localStorage.getItem("bynex_token");
-            if (!rawAuthData) return;
+            if (!rawAuthData) {
+                await sendConnectionDiagnostic({ page_present: true, api_check: true, auth_state: "no_token", api_ok: false, api_status: null });
+                return;
+            }
 
             let authData;
             try {
                 authData = JSON.parse(rawAuthData);
             } catch {
                 log("Расширенный баланс: некорректный формат авторизации.");
+                await sendConnectionDiagnostic({ page_present: true, api_check: true, auth_state: "invalid_token_data", api_ok: false, api_status: null });
                 return;
             }
 
             const token = typeof authData?.token === "string" ? authData.token : "";
-            if (!token) return;
+            if (!token) {
+                await sendConnectionDiagnostic({ page_present: true, api_check: true, auth_state: "no_token", api_ok: false, api_status: null });
+                return;
+            }
 
             const response = await fetch(
                 "https://bynex.io/trading/ru/api/balance/extended",
@@ -88,14 +115,21 @@
 
             if (!response.ok) {
                 log("Получение расширенного баланса: HTTP", response.status);
+                await sendConnectionDiagnostic({
+                    page_present: true, api_check: true,
+                    auth_state: response.status === 401 || response.status === 403 ? "unauthorized" : "api_error",
+                    api_ok: false, api_status: response.status
+                });
                 return;
             }
 
             const data = await response.json();
             if (!Array.isArray(data)) {
                 log("Расширенный баланс: неожиданный формат ответа.");
+                await sendConnectionDiagnostic({ page_present: true, api_check: true, auth_state: "unexpected_response", api_ok: false, api_status: response.status });
                 return;
             }
+            await sendConnectionDiagnostic({ page_present: true, api_check: true, auth_state: "authenticated", api_ok: true, api_status: response.status });
 
             const assets = data.map(item => {
                 if (!item || typeof item.currency !== "string") return null;
@@ -137,6 +171,7 @@
             if (instance !== activeInstance || activeInstance.stopped) return;
             log("Переданы ненулевые остатки валют:", result.wallet_assets?.assets?.length ?? assets.length);
         } catch (error) {
+            await sendConnectionDiagnostic({ page_present: true, api_check: true, auth_state: "api_unreachable", api_ok: false, api_status: null });
             console.error("[BYNEX Monitor] Ошибка обновления расширенных балансов:", error.message);
         }
     }
@@ -251,6 +286,10 @@
 
         dispatchSessionActivity();
         sendWalletBalance();
+        sendConnectionDiagnostic({ page_present: true, auth_state: "checking" });
+        instance.connectionHeartbeatTimer = setInterval(() => {
+            sendConnectionDiagnostic({ page_present: true });
+        }, 15_000);
         sendExtendedBalances();
         instance.extendedBalancesTimer = setInterval(sendExtendedBalances, 60_000);
 
@@ -280,7 +319,8 @@
             observer: null,
             sessionActivityTimer: null,
             domRetryTimer: null,
-            extendedBalancesTimer: null
+            extendedBalancesTimer: null,
+            connectionHeartbeatTimer: null
         };
 
         startWhenDomReady(settings);
