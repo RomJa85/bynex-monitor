@@ -16,12 +16,14 @@
     const DOM_RETRY_LIMIT = 60;
 
     let instance = null;
+    let startRequestId = 0;
 
     function log(...args) {
         console.info("[BYNEX Monitor]", ...args);
     }
 
     function stopBridge() {
+        startRequestId += 1;
         if (!instance) return;
         instance.stopped = true;
         if (instance.observer) instance.observer.disconnect();
@@ -52,7 +54,8 @@
     }
 
     async function sendWalletBalance(force = false) {
-        if (!instance || instance.stopped || instance.sending) return;
+        const activeInstance = instance;
+        if (!activeInstance || activeInstance.stopped || activeInstance.sending) return;
 
         const current = readWalletBalance();
         if (!current) {
@@ -65,13 +68,13 @@
         if (!force && signature === instance.lastSignature &&
             now - instance.lastSentAt < HEARTBEAT_MS) return;
 
-        const apiUrl = instance.apiUrl;
+        const apiUrl = activeInstance.apiUrl;
         if (!apiUrl) {
             log("Адрес сервера не настроен. Продление сессии продолжает работать.");
             return;
         }
 
-        instance.sending = true;
+        activeInstance.sending = true;
         try {
             const response = await fetch(apiUrl, {
                 method: "POST",
@@ -84,14 +87,15 @@
             if (!response.ok) throw new Error("HTTP " + response.status);
             const result = await response.json();
 
-            instance.lastSignature = signature;
-            instance.lastSentAt = Date.now();
+            if (instance !== activeInstance || activeInstance.stopped) return;
+            activeInstance.lastSignature = signature;
+            activeInstance.lastSentAt = Date.now();
             log("Баланс передан:", result.wallet_balance.currency,
                 result.wallet_balance.balance);
         } catch (error) {
             console.error("[BYNEX Monitor] Ошибка передачи баланса:", error);
         } finally {
-            if (instance) instance.sending = false;
+            activeInstance.sending = false;
         }
     }
 
@@ -163,10 +167,12 @@
     }
 
     async function startBridge() {
+        const requestId = ++startRequestId;
         const settings = await chrome.storage.local.get({
             enabled: false,
             apiUrl: ""
         });
+        if (requestId !== startRequestId) return;
         if (!settings.enabled) {
             stopBridge();
             return;
