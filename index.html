@@ -1690,7 +1690,7 @@ function renderWalletBalance(data) {
 
     const receivedAt = new Date(data.received_at);
     const ageMs = Date.now() - receivedAt.getTime();
-    const isStale = !Number.isFinite(ageMs) || ageMs > 90_000;
+    const isStale = !Number.isFinite(ageMs) || ageMs > 10 * 60_000 + 30_000;
 
     walletBalanceValue.textContent =
         Number(data.balance).toLocaleString("ru-RU", {
