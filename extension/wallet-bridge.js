@@ -29,6 +29,7 @@
         if (instance.debounceTimer !== null) clearTimeout(instance.debounceTimer);
         if (instance.sessionActivityTimer !== null) clearTimeout(instance.sessionActivityTimer);
         if (instance.domRetryTimer !== null) clearTimeout(instance.domRetryTimer);
+        if (instance.extendedBalancesTimer !== null) clearInterval(instance.extendedBalancesTimer);
         instance = null;
         log("Bridge остановлен.");
     }
@@ -51,29 +52,24 @@
         return { currency, balance };
     }
 
-    async function testExtendedBalances() {
+    async function sendExtendedBalances() {
+        const activeInstance = instance;
+        if (!activeInstance || activeInstance.stopped || !activeInstance.apiUrl) return;
+
         try {
             const rawAuthData = localStorage.getItem("bynex_token");
-            if (!rawAuthData) {
-                log("Проверка расширенного баланса: токен не найден в localStorage.");
-                return;
-            }
+            if (!rawAuthData) return;
 
             let authData;
             try {
                 authData = JSON.parse(rawAuthData);
             } catch {
-                log("Проверка расширенного баланса: не удалось разобрать данные авторизации.");
+                log("Расширенный баланс: некорректный формат авторизации.");
                 return;
             }
 
-            const token = authData && typeof authData.token === "string"
-                ? authData.token
-                : "";
-            if (!token) {
-                log("Проверка расширенного баланса: поле token не найдено.");
-                return;
-            }
+            const token = typeof authData?.token === "string" ? authData.token : "";
+            if (!token) return;
 
             const response = await fetch(
                 "https://bynex.io/trading/ru/api/balance/extended",
@@ -85,33 +81,63 @@
                     },
                     referrer: "https://bynex.io/trading/ru/wallets",
                     mode: "cors",
-                    credentials: "include"
+                    credentials: "include",
+                    cache: "no-store"
                 }
             );
 
             if (!response.ok) {
-                log("Проверка расширенного баланса: HTTP", response.status);
+                log("Получение расширенного баланса: HTTP", response.status);
                 return;
             }
 
             const data = await response.json();
             if (!Array.isArray(data)) {
-                log("Проверка расширенного баланса: неожиданный формат ответа.");
+                log("Расширенный баланс: неожиданный формат ответа.");
                 return;
             }
 
-            const assets = data
-                .filter(item => ["BYN", "USD", "USDT"].includes(item.currency))
-                .map(item => ({
-                    currency: item.currency,
-                    balance: Number(item.balance),
-                    ordersAmount: Number(item.ordersAmount),
-                    total: Number(item.balance) + Number(item.ordersAmount)
-                }));
+            const assets = data.map(item => {
+                if (!item || typeof item.currency !== "string") return null;
+                const currency = item.currency.trim().toUpperCase();
+                const balance = Number(item.balance);
+                const ordersAmount = Number(item.ordersAmount);
+                if (!/^[A-Z0-9]{2,12}$/.test(currency)) return null;
+                if (
+                    !Number.isFinite(balance) || balance < 0 ||
+                    !Number.isFinite(ordersAmount) || ordersAmount < 0
+                ) return null;
+                const total = balance + ordersAmount;
+                if (!Number.isFinite(total) || total <= 0) return null;
+                return { currency, balance, ordersAmount };
+            }).filter(Boolean);
 
-            log("Проверка расширенного баланса: HTTP 200. Валюты:", assets);
+            if (instance !== activeInstance || activeInstance.stopped) return;
+
+            const endpoint = new URL(activeInstance.apiUrl);
+            if (!endpoint.pathname.endsWith("/api/wallet-balance")) {
+                log("Расширенный баланс: некорректный адрес API сервера.");
+                return;
+            }
+            endpoint.pathname = endpoint.pathname.replace(
+                /\/api\/wallet-balance$/,
+                "/api/wallet-assets"
+            );
+
+            const upload = await fetch(endpoint.toString(), {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ assets }),
+                cache: "no-store",
+                credentials: "omit"
+            });
+            if (!upload.ok) throw new Error("HTTP " + upload.status);
+            const result = await upload.json();
+
+            if (instance !== activeInstance || activeInstance.stopped) return;
+            log("Переданы ненулевые остатки валют:", result.wallet_assets?.assets?.length ?? assets.length);
         } catch (error) {
-            console.error("[BYNEX Monitor] Ошибка проверки расширенного баланса:", error);
+            console.error("[BYNEX Monitor] Ошибка обновления расширенных балансов:", error.message);
         }
     }
 
@@ -225,7 +251,8 @@
 
         dispatchSessionActivity();
         sendWalletBalance();
-        testExtendedBalances();
+        sendExtendedBalances();
+        instance.extendedBalancesTimer = setInterval(sendExtendedBalances, 60_000);
 
         log("Bridge запущен. Перезагрузка страницы — каждые 10 минут.");
     }
@@ -252,7 +279,8 @@
             debounceTimer: null,
             observer: null,
             sessionActivityTimer: null,
-            domRetryTimer: null
+            domRetryTimer: null,
+            extendedBalancesTimer: null
         };
 
         startWhenDomReady(settings);
