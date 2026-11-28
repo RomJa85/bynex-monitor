@@ -75,10 +75,13 @@ chrome.alarms.onAlarm.addListener(async alarm => {
     }
 
     const tabs = await chrome.tabs.query({ url: WALLET_URL_PATTERN });
-    for (const tab of tabs) {
-        if (!tab.id) continue;
+    const walletTab = tabs
+        .filter(tab => Number.isInteger(tab.id))
+        .sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0];
+
+    if (walletTab?.id) {
         try {
-            await chrome.tabs.reload(tab.id);
+            await chrome.tabs.reload(walletTab.id);
         } catch (error) {
             console.warn("[BYNEX Monitor] Не удалось перезагрузить вкладку:", error);
         }
