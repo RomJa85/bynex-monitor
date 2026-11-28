@@ -8,7 +8,6 @@
         '[data-testid="wallets.page_app-drop_currencylabel_wallet_currency_id"] app-drop-label';
 
     const ALLOWED_CURRENCIES = new Set(["BYN", "USD", "BTC"]);
-    const HEARTBEAT_MS = 30_000;
     const MUTATION_DEBOUNCE_MS = 250;
     const SESSION_ACTIVITY_BASE_MS = 45_000;
     const SESSION_ACTIVITY_RANDOM_MS = 15_000;
@@ -28,7 +27,6 @@
         instance.stopped = true;
         if (instance.observer) instance.observer.disconnect();
         if (instance.debounceTimer !== null) clearTimeout(instance.debounceTimer);
-        if (instance.heartbeatTimer !== null) clearInterval(instance.heartbeatTimer);
         if (instance.sessionActivityTimer !== null) clearTimeout(instance.sessionActivityTimer);
         if (instance.domRetryTimer !== null) clearTimeout(instance.domRetryTimer);
         instance = null;
@@ -55,7 +53,7 @@
 
     async function sendWalletBalance(force = false) {
         const activeInstance = instance;
-        if (!activeInstance || activeInstance.stopped || activeInstance.sending) return;
+        if (!activeInstance || activeInstance.stopped) return;
 
         const current = readWalletBalance();
         if (!current) {
@@ -64,9 +62,11 @@
         }
 
         const signature = current.currency + ":" + current.balance;
-        const now = Date.now();
-        if (!force && signature === activeInstance.lastSignature &&
-            now - activeInstance.lastSentAt < HEARTBEAT_MS) return;
+        if (signature === activeInstance.lastSignature) return;
+        if (activeInstance.sending) {
+            activeInstance.sendPending = true;
+            return;
+        }
 
         const apiUrl = activeInstance.apiUrl;
         if (!apiUrl) {
@@ -89,13 +89,16 @@
 
             if (instance !== activeInstance || activeInstance.stopped) return;
             activeInstance.lastSignature = signature;
-            activeInstance.lastSentAt = Date.now();
             log("Баланс передан:", result.wallet_balance.currency,
                 result.wallet_balance.balance);
         } catch (error) {
             console.error("[BYNEX Monitor] Ошибка передачи баланса:", error);
         } finally {
             activeInstance.sending = false;
+            if (activeInstance.sendPending) {
+                activeInstance.sendPending = false;
+                scheduleSend();
+            }
         }
     }
 
@@ -157,11 +160,7 @@
         });
 
         dispatchSessionActivity();
-        sendWalletBalance(true);
-        instance.heartbeatTimer = setInterval(
-            () => sendWalletBalance(true),
-            HEARTBEAT_MS
-        );
+        sendWalletBalance();
 
         log("Bridge запущен. Перезагрузка страницы — каждые 10 минут.");
     }
@@ -184,10 +183,9 @@
             apiUrl: settings.apiUrl || "",
             sending: false,
             lastSignature: null,
-            lastSentAt: 0,
+            sendPending: false,
             debounceTimer: null,
             observer: null,
-            heartbeatTimer: null,
             sessionActivityTimer: null,
             domRetryTimer: null
         };
