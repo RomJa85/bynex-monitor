@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BYNEX Monitor Bridge</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main>
+    <h1>BYNEX Monitor</h1>
+    <p class="muted">Управление расширением</p>
+
+    <label class="toggle">
+      <input id="enabled" type="checkbox">
+      <span>Автоматическая работа</span>
+    </label>
+
+    <label for="apiUrl">Адрес сервера BYNEX Monitor</label>
+    <input id="apiUrl" type="url" placeholder="https://ваш-сервер/api/wallet-balance">
+    <p class="hint">Укажи полный адрес API, заканчивающийся на /api/wallet-balance. Без адреса сервера продление сессии будет работать, но баланс передаваться не будет.</p>
+
+    <button id="save">Сохранить настройки</button>
+    <p id="status" role="status" aria-live="polite"></p>
+    <p class="muted">Перезагрузка страницы кошельков: каждые 10 минут.</p>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>
