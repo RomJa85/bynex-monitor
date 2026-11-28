@@ -27,7 +27,7 @@
         try {
             const endpoint = new URL(activeInstance.apiUrl);
             if (!endpoint.pathname.endsWith("/api/wallet-balance")) return;
-            endpoint.pathname = endpoint.pathname.replace(/\\/api\\/wallet-balance$/, "/api/bynex-connection");
+            endpoint.pathname = endpoint.pathname.slice(0, -"/api/wallet-balance".length) + "/api/bynex-connection";
             await fetch(endpoint.toString(), {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
