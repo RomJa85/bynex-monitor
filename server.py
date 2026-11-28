@@ -58,6 +58,10 @@ wallet_balance_state = {
     "balance": None,
     "received_at": None,
 }
+wallet_assets_state = {
+    "assets": [],
+    "received_at": None,
+}
 monitor_thread = None
 stop_event = threading.Event()
 wake_event = threading.Event()
@@ -748,7 +752,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
         path = urlparse(self.path).path
         origin_allowed = (
             origin == GITHUB_ORIGIN
-            or (origin == BYNEX_ORIGIN and path == "/api/wallet-balance")
+            or (origin == BYNEX_ORIGIN and path in ("/api/wallet-balance", "/api/wallet-assets"))
         )
         if origin_allowed:
             self.send_header("Access-Control-Allow-Origin", origin)
@@ -777,6 +781,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             "/api/config",
             "/api/status",
             "/api/wallet-balance",
+            "/api/wallet-assets",
         )
         if parsed.path not in allowed_paths:
             self.send_error(404, "Not found")
@@ -785,7 +790,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
         origin_allowed = (
             origin == GITHUB_ORIGIN
             or (
-                parsed.path == "/api/wallet-balance"
+                parsed.path in ("/api/wallet-balance", "/api/wallet-assets")
                 and origin == BYNEX_ORIGIN
             )
         )
@@ -833,6 +838,11 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 self.send_json(200, dict(wallet_balance_state))
             return
 
+        if parsed.path == "/api/wallet-assets":
+            with lock:
+                self.send_json(200, dict(wallet_assets_state))
+            return
+
         if parsed.path == "/api/config":
             with lock:
                 self.send_json(200, config)
@@ -852,6 +862,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                     "revision": config["revision"],
                     "controllers": dict(status_state),
                     "wallet_balance": dict(wallet_balance_state),
+                    "wallet_assets": dict(wallet_assets_state),
                     "diagnostics": diagnostics,
                     "server_time": utc_now(),
                 })
@@ -899,6 +910,63 @@ class BynexHandler(SimpleHTTPRequestHandler):
                     self.send_json(200, {
                         "ok": True,
                         "wallet_balance": dict(wallet_balance_state),
+                    })
+
+            except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
+                self.send_json(400, {"error": str(error)})
+            return
+
+        if parsed.path == "/api/wallet-assets":
+            if self.headers.get("Origin") != BYNEX_ORIGIN:
+                self.send_json(403, {"error": "Origin not allowed"})
+                return
+
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 8192:
+                    self.send_json(400, {"error": "Некорректный размер запроса"})
+                    return
+
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(payload, dict) or not isinstance(payload.get("assets"), list):
+                    raise ValueError("Ожидался список активов")
+
+                allowed = {"BYN", "USD", "USDT"}
+                received = {}
+                for item in payload["assets"]:
+                    if not isinstance(item, dict):
+                        raise ValueError("Некорректный актив")
+                    currency = str(item.get("currency", "")).upper().strip()
+                    balance = item.get("balance")
+                    orders_amount = item.get("ordersAmount")
+                    if currency not in allowed or currency in received:
+                        raise ValueError("Неподдерживаемая или повторяющаяся валюта")
+                    for value in (balance, orders_amount):
+                        if (
+                            isinstance(value, bool)
+                            or not isinstance(value, (int, float))
+                            or not math.isfinite(value)
+                            or value < 0
+                        ):
+                            raise ValueError("Некорректное значение остатка")
+                    received[currency] = {
+                        "currency": currency,
+                        "balance": float(balance),
+                        "ordersAmount": float(orders_amount),
+                        "total": float(balance) + float(orders_amount),
+                    }
+
+                if set(received) != allowed:
+                    raise ValueError("Необходимо передать BYN, USD и USDT")
+
+                with lock:
+                    wallet_assets_state.update({
+                        "assets": [received[currency] for currency in ("BYN", "USD", "USDT")],
+                        "received_at": utc_now(),
+                    })
+                    self.send_json(200, {
+                        "ok": True,
+                        "wallet_assets": dict(wallet_assets_state),
                     })
 
             except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
