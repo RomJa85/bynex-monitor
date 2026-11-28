@@ -1804,42 +1804,46 @@ function walletAssetFormat(value) {
 function renderWalletAssets(data) {
     const assets = Array.isArray(data?.assets) ? data.assets : [];
     const receivedAt = data?.received_at ? new Date(data.received_at) : null;
-    const valid = assets.length === 3 &&
-        ["BYN", "USD", "USDT"].every(currency =>
-            assets.some(asset => asset.currency === currency)
-        ) &&
-        receivedAt && Number.isFinite(receivedAt.getTime());
+    const valid = receivedAt && Number.isFinite(receivedAt.getTime());
 
     if (!valid) {
         walletAssetsState.textContent = "Ожидание данных с BYNEX";
         walletAssetsState.className = "wallet-balance-state";
+        walletAssetsGrid.replaceChildren();
         walletAssetsMeta.textContent = "Последнее обновление: —";
         return;
     }
 
     walletAssetsGrid.replaceChildren();
-    ["BYN", "USD", "USDT"].forEach(currency => {
-        const asset = assets.find(item => item.currency === currency);
-        const card = document.createElement("div");
-        card.className = "wallet-asset-card";
+    if (assets.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "wallet-asset-detail";
+        empty.textContent = "Ненулевых остатков нет";
+        walletAssetsGrid.append(empty);
+    } else {
+        assets.forEach(asset => {
+            const currency = String(asset.currency || "").toUpperCase();
+            const card = document.createElement("div");
+            card.className = "wallet-asset-card";
 
-        const title = document.createElement("div");
-        title.className = "wallet-asset-currency";
-        title.textContent = currency;
+            const title = document.createElement("div");
+            title.className = "wallet-asset-currency";
+            title.textContent = currency;
 
-        const total = document.createElement("div");
-        total.className = "wallet-asset-total";
-        total.textContent = walletAssetFormat(asset.total) + " " + currency;
+            const total = document.createElement("div");
+            total.className = "wallet-asset-total";
+            total.textContent = walletAssetFormat(asset.total) + " " + currency;
 
-        const detail = document.createElement("div");
-        detail.className = "wallet-asset-detail";
-        detail.textContent =
-            "Баланс: " + walletAssetFormat(asset.balance) + " " + currency +
-            "\nВ ордерах: " + walletAssetFormat(asset.ordersAmount) + " " + currency;
+            const detail = document.createElement("div");
+            detail.className = "wallet-asset-detail";
+            detail.textContent =
+                "Баланс: " + walletAssetFormat(asset.balance) + " " + currency +
+                "\\nВ ордерах: " + walletAssetFormat(asset.ordersAmount) + " " + currency;
 
-        card.append(title, total, detail);
-        walletAssetsGrid.append(card);
-    });
+            card.append(title, total, detail);
+            walletAssetsGrid.append(card);
+        });
+    }
 
     const ageMs = Date.now() - receivedAt.getTime();
     const isStale = !Number.isFinite(ageMs) || ageMs > 3 * 60_000;
@@ -1847,8 +1851,8 @@ function renderWalletAssets(data) {
     walletAssetsState.className = isStale
         ? "wallet-balance-state stale"
         : "wallet-balance-state";
-    walletAssetsMeta.textContent = "Последнее обновление: " +
-        receivedAt.toLocaleString("ru-RU");
+    walletAssetsMeta.textContent = "Валют: " + assets.length +
+        " · Последнее обновление: " + receivedAt.toLocaleString("ru-RU");
 }
 
 async function pollWalletAssets() {
