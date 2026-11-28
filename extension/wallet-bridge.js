@@ -51,7 +51,7 @@
         return { currency, balance };
     }
 
-    async function sendWalletBalance(force = false) {
+    async function sendWalletBalance() {
         const activeInstance = instance;
         if (!activeInstance || activeInstance.stopped) return;
 
