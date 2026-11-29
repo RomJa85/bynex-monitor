@@ -4,6 +4,7 @@ import re
 import os
 import threading
 import time
+from collections import defaultdict, deque
 from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from urllib.error import HTTPError, URLError
@@ -77,6 +78,38 @@ wake_event = threading.Event()
 # Ограничиваем суммарное число одновременных обращений к BYNEX
 # независимо от количества вкладок и фоновых/браузерных запросов.
 orderbook_upstream_semaphore = threading.BoundedSemaphore(3)
+
+
+# Ограниченная история замеров: не пишется на диск и не растёт бесконечно.
+DIAGNOSTICS_ROLLING = 300
+timing_samples = defaultdict(lambda: deque(maxlen=DIAGNOSTICS_ROLLING))
+
+
+def record_timing(name, duration, pair=None):
+    key = name if pair is None else "{}:{}".format(name, pair)
+    with lock:
+        timing_samples[key].append(max(0.0, float(duration)))
+
+
+def summarize_timings():
+    result = {}
+    with lock:
+        snapshot = {key: list(values) for key, values in timing_samples.items()}
+    for key, values in snapshot.items():
+        ordered = sorted(values)
+        count = len(ordered)
+        result[key] = {
+            "count": count,
+            "min": round(ordered[0], 4),
+            "mean": round(sum(ordered) / count, 4),
+            "p50": round(ordered[max(0, math.ceil(count * 0.50) - 1)], 4),
+            "p95": round(ordered[max(0, math.ceil(count * 0.95) - 1)], 4),
+            "max": round(ordered[-1], 4),
+            "over_1s": sum(value > 1 for value in values),
+            "over_2s": sum(value > 2 for value in values),
+            "over_3s": sum(value > 3 for value in values),
+        }
+    return result
 
 
 # Диагностика фонового мониторинга. Счётчики действуют с момента запуска сервера.
@@ -340,10 +373,24 @@ def fetch_full_orderbook(pair):
             "Referer": "https://bynex.io/",
         },
     )
-    with orderbook_upstream_semaphore:
+    total_started = time.perf_counter()
+    wait_started = time.perf_counter()
+    orderbook_upstream_semaphore.acquire()
+    record_timing("upstream_semaphore_wait", time.perf_counter() - wait_started, pair)
+    try:
+        http_started = time.perf_counter()
         with urlopen(request, timeout=15) as response:
-            data = json.loads(response.read().decode("utf-8"))
-    return data.get("bids") or [], data.get("asks") or []
+            record_timing("upstream_http_headers", time.perf_counter() - http_started, pair)
+            read_started = time.perf_counter()
+            raw_data = response.read()
+            record_timing("upstream_response_read", time.perf_counter() - read_started, pair)
+        parse_started = time.perf_counter()
+        data = json.loads(raw_data.decode("utf-8"))
+        record_timing("upstream_json_parse", time.perf_counter() - parse_started, pair)
+        return data.get("bids") or [], data.get("asks") or []
+    finally:
+        orderbook_upstream_semaphore.release()
+        record_timing("upstream_fetch_total", time.perf_counter() - total_started, pair)
 
 
 def build_arbitrage_edges(order_books, fee):
@@ -530,7 +577,7 @@ def monitor_loop():
         # Сбрасываем событие до чтения конфигурации: изменения во время цикла
         # останутся установленными и разбудят поток после завершения цикла.
         wake_event.clear()
-        cycle_started = time.time()
+        cycle_started = time.perf_counter()
 
         try:
             with lock:
@@ -564,7 +611,7 @@ def monitor_loop():
             if not price_monitor_enabled and not arbitrage_enabled:
                 update_metrics(
                     last_cycle_completed_at=utc_now(),
-                    last_cycle_duration_seconds=round(time.time() - cycle_started, 3),
+                    last_cycle_duration_seconds=round(time.perf_counter() - cycle_started, 3),
                 )
                 wake_event.wait(1)
                 continue
@@ -574,6 +621,7 @@ def monitor_loop():
 
             # Получаем каждый уникальный стакан один раз. Эти же данные
             # используются и для BID/ASK, и для автоарбитража.
+            stage_started = time.perf_counter()
             for pair in pairs:
                 if stop_event.is_set():
                     break
@@ -600,10 +648,12 @@ def monitor_loop():
                     print("MONITOR: ошибка получения {} ({})".format(
                         pair, type(error).__name__
                     ))
+            record_timing("orderbook_stage_total", time.perf_counter() - stage_started)
 
             notifications = []
 
             if price_monitor_enabled:
+                stage_started = time.perf_counter()
                 with lock:
                     # Не применяем цены, если настройки успели измениться
                     # во время получения стаканов.
@@ -611,7 +661,7 @@ def monitor_loop():
                         update_metrics(
                             last_cycle_completed_at=utc_now(),
                             last_cycle_duration_seconds=round(
-                                time.time() - cycle_started, 3
+                                time.perf_counter() - cycle_started, 3
                             ),
                         )
                         continue
@@ -690,13 +740,21 @@ def monitor_loop():
                                     "price": current_price,
                                 }
 
+                    state_write_started = time.perf_counter()
                     atomic_write_json(STATE_FILE, fired_state)
+                    record_timing("state_file_write", time.perf_counter() - state_write_started)
+                record_timing("controller_processing", time.perf_counter() - stage_started)
 
-            for message in notifications:
-                send_telegram_message(message)
+            if notifications:
+                telegram_started = time.perf_counter()
+                for message in notifications:
+                    send_telegram_message(message)
+                record_timing("telegram_notifications", time.perf_counter() - telegram_started)
 
             if arbitrage_enabled:
+                arbitrage_started = time.perf_counter()
                 best = run_server_arbitrage(current_config, order_books)
+                record_timing("arbitrage_calculation", time.perf_counter() - arbitrage_started)
                 if best:
                     msg = format_arbitrage_message(
                         best,
@@ -715,7 +773,7 @@ def monitor_loop():
                 monitor_metrics["cycles"] += 1
                 monitor_metrics["last_cycle_completed_at"] = utc_now()
                 monitor_metrics["last_cycle_duration_seconds"] = round(
-                    time.time() - cycle_started, 3
+                    time.perf_counter() - cycle_started, 3
                 )
                 successful = monitor_metrics["successful_requests"]
                 failed = monitor_metrics["failed_requests"]
@@ -727,7 +785,7 @@ def monitor_loop():
                     cycles, len(pairs), successful, failed,
                     configured_controllers if price_monitor_enabled else 0,
                     "вкл." if arbitrage_enabled else "выкл.",
-                    round(time.time() - cycle_started, 2),
+                    round(time.perf_counter() - cycle_started, 2),
                 )
             )
 
@@ -739,7 +797,7 @@ def monitor_loop():
                     type(error).__name__, str(error)[:300]
                 ),
                 last_cycle_completed_at=now,
-                last_cycle_duration_seconds=round(time.time() - cycle_started, 3),
+                last_cycle_duration_seconds=round(time.perf_counter() - cycle_started, 3),
             )
             print("MONITOR: ошибка фонового цикла ({})".format(
                 type(error).__name__
@@ -885,6 +943,8 @@ class BynexHandler(SimpleHTTPRequestHandler):
                     "wallet_balance": dict(wallet_balance_state),
                     "wallet_assets": dict(wallet_assets_state),
                     "diagnostics": diagnostics,
+                    "timings": summarize_timings(),
+                    "timings_capacity_per_metric": DIAGNOSTICS_ROLLING,
                     "server_time": utc_now(),
                 })
             return
