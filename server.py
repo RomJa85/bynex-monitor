@@ -84,6 +84,63 @@ orderbook_upstream_semaphore = threading.BoundedSemaphore(3)
 DIAGNOSTICS_ROLLING = 300
 timing_samples = defaultdict(lambda: deque(maxlen=DIAGNOSTICS_ROLLING))
 
+# Диагностика входящих HTTP-запросов. Счётчики действуют с момента запуска,
+# а длительности хранятся в общей ограниченной истории timing_samples.
+http_metrics = {
+    "active_handlers": 0,
+    "peak_active_handlers": 0,
+    "requests_total": 0,
+    "errors_4xx": 0,
+    "errors_5xx": 0,
+    "status_codes": {},
+    "routes": {},
+    "last_request_at": None,
+}
+
+
+def record_http_request(route, duration, status):
+    route = route if route.startswith("/api/") else "static/other"
+    now = utc_now()
+    with lock:
+        http_metrics["requests_total"] += 1
+        http_metrics["last_request_at"] = now
+        if status is not None:
+            code = str(int(status))
+            http_metrics["status_codes"][code] = (
+                http_metrics["status_codes"].get(code, 0) + 1
+            )
+            if 400 <= int(status) < 500:
+                http_metrics["errors_4xx"] += 1
+            elif int(status) >= 500:
+                http_metrics["errors_5xx"] += 1
+
+        route_metrics = http_metrics["routes"].setdefault(
+            route, {"requests": 0, "errors": 0}
+        )
+        route_metrics["requests"] += 1
+        if status is not None and int(status) >= 400:
+            route_metrics["errors"] += 1
+        timing_samples["http_request_total:" + route].append(
+            max(0.0, float(duration))
+        )
+
+
+def http_metrics_snapshot():
+    with lock:
+        return {
+            "active_handlers": http_metrics["active_handlers"],
+            "peak_active_handlers": http_metrics["peak_active_handlers"],
+            "requests_total": http_metrics["requests_total"],
+            "errors_4xx": http_metrics["errors_4xx"],
+            "errors_5xx": http_metrics["errors_5xx"],
+            "status_codes": dict(http_metrics["status_codes"]),
+            "routes": {
+                route: dict(values)
+                for route, values in http_metrics["routes"].items()
+            },
+            "last_request_at": http_metrics["last_request_at"],
+        }
+
 
 def record_timing(name, duration, pair=None):
     key = name if pair is None else "{}:{}".format(name, pair)
@@ -819,6 +876,30 @@ def monitor_loop():
 
 
 class BynexHandler(SimpleHTTPRequestHandler):
+    def handle_one_request(self):
+        started = time.perf_counter()
+        self._diagnostic_status = None
+        with lock:
+            http_metrics["active_handlers"] += 1
+            http_metrics["peak_active_handlers"] = max(
+                http_metrics["peak_active_handlers"],
+                http_metrics["active_handlers"],
+            )
+        try:
+            return super().handle_one_request()
+        finally:
+            route = urlparse(getattr(self, "path", "")).path or "unknown"
+            status = self._diagnostic_status
+            record_http_request(route, time.perf_counter() - started, status)
+            with lock:
+                http_metrics["active_handlers"] = max(
+                    0, http_metrics["active_handlers"] - 1
+                )
+
+    def send_response(self, code, message=None):
+        self._diagnostic_status = code
+        super().send_response(code, message)
+
     def end_headers(self):
         origin = self.headers.get("Origin")
         path = urlparse(self.path).path
@@ -891,9 +972,24 @@ class BynexHandler(SimpleHTTPRequestHandler):
                         "Referer": "https://bynex.io/",
                     },
                 )
-                with orderbook_upstream_semaphore:
+                semaphore_wait_started = time.perf_counter()
+                orderbook_upstream_semaphore.acquire()
+                record_timing(
+                    "http_orderbook_semaphore_wait",
+                    time.perf_counter() - semaphore_wait_started,
+                    pair,
+                )
+                upstream_started = time.perf_counter()
+                try:
                     with urlopen(request, timeout=15) as response:
                         data = response.read()
+                finally:
+                    orderbook_upstream_semaphore.release()
+                    record_timing(
+                        "http_orderbook_upstream_total",
+                        time.perf_counter() - upstream_started,
+                        pair,
+                    )
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(data)))
@@ -948,6 +1044,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                     "wallet_balance": dict(wallet_balance_state),
                     "wallet_assets": dict(wallet_assets_state),
                     "diagnostics": diagnostics,
+                    "http_diagnostics": http_metrics_snapshot(),
                     "timings": summarize_timings(),
                     "timings_capacity_per_metric": DIAGNOSTICS_ROLLING,
                     "server_time": utc_now(),
