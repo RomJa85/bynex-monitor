@@ -92,6 +92,7 @@ http_metrics = {
     "requests_total": 0,
     "errors_4xx": 0,
     "errors_5xx": 0,
+    "no_response": 0,
     "status_codes": {},
     "routes": {},
     "last_request_at": None,
@@ -104,7 +105,9 @@ def record_http_request(route, duration, status):
     with lock:
         http_metrics["requests_total"] += 1
         http_metrics["last_request_at"] = now
-        if status is not None:
+        if status is None:
+            http_metrics["no_response"] += 1
+        else:
             code = str(int(status))
             http_metrics["status_codes"][code] = (
                 http_metrics["status_codes"].get(code, 0) + 1
@@ -118,7 +121,7 @@ def record_http_request(route, duration, status):
             route, {"requests": 0, "errors": 0}
         )
         route_metrics["requests"] += 1
-        if status is not None and int(status) >= 400:
+        if status is None or int(status) >= 400:
             route_metrics["errors"] += 1
         timing_samples["http_request_total:" + route].append(
             max(0.0, float(duration))
@@ -133,6 +136,7 @@ def http_metrics_snapshot():
             "requests_total": http_metrics["requests_total"],
             "errors_4xx": http_metrics["errors_4xx"],
             "errors_5xx": http_metrics["errors_5xx"],
+            "no_response": http_metrics["no_response"],
             "status_codes": dict(http_metrics["status_codes"]),
             "routes": {
                 route: dict(values)
