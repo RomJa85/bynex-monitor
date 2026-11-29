@@ -1,0 +1,1035 @@
+﻿{
+    "auto_enabled":  true,
+    "revision":  349,
+    "controllers":  {
+                        "1:bid":  {
+                                      "fired":  false,
+                                      "message":  "Контроль активен",
+                                      "price":  3.00666
+                                  },
+                        "1:ask":  {
+                                      "fired":  false,
+                                      "message":  "Контроль активен",
+                                      "price":  3.02207
+                                  },
+                        "2:bid":  {
+                                      "fired":  false,
+                                      "message":  "Контроль активен",
+                                      "price":  1.01011
+                                  },
+                        "2:ask":  {
+                                      "fired":  false,
+                                      "message":  "Контроль активен",
+                                      "price":  1.01117
+                                  },
+                        "3:bid":  {
+                                      "fired":  false,
+                                      "message":  "Контроль активен",
+                                      "price":  43.24
+                                  },
+                        "3:ask":  {
+                                      "fired":  false,
+                                      "message":  "Контроль активен",
+                                      "price":  43.78
+                                  },
+                        "4:bid":  {
+                                      "fired":  false,
+                                      "message":  "Контроль активен",
+                                      "price":  133.8
+                                  },
+                        "4:ask":  {
+                                      "fired":  false,
+                                      "message":  "Контроль активен",
+                                      "price":  133.81
+                                  },
+                        "5:bid":  {
+                                      "fired":  false,
+                                      "message":  "Контроль активен",
+                                      "price":  43.65
+                                  },
+                        "5:ask":  {
+                                      "fired":  false,
+                                      "message":  "Контроль активен",
+                                      "price":  44.0
+                                  },
+                        "6:bid":  {
+                                      "fired":  false,
+                                      "message":  "Контроль активен",
+                                      "price":  1624.14
+                                  },
+                        "6:ask":  {
+                                      "fired":  false,
+                                      "message":  "Контроль активен",
+                                      "price":  1645.93
+                                  },
+                        "7:bid":  {
+                                      "fired":  false,
+                                      "message":  "Контроль активен",
+                                      "price":  4893.51
+                                  },
+                        "7:ask":  {
+                                      "fired":  false,
+                                      "message":  "Контроль активен",
+                                      "price":  5035.03
+                                  },
+                        "8:bid":  {
+                                      "fired":  false,
+                                      "message":  "Контроль активен",
+                                      "price":  1645.99
+                                  },
+                        "8:ask":  {
+                                      "fired":  false,
+                                      "message":  "Контроль активен",
+                                      "price":  1654.0
+                                  },
+                        "9:bid":  {
+                                      "fired":  false,
+                                      "message":  "Контроль активен",
+                                      "price":  58700.01
+                                  },
+                        "9:ask":  {
+                                      "fired":  false,
+                                      "message":  "Контроль активен",
+                                      "price":  59314.0
+                                  },
+                        "10:bid":  {
+                                       "fired":  false,
+                                       "message":  "Контроль активен",
+                                       "price":  179600.0
+                                   },
+                        "10:ask":  {
+                                       "fired":  false,
+                                       "message":  "Контроль активен",
+                                       "price":  179600.01
+                                   },
+                        "11:bid":  {
+                                       "fired":  false,
+                                       "message":  "Контроль активен",
+                                       "price":  68.95
+                                   },
+                        "11:ask":  {
+                                       "fired":  false,
+                                       "message":  "Контроль активен",
+                                       "price":  71.98
+                                   },
+                        "12:bid":  {
+                                       "fired":  false,
+                                       "message":  "Контроль активен",
+                                       "price":  68.5
+                                   },
+                        "12:ask":  {
+                                       "fired":  false,
+                                       "message":  "Контроль активен",
+                                       "price":  70.85
+                                   },
+                        "13:bid":  {
+                                       "fired":  false,
+                                       "message":  "Контроль активен",
+                                       "price":  209.0
+                                   },
+                        "13:ask":  {
+                                       "fired":  true,
+                                       "message":  "Сигнал! Условие выполнено",
+                                       "price":  217.4
+                                   },
+                        "14:bid":  {
+                                       "fired":  false,
+                                       "message":  "Контроль активен",
+                                       "price":  59520.0
+                                   },
+                        "14:ask":  {
+                                       "fired":  false,
+                                       "message":  "Контроль активен",
+                                       "price":  59655.34
+                                   }
+                    },
+    "wallet_balance":  {
+                           "currency":  "BYN",
+                           "balance":  2379.28,
+                           "received_at":  "2026-11-29T09:02:50.236543+00:00"
+                       },
+    "wallet_assets":  {
+                          "assets":  [
+                                         {
+                                             "currency":  "ETH",
+                                             "balance":  3.74470385667199E-09,
+                                             "ordersAmount":  0.0,
+                                             "total":  3.74470385667199E-09
+                                         },
+                                         {
+                                             "currency":  "USDT",
+                                             "balance":  8.6500563052397E-06,
+                                             "ordersAmount":  0.0,
+                                             "total":  8.6500563052397E-06
+                                         },
+                                         {
+                                             "currency":  "USD",
+                                             "balance":  0.008606277836512626,
+                                             "ordersAmount":  568.756104587775,
+                                             "total":  568.7647108656115
+                                         },
+                                         {
+                                             "currency":  "LTC",
+                                             "balance":  5.000000004619038,
+                                             "ordersAmount":  0.0,
+                                             "total":  5.000000004619038
+                                         },
+                                         {
+                                             "currency":  "BYN",
+                                             "balance":  0.4934521068086944,
+                                             "ordersAmount":  0.0,
+                                             "total":  0.4934521068086944
+                                         }
+                                     ],
+                          "received_at":  "2026-11-29T09:02:49.540798+00:00"
+                      },
+    "diagnostics":  {
+                        "thread_started":  true,
+                        "last_cycle_started_at":  "2026-11-29T09:02:51.958272+00:00",
+                        "last_cycle_completed_at":  "2026-11-29T09:02:54.112378+00:00",
+                        "last_success_at":  "2026-11-29T09:02:54.053405+00:00",
+                        "last_error_at":  null,
+                        "last_error":  null,
+                        "last_pair":  "USDT-USD",
+                        "cycles":  208,
+                        "successful_requests":  2912,
+                        "failed_requests":  0,
+                        "last_cycle_duration_seconds":  2.155,
+                        "active_pairs":  14,
+                        "active_controllers":  28,
+                        "telegram_sent":  0,
+                        "telegram_failed":  0,
+                        "arbitrage_signals":  0,
+                        "thread_alive":  true,
+                        "auto_arbitrage_enabled":  true
+                    },
+    "timings":  {
+                    "config_snapshot":  {
+                                            "count":  208,
+                                            "min":  0.0001,
+                                            "mean":  0.0004,
+                                            "p50":  0.0004,
+                                            "p95":  0.0005,
+                                            "max":  0.0007,
+                                            "over_1s":  0,
+                                            "over_2s":  0,
+                                            "over_3s":  0
+                                        },
+                    "upstream_semaphore_wait:BTC-BYN":  {
+                                                            "count":  208,
+                                                            "min":  0.0,
+                                                            "mean":  0.0009,
+                                                            "p50":  0.0,
+                                                            "p95":  0.0,
+                                                            "max":  0.1555,
+                                                            "over_1s":  0,
+                                                            "over_2s":  0,
+                                                            "over_3s":  0
+                                                        },
+                    "upstream_http_headers:BTC-BYN":  {
+                                                          "count":  208,
+                                                          "min":  0.0428,
+                                                          "mean":  0.1466,
+                                                          "p50":  0.0786,
+                                                          "p95":  0.3662,
+                                                          "max":  2.9232,
+                                                          "over_1s":  3,
+                                                          "over_2s":  1,
+                                                          "over_3s":  0
+                                                      },
+                    "upstream_response_read:BTC-BYN":  {
+                                                           "count":  208,
+                                                           "min":  0.0064,
+                                                           "mean":  0.0248,
+                                                           "p50":  0.0126,
+                                                           "p95":  0.0362,
+                                                           "max":  0.6884,
+                                                           "over_1s":  0,
+                                                           "over_2s":  0,
+                                                           "over_3s":  0
+                                                       },
+                    "upstream_json_parse:BTC-BYN":  {
+                                                        "count":  208,
+                                                        "min":  0.0006,
+                                                        "mean":  0.0019,
+                                                        "p50":  0.0023,
+                                                        "p95":  0.0025,
+                                                        "max":  0.0049,
+                                                        "over_1s":  0,
+                                                        "over_2s":  0,
+                                                        "over_3s":  0
+                                                    },
+                    "upstream_fetch_total:BTC-BYN":  {
+                                                         "count":  208,
+                                                         "min":  0.0564,
+                                                         "mean":  0.1743,
+                                                         "p50":  0.0943,
+                                                         "p95":  0.3787,
+                                                         "max":  3.5323,
+                                                         "over_1s":  3,
+                                                         "over_2s":  2,
+                                                         "over_3s":  1
+                                                     },
+                    "upstream_semaphore_wait:BTC-USD":  {
+                                                            "count":  208,
+                                                            "min":  0.0,
+                                                            "mean":  0.0,
+                                                            "p50":  0.0,
+                                                            "p95":  0.0,
+                                                            "max":  0.0,
+                                                            "over_1s":  0,
+                                                            "over_2s":  0,
+                                                            "over_3s":  0
+                                                        },
+                    "upstream_http_headers:BTC-USD":  {
+                                                          "count":  208,
+                                                          "min":  0.0427,
+                                                          "mean":  0.1463,
+                                                          "p50":  0.0718,
+                                                          "p95":  0.3131,
+                                                          "max":  6.7759,
+                                                          "over_1s":  2,
+                                                          "over_2s":  1,
+                                                          "over_3s":  1
+                                                      },
+                    "upstream_response_read:BTC-USD":  {
+                                                           "count":  208,
+                                                           "min":  0.0115,
+                                                           "mean":  0.0304,
+                                                           "p50":  0.0173,
+                                                           "p95":  0.0599,
+                                                           "max":  1.3776,
+                                                           "over_1s":  1,
+                                                           "over_2s":  0,
+                                                           "over_3s":  0
+                                                       },
+                    "upstream_json_parse:BTC-USD":  {
+                                                        "count":  208,
+                                                        "min":  0.0007,
+                                                        "mean":  0.0022,
+                                                        "p50":  0.0028,
+                                                        "p95":  0.0031,
+                                                        "max":  0.007,
+                                                        "over_1s":  0,
+                                                        "over_2s":  0,
+                                                        "over_3s":  0
+                                                    },
+                    "upstream_fetch_total:BTC-USD":  {
+                                                         "count":  208,
+                                                         "min":  0.0569,
+                                                         "mean":  0.1789,
+                                                         "p50":  0.0929,
+                                                         "p95":  0.3636,
+                                                         "max":  6.8,
+                                                         "over_1s":  2,
+                                                         "over_2s":  2,
+                                                         "over_3s":  2
+                                                     },
+                    "upstream_semaphore_wait:BTC-USDT":  {
+                                                             "count":  208,
+                                                             "min":  0.0,
+                                                             "mean":  0.0,
+                                                             "p50":  0.0,
+                                                             "p95":  0.0,
+                                                             "max":  0.0,
+                                                             "over_1s":  0,
+                                                             "over_2s":  0,
+                                                             "over_3s":  0
+                                                         },
+                    "upstream_http_headers:BTC-USDT":  {
+                                                           "count":  208,
+                                                           "min":  0.0372,
+                                                           "mean":  0.1164,
+                                                           "p50":  0.0717,
+                                                           "p95":  0.3102,
+                                                           "max":  1.8078,
+                                                           "over_1s":  2,
+                                                           "over_2s":  0,
+                                                           "over_3s":  0
+                                                       },
+                    "upstream_response_read:BTC-USDT":  {
+                                                            "count":  208,
+                                                            "min":  0.01,
+                                                            "mean":  0.0232,
+                                                            "p50":  0.0157,
+                                                            "p95":  0.0399,
+                                                            "max":  0.3605,
+                                                            "over_1s":  0,
+                                                            "over_2s":  0,
+                                                            "over_3s":  0
+                                                        },
+                    "upstream_json_parse:BTC-USDT":  {
+                                                         "count":  208,
+                                                         "min":  0.0007,
+                                                         "mean":  0.0021,
+                                                         "p50":  0.0026,
+                                                         "p95":  0.0029,
+                                                         "max":  0.0043,
+                                                         "over_1s":  0,
+                                                         "over_2s":  0,
+                                                         "over_3s":  0
+                                                     },
+                    "upstream_fetch_total:BTC-USDT":  {
+                                                          "count":  208,
+                                                          "min":  0.0513,
+                                                          "mean":  0.1418,
+                                                          "p50":  0.0916,
+                                                          "p95":  0.3344,
+                                                          "max":  1.8583,
+                                                          "over_1s":  2,
+                                                          "over_2s":  0,
+                                                          "over_3s":  0
+                                                      },
+                    "upstream_semaphore_wait:ETH-BYN":  {
+                                                            "count":  208,
+                                                            "min":  0.0,
+                                                            "mean":  0.0,
+                                                            "p50":  0.0,
+                                                            "p95":  0.0,
+                                                            "max":  0.0,
+                                                            "over_1s":  0,
+                                                            "over_2s":  0,
+                                                            "over_3s":  0
+                                                        },
+                    "upstream_http_headers:ETH-BYN":  {
+                                                          "count":  208,
+                                                          "min":  0.0411,
+                                                          "mean":  0.1043,
+                                                          "p50":  0.0714,
+                                                          "p95":  0.3301,
+                                                          "max":  0.4927,
+                                                          "over_1s":  0,
+                                                          "over_2s":  0,
+                                                          "over_3s":  0
+                                                      },
+                    "upstream_response_read:ETH-BYN":  {
+                                                           "count":  208,
+                                                           "min":  0.0074,
+                                                           "mean":  0.0205,
+                                                           "p50":  0.0158,
+                                                           "p95":  0.0361,
+                                                           "max":  0.303,
+                                                           "over_1s":  0,
+                                                           "over_2s":  0,
+                                                           "over_3s":  0
+                                                       },
+                    "upstream_json_parse:ETH-BYN":  {
+                                                        "count":  208,
+                                                        "min":  0.0009,
+                                                        "mean":  0.0026,
+                                                        "p50":  0.0032,
+                                                        "p95":  0.0036,
+                                                        "max":  0.0081,
+                                                        "over_1s":  0,
+                                                        "over_2s":  0,
+                                                        "over_3s":  0
+                                                    },
+                    "upstream_fetch_total:ETH-BYN":  {
+                                                         "count":  208,
+                                                         "min":  0.0562,
+                                                         "mean":  0.1276,
+                                                         "p50":  0.0896,
+                                                         "p95":  0.3577,
+                                                         "max":  0.5096,
+                                                         "over_1s":  0,
+                                                         "over_2s":  0,
+                                                         "over_3s":  0
+                                                     },
+                    "upstream_semaphore_wait:ETH-USD":  {
+                                                            "count":  208,
+                                                            "min":  0.0,
+                                                            "mean":  0.0,
+                                                            "p50":  0.0,
+                                                            "p95":  0.0,
+                                                            "max":  0.0,
+                                                            "over_1s":  0,
+                                                            "over_2s":  0,
+                                                            "over_3s":  0
+                                                        },
+                    "upstream_http_headers:ETH-USD":  {
+                                                          "count":  208,
+                                                          "min":  0.0388,
+                                                          "mean":  0.1088,
+                                                          "p50":  0.0709,
+                                                          "p95":  0.2975,
+                                                          "max":  1.4126,
+                                                          "over_1s":  1,
+                                                          "over_2s":  0,
+                                                          "over_3s":  0
+                                                      },
+                    "upstream_response_read:ETH-USD":  {
+                                                           "count":  208,
+                                                           "min":  0.0161,
+                                                           "mean":  0.04,
+                                                           "p50":  0.0257,
+                                                           "p95":  0.0668,
+                                                           "max":  1.2145,
+                                                           "over_1s":  1,
+                                                           "over_2s":  0,
+                                                           "over_3s":  0
+                                                       },
+                    "upstream_json_parse:ETH-USD":  {
+                                                        "count":  208,
+                                                        "min":  0.0011,
+                                                        "mean":  0.0032,
+                                                        "p50":  0.0041,
+                                                        "p95":  0.0046,
+                                                        "max":  0.0055,
+                                                        "over_1s":  0,
+                                                        "over_2s":  0,
+                                                        "over_3s":  0
+                                                    },
+                    "upstream_fetch_total:ETH-USD":  {
+                                                         "count":  208,
+                                                         "min":  0.064,
+                                                         "mean":  0.1521,
+                                                         "p50":  0.1024,
+                                                         "p95":  0.3614,
+                                                         "max":  1.6993,
+                                                         "over_1s":  2,
+                                                         "over_2s":  0,
+                                                         "over_3s":  0
+                                                     },
+                    "upstream_semaphore_wait:ETH-USDT":  {
+                                                             "count":  208,
+                                                             "min":  0.0,
+                                                             "mean":  0.0,
+                                                             "p50":  0.0,
+                                                             "p95":  0.0,
+                                                             "max":  0.0,
+                                                             "over_1s":  0,
+                                                             "over_2s":  0,
+                                                             "over_3s":  0
+                                                         },
+                    "upstream_http_headers:ETH-USDT":  {
+                                                           "count":  208,
+                                                           "min":  0.0368,
+                                                           "mean":  0.0996,
+                                                           "p50":  0.0709,
+                                                           "p95":  0.2818,
+                                                           "max":  0.6724,
+                                                           "over_1s":  0,
+                                                           "over_2s":  0,
+                                                           "over_3s":  0
+                                                       },
+                    "upstream_response_read:ETH-USDT":  {
+                                                            "count":  208,
+                                                            "min":  0.0154,
+                                                            "mean":  0.035,
+                                                            "p50":  0.0256,
+                                                            "p95":  0.0529,
+                                                            "max":  0.5975,
+                                                            "over_1s":  0,
+                                                            "over_2s":  0,
+                                                            "over_3s":  0
+                                                        },
+                    "upstream_json_parse:ETH-USDT":  {
+                                                         "count":  208,
+                                                         "min":  0.0011,
+                                                         "mean":  0.0034,
+                                                         "p50":  0.0038,
+                                                         "p95":  0.005,
+                                                         "max":  0.0054,
+                                                         "over_1s":  0,
+                                                         "over_2s":  0,
+                                                         "over_3s":  0
+                                                     },
+                    "upstream_fetch_total:ETH-USDT":  {
+                                                          "count":  208,
+                                                          "min":  0.06,
+                                                          "mean":  0.138,
+                                                          "p50":  0.1025,
+                                                          "p95":  0.3283,
+                                                          "max":  0.9092,
+                                                          "over_1s":  0,
+                                                          "over_2s":  0,
+                                                          "over_3s":  0
+                                                      },
+                    "upstream_semaphore_wait:LTC-BYN":  {
+                                                            "count":  208,
+                                                            "min":  0.0,
+                                                            "mean":  0.0,
+                                                            "p50":  0.0,
+                                                            "p95":  0.0,
+                                                            "max":  0.0,
+                                                            "over_1s":  0,
+                                                            "over_2s":  0,
+                                                            "over_3s":  0
+                                                        },
+                    "upstream_http_headers:LTC-BYN":  {
+                                                          "count":  208,
+                                                          "min":  0.0377,
+                                                          "mean":  0.1062,
+                                                          "p50":  0.0699,
+                                                          "p95":  0.2927,
+                                                          "max":  1.0701,
+                                                          "over_1s":  1,
+                                                          "over_2s":  0,
+                                                          "over_3s":  0
+                                                      },
+                    "upstream_response_read:LTC-BYN":  {
+                                                           "count":  208,
+                                                           "min":  0.0131,
+                                                           "mean":  0.0358,
+                                                           "p50":  0.0218,
+                                                           "p95":  0.0674,
+                                                           "max":  1.7077,
+                                                           "over_1s":  1,
+                                                           "over_2s":  0,
+                                                           "over_3s":  0
+                                                       },
+                    "upstream_json_parse:LTC-BYN":  {
+                                                        "count":  208,
+                                                        "min":  0.001,
+                                                        "mean":  0.0026,
+                                                        "p50":  0.0031,
+                                                        "p95":  0.0039,
+                                                        "max":  0.0051,
+                                                        "over_1s":  0,
+                                                        "over_2s":  0,
+                                                        "over_3s":  0
+                                                    },
+                    "upstream_fetch_total:LTC-BYN":  {
+                                                         "count":  208,
+                                                         "min":  0.0596,
+                                                         "mean":  0.1447,
+                                                         "p50":  0.095,
+                                                         "p95":  0.3308,
+                                                         "max":  2.5863,
+                                                         "over_1s":  2,
+                                                         "over_2s":  1,
+                                                         "over_3s":  0
+                                                     },
+                    "upstream_semaphore_wait:LTC-USD":  {
+                                                            "count":  208,
+                                                            "min":  0.0,
+                                                            "mean":  0.0,
+                                                            "p50":  0.0,
+                                                            "p95":  0.0,
+                                                            "max":  0.0,
+                                                            "over_1s":  0,
+                                                            "over_2s":  0,
+                                                            "over_3s":  0
+                                                        },
+                    "upstream_http_headers:LTC-USD":  {
+                                                          "count":  208,
+                                                          "min":  0.0386,
+                                                          "mean":  0.1022,
+                                                          "p50":  0.0695,
+                                                          "p95":  0.2848,
+                                                          "max":  0.777,
+                                                          "over_1s":  0,
+                                                          "over_2s":  0,
+                                                          "over_3s":  0
+                                                      },
+                    "upstream_response_read:LTC-USD":  {
+                                                           "count":  208,
+                                                           "min":  0.0074,
+                                                           "mean":  0.0166,
+                                                           "p50":  0.0133,
+                                                           "p95":  0.0386,
+                                                           "max":  0.1111,
+                                                           "over_1s":  0,
+                                                           "over_2s":  0,
+                                                           "over_3s":  0
+                                                       },
+                    "upstream_json_parse:LTC-USD":  {
+                                                        "count":  208,
+                                                        "min":  0.0007,
+                                                        "mean":  0.0019,
+                                                        "p50":  0.0024,
+                                                        "p95":  0.0027,
+                                                        "max":  0.0029,
+                                                        "over_1s":  0,
+                                                        "over_2s":  0,
+                                                        "over_3s":  0
+                                                    },
+                    "upstream_fetch_total:LTC-USD":  {
+                                                         "count":  208,
+                                                         "min":  0.0507,
+                                                         "mean":  0.1208,
+                                                         "p50":  0.0858,
+                                                         "p95":  0.3237,
+                                                         "max":  0.8402,
+                                                         "over_1s":  0,
+                                                         "over_2s":  0,
+                                                         "over_3s":  0
+                                                     },
+                    "upstream_semaphore_wait:LTC-USDT":  {
+                                                             "count":  208,
+                                                             "min":  0.0,
+                                                             "mean":  0.0,
+                                                             "p50":  0.0,
+                                                             "p95":  0.0,
+                                                             "max":  0.0,
+                                                             "over_1s":  0,
+                                                             "over_2s":  0,
+                                                             "over_3s":  0
+                                                         },
+                    "upstream_http_headers:LTC-USDT":  {
+                                                           "count":  208,
+                                                           "min":  0.0384,
+                                                           "mean":  0.0939,
+                                                           "p50":  0.0693,
+                                                           "p95":  0.2657,
+                                                           "max":  0.893,
+                                                           "over_1s":  0,
+                                                           "over_2s":  0,
+                                                           "over_3s":  0
+                                                       },
+                    "upstream_response_read:LTC-USDT":  {
+                                                            "count":  208,
+                                                            "min":  0.0062,
+                                                            "mean":  0.0166,
+                                                            "p50":  0.0134,
+                                                            "p95":  0.0275,
+                                                            "max":  0.1702,
+                                                            "over_1s":  0,
+                                                            "over_2s":  0,
+                                                            "over_3s":  0
+                                                        },
+                    "upstream_json_parse:LTC-USDT":  {
+                                                         "count":  208,
+                                                         "min":  0.0007,
+                                                         "mean":  0.0024,
+                                                         "p50":  0.0024,
+                                                         "p95":  0.0036,
+                                                         "max":  0.0052,
+                                                         "over_1s":  0,
+                                                         "over_2s":  0,
+                                                         "over_3s":  0
+                                                     },
+                    "upstream_fetch_total:LTC-USDT":  {
+                                                          "count":  208,
+                                                          "min":  0.0512,
+                                                          "mean":  0.113,
+                                                          "p50":  0.0862,
+                                                          "p95":  0.2888,
+                                                          "max":  0.9125,
+                                                          "over_1s":  0,
+                                                          "over_2s":  0,
+                                                          "over_3s":  0
+                                                      },
+                    "upstream_semaphore_wait:SOL-BYN":  {
+                                                            "count":  208,
+                                                            "min":  0.0,
+                                                            "mean":  0.0,
+                                                            "p50":  0.0,
+                                                            "p95":  0.0,
+                                                            "max":  0.0,
+                                                            "over_1s":  0,
+                                                            "over_2s":  0,
+                                                            "over_3s":  0
+                                                        },
+                    "upstream_http_headers:SOL-BYN":  {
+                                                          "count":  208,
+                                                          "min":  0.0331,
+                                                          "mean":  0.0933,
+                                                          "p50":  0.0695,
+                                                          "p95":  0.2611,
+                                                          "max":  0.5976,
+                                                          "over_1s":  0,
+                                                          "over_2s":  0,
+                                                          "over_3s":  0
+                                                      },
+                    "upstream_response_read:SOL-BYN":  {
+                                                           "count":  208,
+                                                           "min":  0.0006,
+                                                           "mean":  0.0124,
+                                                           "p50":  0.0076,
+                                                           "p95":  0.0201,
+                                                           "max":  0.2305,
+                                                           "over_1s":  0,
+                                                           "over_2s":  0,
+                                                           "over_3s":  0
+                                                       },
+                    "upstream_json_parse:SOL-BYN":  {
+                                                        "count":  208,
+                                                        "min":  0.0004,
+                                                        "mean":  0.0011,
+                                                        "p50":  0.0012,
+                                                        "p95":  0.0016,
+                                                        "max":  0.0018,
+                                                        "over_1s":  0,
+                                                        "over_2s":  0,
+                                                        "over_3s":  0
+                                                    },
+                    "upstream_fetch_total:SOL-BYN":  {
+                                                         "count":  208,
+                                                         "min":  0.0417,
+                                                         "mean":  0.1069,
+                                                         "p50":  0.0783,
+                                                         "p95":  0.2752,
+                                                         "max":  0.6064,
+                                                         "over_1s":  0,
+                                                         "over_2s":  0,
+                                                         "over_3s":  0
+                                                     },
+                    "upstream_semaphore_wait:SOL-USD":  {
+                                                            "count":  208,
+                                                            "min":  0.0,
+                                                            "mean":  0.0,
+                                                            "p50":  0.0,
+                                                            "p95":  0.0,
+                                                            "max":  0.0,
+                                                            "over_1s":  0,
+                                                            "over_2s":  0,
+                                                            "over_3s":  0
+                                                        },
+                    "upstream_http_headers:SOL-USD":  {
+                                                          "count":  208,
+                                                          "min":  0.0353,
+                                                          "mean":  0.1025,
+                                                          "p50":  0.0666,
+                                                          "p95":  0.3318,
+                                                          "max":  1.0586,
+                                                          "over_1s":  1,
+                                                          "over_2s":  0,
+                                                          "over_3s":  0
+                                                      },
+                    "upstream_response_read:SOL-USD":  {
+                                                           "count":  208,
+                                                           "min":  0.0003,
+                                                           "mean":  0.0077,
+                                                           "p50":  0.0038,
+                                                           "p95":  0.0107,
+                                                           "max":  0.2908,
+                                                           "over_1s":  0,
+                                                           "over_2s":  0,
+                                                           "over_3s":  0
+                                                       },
+                    "upstream_json_parse:SOL-USD":  {
+                                                        "count":  208,
+                                                        "min":  0.0003,
+                                                        "mean":  0.0008,
+                                                        "p50":  0.0008,
+                                                        "p95":  0.0012,
+                                                        "max":  0.0021,
+                                                        "over_1s":  0,
+                                                        "over_2s":  0,
+                                                        "over_3s":  0
+                                                    },
+                    "upstream_fetch_total:SOL-USD":  {
+                                                         "count":  208,
+                                                         "min":  0.0404,
+                                                         "mean":  0.1111,
+                                                         "p50":  0.0717,
+                                                         "p95":  0.3555,
+                                                         "max":  1.0653,
+                                                         "over_1s":  1,
+                                                         "over_2s":  0,
+                                                         "over_3s":  0
+                                                     },
+                    "upstream_semaphore_wait:SOL-USDT":  {
+                                                             "count":  208,
+                                                             "min":  0.0,
+                                                             "mean":  0.0,
+                                                             "p50":  0.0,
+                                                             "p95":  0.0,
+                                                             "max":  0.0,
+                                                             "over_1s":  0,
+                                                             "over_2s":  0,
+                                                             "over_3s":  0
+                                                         },
+                    "upstream_http_headers:SOL-USDT":  {
+                                                           "count":  208,
+                                                           "min":  0.035,
+                                                           "mean":  0.1078,
+                                                           "p50":  0.0697,
+                                                           "p95":  0.304,
+                                                           "max":  1.9386,
+                                                           "over_1s":  1,
+                                                           "over_2s":  0,
+                                                           "over_3s":  0
+                                                       },
+                    "upstream_response_read:SOL-USDT":  {
+                                                            "count":  208,
+                                                            "min":  0.0006,
+                                                            "mean":  0.006,
+                                                            "p50":  0.0039,
+                                                            "p95":  0.0101,
+                                                            "max":  0.2211,
+                                                            "over_1s":  0,
+                                                            "over_2s":  0,
+                                                            "over_3s":  0
+                                                        },
+                    "upstream_json_parse:SOL-USDT":  {
+                                                         "count":  208,
+                                                         "min":  0.0003,
+                                                         "mean":  0.0009,
+                                                         "p50":  0.001,
+                                                         "p95":  0.0013,
+                                                         "max":  0.0021,
+                                                         "over_1s":  0,
+                                                         "over_2s":  0,
+                                                         "over_3s":  0
+                                                     },
+                    "upstream_fetch_total:SOL-USDT":  {
+                                                          "count":  208,
+                                                          "min":  0.0391,
+                                                          "mean":  0.1148,
+                                                          "p50":  0.0751,
+                                                          "p95":  0.3111,
+                                                          "max":  1.9451,
+                                                          "over_1s":  1,
+                                                          "over_2s":  0,
+                                                          "over_3s":  0
+                                                      },
+                    "upstream_semaphore_wait:USDT-BYN":  {
+                                                             "count":  208,
+                                                             "min":  0.0,
+                                                             "mean":  0.0,
+                                                             "p50":  0.0,
+                                                             "p95":  0.0,
+                                                             "max":  0.0,
+                                                             "over_1s":  0,
+                                                             "over_2s":  0,
+                                                             "over_3s":  0
+                                                         },
+                    "upstream_http_headers:USDT-BYN":  {
+                                                           "count":  208,
+                                                           "min":  0.0374,
+                                                           "mean":  0.0908,
+                                                           "p50":  0.069,
+                                                           "p95":  0.2537,
+                                                           "max":  1.0853,
+                                                           "over_1s":  1,
+                                                           "over_2s":  0,
+                                                           "over_3s":  0
+                                                       },
+                    "upstream_response_read:USDT-BYN":  {
+                                                            "count":  208,
+                                                            "min":  0.0108,
+                                                            "mean":  0.0216,
+                                                            "p50":  0.0184,
+                                                            "p95":  0.0334,
+                                                            "max":  0.2593,
+                                                            "over_1s":  0,
+                                                            "over_2s":  0,
+                                                            "over_3s":  0
+                                                        },
+                    "upstream_json_parse:USDT-BYN":  {
+                                                         "count":  208,
+                                                         "min":  0.0011,
+                                                         "mean":  0.003,
+                                                         "p50":  0.0038,
+                                                         "p95":  0.0042,
+                                                         "max":  0.0093,
+                                                         "over_1s":  0,
+                                                         "over_2s":  0,
+                                                         "over_3s":  0
+                                                     },
+                    "upstream_fetch_total:USDT-BYN":  {
+                                                          "count":  208,
+                                                          "min":  0.0534,
+                                                          "mean":  0.1155,
+                                                          "p50":  0.0917,
+                                                          "p95":  0.284,
+                                                          "max":  1.1093,
+                                                          "over_1s":  1,
+                                                          "over_2s":  0,
+                                                          "over_3s":  0
+                                                      },
+                    "upstream_semaphore_wait:USDT-USD":  {
+                                                             "count":  208,
+                                                             "min":  0.0,
+                                                             "mean":  0.0,
+                                                             "p50":  0.0,
+                                                             "p95":  0.0,
+                                                             "max":  0.0,
+                                                             "over_1s":  0,
+                                                             "over_2s":  0,
+                                                             "over_3s":  0
+                                                         },
+                    "upstream_http_headers:USDT-USD":  {
+                                                           "count":  208,
+                                                           "min":  0.0372,
+                                                           "mean":  0.1105,
+                                                           "p50":  0.0707,
+                                                           "p95":  0.3408,
+                                                           "max":  0.8708,
+                                                           "over_1s":  0,
+                                                           "over_2s":  0,
+                                                           "over_3s":  0
+                                                       },
+                    "upstream_response_read:USDT-USD":  {
+                                                            "count":  208,
+                                                            "min":  0.0173,
+                                                            "mean":  0.0392,
+                                                            "p50":  0.0267,
+                                                            "p95":  0.0801,
+                                                            "max":  0.8788,
+                                                            "over_1s":  0,
+                                                            "over_2s":  0,
+                                                            "over_3s":  0
+                                                        },
+                    "upstream_json_parse:USDT-USD":  {
+                                                         "count":  208,
+                                                         "min":  0.0012,
+                                                         "mean":  0.0036,
+                                                         "p50":  0.0045,
+                                                         "p95":  0.0049,
+                                                         "max":  0.0079,
+                                                         "over_1s":  0,
+                                                         "over_2s":  0,
+                                                         "over_3s":  0
+                                                     },
+                    "upstream_fetch_total:USDT-USD":  {
+                                                          "count":  208,
+                                                          "min":  0.0624,
+                                                          "mean":  0.1534,
+                                                          "p50":  0.1017,
+                                                          "p95":  0.3811,
+                                                          "max":  1.1842,
+                                                          "over_1s":  2,
+                                                          "over_2s":  0,
+                                                          "over_3s":  0
+                                                      },
+                    "orderbook_stage_total":  {
+                                                  "count":  208,
+                                                  "min":  1.2042,
+                                                  "mean":  1.8997,
+                                                  "p50":  1.6754,
+                                                  "p95":  2.8847,
+                                                  "max":  10.8608,
+                                                  "over_1s":  208,
+                                                  "over_2s":  38,
+                                                  "over_3s":  9
+                                              },
+                    "state_file_write":  {
+                                             "count":  208,
+                                             "min":  0.0231,
+                                             "mean":  0.0694,
+                                             "p50":  0.0472,
+                                             "p95":  0.1105,
+                                             "max":  3.3572,
+                                             "over_1s":  1,
+                                             "over_2s":  1,
+                                             "over_3s":  1
+                                         },
+                    "controller_processing":  {
+                                                  "count":  208,
+                                                  "min":  0.0234,
+                                                  "mean":  0.0696,
+                                                  "p50":  0.0475,
+                                                  "p95":  0.1108,
+                                                  "max":  3.3573,
+                                                  "over_1s":  1,
+                                                  "over_2s":  1,
+                                                  "over_3s":  1
+                                              },
+                    "arbitrage_calculation":  {
+                                                  "count":  208,
+                                                  "min":  0.0094,
+                                                  "mean":  0.0256,
+                                                  "p50":  0.0285,
+                                                  "p95":  0.0387,
+                                                  "max":  0.0494,
+                                                  "over_1s":  0,
+                                                  "over_2s":  0,
+                                                  "over_3s":  0
+                                              }
+                },
+    "timings_capacity_per_metric":  300,
+    "server_time":  "2026-11-29T09:03:04.052796+00:00"
+}
