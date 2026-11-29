@@ -578,10 +578,12 @@ def monitor_loop():
         # останутся установленными и разбудят поток после завершения цикла.
         wake_event.clear()
         cycle_started = time.perf_counter()
+        stage_started = time.perf_counter()
 
         try:
             with lock:
                 current_config = json.loads(json.dumps(config))
+            record_timing("config_snapshot", time.perf_counter() - stage_started)
 
             price_monitor_enabled = bool(current_config["auto_enabled"])
             arb = current_config.get("arbitrage") or {}
@@ -761,7 +763,10 @@ def monitor_loop():
                         arb.get("currency", "USDT"),
                         arb.get("amount", 100),
                     )
-                    if send_telegram_message(msg):
+                    telegram_started = time.perf_counter()
+                    telegram_ok = send_telegram_message(msg)
+                    record_timing("telegram_arbitrage_send", time.perf_counter() - telegram_started)
+                    if telegram_ok:
                         with lock:
                             monitor_metrics["arbitrage_signals"] += 1
                         print(
