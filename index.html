@@ -571,6 +571,83 @@ input[type="checkbox"] {
     }
 }
 
+
+/* Сворачиваемые панели */
+.collapsible-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-width: 0;
+    margin: -2px 0 0;
+}
+.collapsible-header h2 {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.collapsible-title {
+    min-width: 0;
+    font-size: 16px;
+    font-weight: 700;
+    overflow-wrap: anywhere;
+}
+.collapsible-toggle {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 36px;
+    padding: 7px 10px;
+    background: #26384d;
+    border: 1px solid #43536a;
+    border-radius: 7px;
+    color: #e8edf5;
+    font-size: 13px;
+    line-height: 1.2;
+}
+.collapsible-toggle:hover {
+    background: #31465f;
+}
+.collapsible-chevron {
+    display: inline-block;
+    transition: transform .15s ease;
+    font-size: 15px;
+}
+.collapsible-panel.is-collapsed .collapsible-chevron {
+    transform: rotate(-90deg);
+}
+.collapsible-content[hidden] {
+    display: none !important;
+}
+.collapsible-panel > .collapsible-header {
+    margin-bottom: 14px;
+}
+.collapsible-panel.is-collapsed > .collapsible-header {
+    margin-bottom: 0;
+}
+.monitor-card.collapsible-panel {
+    display: block;
+}
+.monitor-card .collapsible-content {
+    display: grid;
+    grid-template-columns: 155px 1fr;
+    gap: 18px;
+    align-items: stretch;
+}
+@media (max-width: 700px) {
+    .monitor-card .collapsible-content {
+        grid-template-columns: 1fr;
+    }
+}
+@media (max-width: 430px) {
+    .collapsible-toggle {
+        min-height: 40px;
+        padding: 8px 10px;
+    }
+}
+
 </style>
 </head>
 
@@ -586,7 +663,7 @@ input[type="checkbox"] {
 
     <!-- Панель управления -->
 
-    <div class="panel">
+    <div class="panel collapsible-panel" id="controls-panel">
 
         <div class="controls">
 
@@ -624,21 +701,8 @@ input[type="checkbox"] {
 
     </div>
 
-    <!-- Общий баланс кошелька BYNEX -->
-    <div class="panel wallet-balance-panel">
-        <div class="wallet-balance-heading">
-            <h2>Общий баланс BYNEX</h2>
-            <div id="walletBalanceState" class="wallet-balance-state">
-                Ожидание данных с BYNEX
-            </div>
-        </div>
-        <div id="walletBalanceValue" class="wallet-balance-value">—</div>
-        <div id="walletBalanceMeta" class="wallet-balance-meta">
-            Валюта: —<br>Последнее обновление: —
-        </div>
-    </div>
-
-    <div class="panel">
+    <!-- Связь с BYNEX -->
+    <div class="panel collapsible-panel" id="bynex-connection-panel">
         <h2>Связь с BYNEX</h2>
         <div class="bynex-connection-panel">
             <div>
@@ -651,8 +715,22 @@ input[type="checkbox"] {
         </div>
     </div>
 
+    <!-- Общий баланс кошелька BYNEX -->
+    <div class="panel wallet-balance-panel collapsible-panel" id="wallet-balance-panel">
+        <div class="wallet-balance-heading">
+            <h2>Общий баланс BYNEX</h2>
+            <div id="walletBalanceState" class="wallet-balance-state">
+                Ожидание данных с BYNEX
+            </div>
+        </div>
+        <div id="walletBalanceValue" class="wallet-balance-value">—</div>
+        <div id="walletBalanceMeta" class="wallet-balance-meta">
+            Валюта: —<br>Последнее обновление: —
+        </div>
+    </div>
+
     <!-- Остатки BYN, USD и USDT из расширенного баланса BYNEX -->
-    <div class="panel wallet-assets-panel">
+    <div class="panel wallet-assets-panel collapsible-panel" id="wallet-assets-panel">
         <h2>Остатки валют BYNEX</h2>
         <div id="walletAssetsState" class="wallet-balance-state">Ожидание данных с BYNEX</div>
         <div id="walletAssetsGrid" class="wallet-assets-grid">
@@ -664,7 +742,7 @@ input[type="checkbox"] {
     </div>
 
 <!-- Арбитражный модуль -->
-<div class="panel arbitrage-panel">
+<div class="panel arbitrage-panel collapsible-panel" id="arbitrage-panel">
 
     <h2>Арбитраж</h2>
 
@@ -899,6 +977,137 @@ let applyingRemoteConfig = false;
 let saveConfigTimer = null;
 let configPollTimer = null;
 
+// ==========================================
+// СВОРАЧИВАЕМЫЕ БЛОКИ И СОХРАНЕНИЕ ИХ СОСТОЯНИЯ
+// ==========================================
+
+const COLLAPSE_STORAGE_KEY = "bynexMonitor.collapsible.v1";
+let collapseStates = {};
+
+try {
+    const savedCollapseStates = JSON.parse(localStorage.getItem(COLLAPSE_STORAGE_KEY) || "{}");
+    if (savedCollapseStates && typeof savedCollapseStates === "object" &&
+        !Array.isArray(savedCollapseStates)) {
+        collapseStates = savedCollapseStates;
+    }
+} catch (error) {
+    console.warn("Не удалось прочитать состояния сворачивания:", error);
+}
+
+function saveCollapseStates() {
+    try {
+        localStorage.setItem(COLLAPSE_STORAGE_KEY, JSON.stringify(collapseStates));
+    } catch (error) {
+        // Недоступность localStorage не должна влиять на работу монитора.
+        console.warn("Не удалось сохранить состояния сворачивания:", error);
+    }
+}
+
+function attachCollapsible(panel, key, title, headingSelector = null) {
+    if (!panel || panel.dataset.collapsibleReady === "true") return;
+
+    const content = document.createElement("div");
+    content.className = "collapsible-content";
+    const heading = headingSelector ? panel.querySelector(headingSelector) : null;
+
+    const header = document.createElement("div");
+    header.className = "collapsible-header";
+
+    const titleNode = heading || document.createElement("span");
+    if (!heading) {
+        titleNode.className = "collapsible-title";
+        titleNode.textContent = title;
+    }
+
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "collapsible-toggle";
+    toggle.setAttribute("aria-controls", "collapse-content-" +
+        key.replace(/[^a-zA-Z0-9_-]/g, "-"));
+    const chevron = document.createElement("span");
+    chevron.className = "collapsible-chevron";
+    chevron.setAttribute("aria-hidden", "true");
+    chevron.textContent = "▾";
+    const toggleText = document.createElement("span");
+    toggle.append(chevron, toggleText);
+
+    const contentId = toggle.getAttribute("aria-controls");
+    content.id = contentId;
+
+    while (panel.firstChild) {
+        const child = panel.firstChild;
+        if (child === heading) {
+            panel.removeChild(child);
+            continue;
+        }
+        content.appendChild(child);
+    }
+
+    header.append(titleNode, toggle);
+    panel.append(header, content);
+    panel.classList.add("collapsible-panel");
+    panel.dataset.collapsibleReady = "true";
+    panel.dataset.collapseKey = key;
+
+    const setCollapsed = collapsed => {
+        panel.classList.toggle("is-collapsed", collapsed);
+        content.hidden = collapsed;
+        toggle.setAttribute("aria-expanded", String(!collapsed));
+        toggle.setAttribute("aria-label",
+            (collapsed ? "Развернуть: " : "Свернуть: ") +
+            (titleNode.textContent || title));
+        toggleText.textContent = collapsed ? "Развернуть" : "Свернуть";
+    };
+
+    const initiallyCollapsed = collapseStates[key] === true;
+    setCollapsed(initiallyCollapsed);
+
+    toggle.addEventListener("click", () => {
+        const collapsed = !panel.classList.contains("is-collapsed");
+        collapseStates[key] = collapsed;
+        setCollapsed(collapsed);
+        saveCollapseStates();
+    });
+
+    panel._collapseTitle = titleNode;
+}
+
+function initializeStaticCollapsibles() {
+    attachCollapsible(
+        document.getElementById("controls-panel"),
+        "controls",
+        "Панель управления"
+    );
+    attachCollapsible(
+        document.getElementById("bynex-connection-panel"),
+        "bynex-connection",
+        "Связь с BYNEX",
+        "h2"
+    );
+    attachCollapsible(
+        document.getElementById("wallet-balance-panel"),
+        "wallet-balance",
+        "Общий баланс BYNEX",
+        ".wallet-balance-heading h2"
+    );
+    attachCollapsible(
+        document.getElementById("wallet-assets-panel"),
+        "wallet-assets",
+        "Остатки валют BYNEX",
+        "h2"
+    );
+    attachCollapsible(
+        document.getElementById("arbitrage-panel"),
+        "arbitrage",
+        "Арбитраж",
+        "h2"
+    );
+}
+
+initializeStaticCollapsibles();
+
+
+
 // Форматирование чисел
 function formatNumber(value) {
 
@@ -1035,7 +1244,10 @@ function addMonitor(initialPair = "USDT-BYN", savedCard = null) {
 
     monitorsContainer.appendChild(card);
 
+    attachCollapsible(card, "monitor-card:" + id, "Торговая пара: " + initialPair);
     const select = card.querySelector(".pair-select");
+    card._collapseTitle.textContent = "Торговая пара: " +
+        (select.options[select.selectedIndex]?.textContent || initialPair);
 
     select.value = initialPair;
 
@@ -1123,6 +1335,8 @@ function addMonitor(initialPair = "USDT-BYN", savedCard = null) {
     // При смене торговой пары сбрасываем контрольные цены:
     // значения в разных парах могут быть несопоставимы.
     select.addEventListener("change", function() {
+        card._collapseTitle.textContent = "Торговая пара: " +
+            (select.options[select.selectedIndex]?.textContent || select.value);
         ["bid", "ask"].forEach(side => {
             const controlInput = card.querySelector("." + side + "-control-value");
             const controlMode = card.querySelector("." + side + "-control-mode");
