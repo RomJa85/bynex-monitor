@@ -883,6 +883,9 @@ class BynexHandler(SimpleHTTPRequestHandler):
     def handle_one_request(self):
         started = time.perf_counter()
         self._diagnostic_status = None
+        self.raw_requestline = b""
+        self.path = ""
+
         with lock:
             http_metrics["active_handlers"] += 1
             http_metrics["peak_active_handlers"] = max(
@@ -892,9 +895,12 @@ class BynexHandler(SimpleHTTPRequestHandler):
         try:
             return super().handle_one_request()
         finally:
-            route = urlparse(getattr(self, "path", "")).path or "unknown"
-            status = self._diagnostic_status
-            record_http_request(route, time.perf_counter() - started, status)
+            if self.raw_requestline:
+                route = urlparse(self.path).path or "unknown"
+                status = self._diagnostic_status
+                record_http_request(
+                    route, time.perf_counter() - started, status
+                )
             with lock:
                 http_metrics["active_handlers"] = max(
                     0, http_metrics["active_handlers"] - 1
