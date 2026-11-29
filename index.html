@@ -1249,10 +1249,9 @@ function addMonitor(initialPair = "USDT-BYN", savedCard = null) {
 
     attachCollapsible(card, "monitor-card:" + id, "Торговая пара: " + initialPair);
     const select = card.querySelector(".pair-select");
+    select.value = initialPair;
     card._collapseTitle.textContent = "Торговая пара: " +
         (select.options[select.selectedIndex]?.textContent || initialPair);
-
-    select.value = initialPair;
 
     // Восстановление контроллеров из серверной конфигурации.
     if (savedCard) {
