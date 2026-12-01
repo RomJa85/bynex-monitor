@@ -1382,6 +1382,18 @@ function addMonitor(initialPair = "USDT-BYN", savedCard = null) {
     // Сразу получаем данные для новой пары
     getOrderBook(card);
 
+    // Прокручиваем страницу к новой карточке только при ручном добавлении.
+    // При восстановлении конфигурации (savedCard) автоматическая прокрутка
+    // не выполняется, поэтому обычная синхронизация не меняет позицию страницы.
+    if (!savedCard) {
+        requestAnimationFrame(() => {
+            card.scrollIntoView({
+                behavior: "smooth",
+                block: "start"
+            });
+        });
+    }
+
 }
 
 // Браузерные уведомления Chrome / Windows.
