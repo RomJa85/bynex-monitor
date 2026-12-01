@@ -273,10 +273,19 @@ def process_order_transactions(order_id, transactions):
             return None
         original = dict(pending)
 
-    executed = sum(
-        (decimal_value(item.get("amount")) for item in transactions if isinstance(item, dict)),
-        Decimal("0")
-    )
+    transaction_amounts = []
+    for item in transactions:
+        if not isinstance(item, dict) or item.get("amount") is None:
+            raise ValueError("В транзакции отсутствует сумма исполнения")
+        try:
+            transaction_amount = Decimal(str(item["amount"]))
+        except (InvalidOperation, ValueError, TypeError):
+            raise ValueError("Некорректная сумма исполнения в транзакции")
+        if not transaction_amount.is_finite() or transaction_amount <= 0:
+            raise ValueError("Сумма исполнения в транзакции должна быть положительной")
+        transaction_amounts.append(transaction_amount)
+
+    executed = sum(transaction_amounts, Decimal("0"))
     amount = decimal_value(original.get("amount"))
     if amount <= 0:
         raise ValueError("Исходный объём ордера должен быть положительным")
