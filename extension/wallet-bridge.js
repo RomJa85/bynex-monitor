@@ -311,14 +311,23 @@
         const transactions = await response.json();
         if (!Array.isArray(transactions)) throw new Error("Некорректный ответ API транзакций");
 
-        const normalized = transactions.map(item => ({
-            amount: String(item?.amount ?? "0"),
-            price: String(item?.price ?? ""),
-            fee: String(item?.fee ?? "0"),
-            totalWithoutFee: String(item?.totalWithoutFee ?? "0"),
-            totalWithFee: String(item?.totalWithFee ?? "0"),
-            date: item?.date ?? null
-        }));
+        const normalized = transactions.map(item => {
+            if (!item || typeof item !== "object" || item.amount === null || item.amount === undefined) {
+                throw new Error("В транзакции отсутствует сумма исполнения");
+            }
+            const amount = String(item.amount).trim();
+            if (!/^(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?$/.test(amount) || !Number.isFinite(Number(amount)) || Number(amount) <= 0) {
+                throw new Error("Некорректная сумма исполнения в транзакции");
+            }
+            return {
+                amount,
+                price: String(item.price ?? ""),
+                fee: String(item.fee ?? "0"),
+                totalWithoutFee: String(item.totalWithoutFee ?? "0"),
+                totalWithFee: String(item.totalWithFee ?? "0"),
+                date: item.date ?? null
+            };
+        });
         const upload = await fetch(endpoint, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
