@@ -6,6 +6,7 @@ import threading
 import time
 from collections import defaultdict, deque
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse, parse_qs
@@ -64,6 +65,16 @@ wallet_assets_state = {
     "assets": [],
     "received_at": None,
 }
+orders_state = {
+    "initialized": False,
+    "open": {},
+    "pending": {},
+    "closed": [],
+    "progress_notifications": [],
+    "updated_at": None,
+}
+orders_notification_inflight = set()
+ORDERS_STATE_FILE = os.path.join(BASE_DIR, "orders_state.json")
 bynex_connection_state = {
     "page_present": False,
     "auth_state": "unknown",
@@ -153,6 +164,258 @@ def record_orderbook_result(pair, success, error=None):
             monitor_metrics["failed_requests"] += 1
             monitor_metrics["last_error_at"] = now
             monitor_metrics["last_error"] = "{}: {}".format(pair, str(error)[:300])
+
+
+
+
+def decimal_value(value, default="0"):
+    try:
+        result = Decimal(str(value if value is not None else default))
+        return result if result.is_finite() else Decimal(default)
+    except (InvalidOperation, ValueError, TypeError):
+        return Decimal(default)
+
+
+def progress_notification_text(order):
+    return (
+        "Изменение исполнения ордера BYNEX\n"
+        "Пара: {}\n"
+        "Тип: {}\n"
+        "Цена: {}\n"
+        "Объём: {}\n"
+        "Исполнено: {} ({}%)\n"
+        "Остаток: {}"
+    ).format(
+        order.get("pair", "—"), order.get("side", "—"), order.get("price", "—"),
+        order.get("amount", "—"), order.get("executed_amount", "0"),
+        order.get("execution_percent", "0"), order.get("rest", "—")
+    )
+
+
+def order_notification_text(order):
+    pair = order.get("pair", "—")
+    side = order.get("side", "Ордер")
+    status = order.get("final_status", "закрыт")
+    return (
+        "Ордер BYNEX закрыт\n"
+        "Пара: {}\n"
+        "Тип: {}\n"
+        "Цена: {}\n"
+        "Объём: {}\n"
+        "Исполнено: {} ({}%)\n"
+        "Статус: {}\n"
+        "Закрыт: {}"
+    ).format(
+        pair, side, order.get("price", "—"), order.get("amount", "—"),
+        order.get("executed_amount", "0"), order.get("execution_percent", "0"),
+        status, order.get("closed_at", "—")
+    )
+
+
+def persist_orders_state():
+    with lock:
+        snapshot = json.loads(json.dumps(orders_state))
+    atomic_write_json(ORDERS_STATE_FILE, snapshot)
+
+
+def retry_order_notifications():
+    with lock:
+        pending_notifications = []
+        for item in orders_state["closed"]:
+            order_id = str(item.get("id", ""))
+            if not item.get("notification_sent") and order_id not in orders_notification_inflight:
+                orders_notification_inflight.add(order_id)
+                pending_notifications.append(dict(item))
+    for item in pending_notifications:
+        order_id = str(item.get("id", ""))
+        sent = False
+        try:
+            sent = send_telegram_message(order_notification_text(item))
+        finally:
+            with lock:
+                orders_notification_inflight.discard(order_id)
+                if sent:
+                    for stored in orders_state["closed"]:
+                        if stored.get("id") == order_id:
+                            stored["notification_sent"] = True
+                            break
+            if sent:
+                persist_orders_state()
+
+    with lock:
+        progress_events = []
+        for event in orders_state["progress_notifications"]:
+            event_key = "progress:" + str(event.get("event_id", ""))
+            if not event.get("notification_sent") and event_key not in orders_notification_inflight:
+                orders_notification_inflight.add(event_key)
+                progress_events.append(dict(event))
+    for event in progress_events:
+        event_key = "progress:" + str(event.get("event_id", ""))
+        sent = False
+        try:
+            sent = send_telegram_message(progress_notification_text(event))
+        finally:
+            with lock:
+                orders_notification_inflight.discard(event_key)
+                if sent:
+                    for stored in orders_state["progress_notifications"]:
+                        if stored.get("event_id") == event.get("event_id"):
+                            stored["notification_sent"] = True
+                            break
+            if sent:
+                persist_orders_state()
+
+
+def process_order_transactions(order_id, transactions):
+    with lock:
+        pending = orders_state["pending"].get(order_id)
+        if pending is None:
+            return None
+        original = dict(pending)
+
+    transaction_amounts = []
+    for item in transactions:
+        if not isinstance(item, dict) or item.get("amount") is None:
+            raise ValueError("В транзакции отсутствует сумма исполнения")
+        try:
+            transaction_amount = Decimal(str(item["amount"]))
+        except (InvalidOperation, ValueError, TypeError):
+            raise ValueError("Некорректная сумма исполнения в транзакции")
+        if not transaction_amount.is_finite() or transaction_amount <= 0:
+            raise ValueError("Сумма исполнения в транзакции должна быть положительной")
+        transaction_amounts.append(transaction_amount)
+
+    executed = sum(transaction_amounts, Decimal("0"))
+    amount = decimal_value(original.get("amount"))
+    if amount <= 0:
+        raise ValueError("Исходный объём ордера должен быть положительным")
+    if executed < 0:
+        raise ValueError("Отрицательный объём исполнения")
+    if amount > 0 and executed > amount:
+        raise ValueError("Исполненный объём превышает исходный")
+
+    if executed == 0:
+        final_status = "Отменён без исполнения"
+    elif amount > 0 and executed < amount:
+        final_status = "Частично исполнен, остаток отменён"
+    else:
+        final_status = "Исполнен полностью"
+
+    percent = (executed / amount * Decimal("100")) if amount > 0 else Decimal("0")
+    result = {
+        **original,
+        "state": "closed",
+        "final_status": final_status,
+        "executed_amount": format(executed, "f"),
+        "remaining_amount": format(max(Decimal("0"), amount - executed), "f"),
+        "execution_percent": format(percent.quantize(Decimal("0.01")), "f"),
+        "transaction_count": len(transactions),
+        "closed_at": utc_now(),
+        "notification_sent": False,
+    }
+    with lock:
+        orders_state["pending"].pop(order_id, None)
+        orders_state["closed"] = [
+            item for item in orders_state["closed"] if item.get("id") != order_id
+        ]
+        orders_state["closed"].insert(0, result)
+        orders_state["closed"] = orders_state["closed"][:500]
+        orders_state["updated_at"] = utc_now()
+    persist_orders_state()
+    retry_order_notifications()
+    return result
+
+
+def accept_open_orders_snapshot(raw_orders):
+    incoming = {}
+    for item in raw_orders:
+        if not isinstance(item, dict):
+            continue
+        order_id = str(item.get("id", "")).strip()
+        pair = str(item.get("currencyPair", item.get("pair", ""))).upper().strip()
+        if not order_id or len(order_id) > 80 or not re.fullmatch(r"[A-Z0-9]{2,12}-[A-Z0-9]{2,12}", pair):
+            continue
+        order_type = str(item.get("orderType", item.get("type", ""))).strip()
+        side = "Покупка" if "buy" in order_type.lower() else ("Продажа" if "sell" in order_type.lower() else order_type or "—")
+        amount = str(item.get("amount", "0"))
+        rest = str(item.get("rest", amount))
+        executed = max(Decimal("0"), decimal_value(amount) - decimal_value(rest))
+        percent = decimal_value(item.get("executionPercent"))
+        if percent == 0 and decimal_value(amount) > 0 and executed > 0:
+            percent = executed / decimal_value(amount) * Decimal("100")
+        incoming[order_id] = {
+            "id": order_id,
+            "pair": pair,
+            "side": side,
+            "order_type": order_type,
+            "price": str(item.get("price", "")),
+            "amount": amount,
+            "rest": rest,
+            "executed_amount": format(executed, "f"),
+            "execution_percent": format(percent, "f"),
+            "create_date": item.get("createDate"),
+            "source_status": str(item.get("status", "")),
+            "state": "partially_filled_open" if executed > 0 else "open",
+        }
+
+    with lock:
+        if not orders_state["initialized"]:
+            for order_id, current in incoming.items():
+                current["last_progress_signature"] = current["executed_amount"] + "|" + current["rest"]
+            orders_state["open"] = incoming
+            orders_state["initialized"] = True
+        else:
+            previous = orders_state["open"]
+            for order_id, old_order in previous.items():
+                if order_id not in incoming:
+                    orders_state["pending"].setdefault(order_id, {
+                        **old_order,
+                        "state": "pending_verification",
+                        "disappeared_at": utc_now(),
+                    })
+            for order_id, current in incoming.items():
+                if order_id in previous:
+                    previous_state = previous[order_id]
+                    old_executed = decimal_value(previous_state.get("executed_amount"))
+                    new_executed = decimal_value(current.get("executed_amount"))
+                    signature = current["executed_amount"] + "|" + current["rest"]
+                    if new_executed > old_executed and new_executed > 0:
+                        event_id = order_id + ":" + signature
+                        if not any(event.get("event_id") == event_id for event in orders_state["progress_notifications"]):
+                            orders_state["progress_notifications"].append({
+                                **current,
+                                "event_id": event_id,
+                                "notification_sent": False,
+                            })
+                    current["last_progress_signature"] = signature
+                    if current["execution_percent"] == "0" and previous_state.get("execution_percent") != "0":
+                        current["execution_percent"] = previous_state.get("execution_percent")
+                        current["executed_amount"] = previous_state.get("executed_amount")
+                        current["state"] = "partially_filled_open"
+                else:
+                    current["last_progress_signature"] = current["executed_amount"] + "|" + current["rest"]
+            orders_state["progress_notifications"] = orders_state["progress_notifications"][-500:]
+            orders_state["open"] = incoming
+        orders_state["updated_at"] = utc_now()
+        pending_ids = list(orders_state["pending"].keys())
+    persist_orders_state()
+    return pending_ids
+
+
+def get_orders_snapshot():
+    with lock:
+        open_orders = list(orders_state["open"].values())
+        closed_orders = list(orders_state["closed"])
+        pending_ids = list(orders_state["pending"].keys())
+        updated_at = orders_state["updated_at"]
+    return {
+        "initialized": orders_state["initialized"],
+        "open": open_orders,
+        "closed": closed_orders,
+        "pending_count": len(pending_ids),
+        "pending_ids": pending_ids,
+        "updated_at": updated_at,
+    }
 
 
 def read_json(path, default):
@@ -824,7 +1087,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
         path = urlparse(self.path).path
         origin_allowed = (
             origin == GITHUB_ORIGIN
-            or (origin == BYNEX_ORIGIN and path in ("/api/wallet-balance", "/api/wallet-assets", "/api/bynex-connection"))
+            or (origin == BYNEX_ORIGIN and path in ("/api/wallet-balance", "/api/wallet-assets", "/api/bynex-connection", "/api/orders/snapshot", "/api/orders/transactions"))
         )
         if origin_allowed:
             self.send_header("Access-Control-Allow-Origin", origin)
@@ -855,6 +1118,9 @@ class BynexHandler(SimpleHTTPRequestHandler):
             "/api/wallet-balance",
             "/api/wallet-assets",
             "/api/bynex-connection",
+            "/api/orders",
+            "/api/orders/snapshot",
+            "/api/orders/transactions",
         )
         if parsed.path not in allowed_paths:
             self.send_error(404, "Not found")
@@ -863,7 +1129,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
         origin_allowed = (
             origin == GITHUB_ORIGIN
             or (
-                parsed.path in ("/api/wallet-balance", "/api/wallet-assets", "/api/bynex-connection")
+                parsed.path in ("/api/wallet-balance", "/api/wallet-assets", "/api/bynex-connection", "/api/orders/snapshot", "/api/orders/transactions")
                 and origin == BYNEX_ORIGIN
             )
         )
@@ -927,6 +1193,11 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 self.send_json(200, state)
             return
 
+        if parsed.path == "/api/orders":
+            retry_order_notifications()
+            self.send_json(200, get_orders_snapshot())
+            return
+
         if parsed.path == "/api/config":
             with lock:
                 self.send_json(200, config)
@@ -958,6 +1229,50 @@ class BynexHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
+
+        if parsed.path == "/api/orders/snapshot":
+            if self.headers.get("Origin") != BYNEX_ORIGIN:
+                self.send_json(403, {"error": "Origin not allowed"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 1024 * 1024:
+                    self.send_json(400, {"error": "Некорректный размер запроса"})
+                    return
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(payload, dict) or not isinstance(payload.get("orders"), list):
+                    raise ValueError("Ожидался список открытых ордеров")
+                if len(payload["orders"]) > 1000:
+                    raise ValueError("Слишком много ордеров в одном запросе")
+                pending_ids = accept_open_orders_snapshot(payload["orders"])
+                self.send_json(200, {"ok": True, "pending_ids": pending_ids})
+            except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
+                self.send_json(400, {"error": str(error)})
+            return
+
+        if parsed.path == "/api/orders/transactions":
+            if self.headers.get("Origin") != BYNEX_ORIGIN:
+                self.send_json(403, {"error": "Origin not allowed"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 1024 * 512:
+                    self.send_json(400, {"error": "Некорректный размер запроса"})
+                    return
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("Ожидался объект результата транзакций")
+                order_id = str(payload.get("order_id", "")).strip()
+                transactions = payload.get("transactions")
+                if not order_id or len(order_id) > 80 or not isinstance(transactions, list):
+                    raise ValueError("Некорректные данные транзакций")
+                if len(transactions) > 10000:
+                    raise ValueError("Слишком много транзакций")
+                result = process_order_transactions(order_id, transactions)
+                self.send_json(200, {"ok": True, "processed": result is not None, "order": result})
+            except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
+                self.send_json(400, {"error": str(error)})
+            return
 
         if parsed.path == "/api/wallet-balance":
             if self.headers.get("Origin") != BYNEX_ORIGIN:
@@ -1142,6 +1457,12 @@ def main():
     loaded_state = read_json(STATE_FILE, {})
     if isinstance(loaded_state, dict):
         fired_state = loaded_state
+
+    loaded_orders = read_json(ORDERS_STATE_FILE, {})
+    if isinstance(loaded_orders, dict):
+        for key in ("initialized", "open", "pending", "closed", "progress_notifications", "updated_at"):
+            if key in loaded_orders:
+                orders_state[key] = loaded_orders[key]
 
     secrets_data = load_secrets()
     if not secrets_data["telegram_token"] or not secrets_data["chat_id"]:
