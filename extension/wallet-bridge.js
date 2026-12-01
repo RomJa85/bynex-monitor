@@ -266,7 +266,7 @@
             return null;
         }
         if (!payload || typeof payload !== "object") return null;
-        for (const key of ["orders", "items", "content", "result", "data"]) {
+        for (const key of ["orders", "orderList", "items", "content", "list", "rows", "records", "result", "data"]) {
             if (Object.prototype.hasOwnProperty.call(payload, key)) {
                 const found = extractOrderList(payload[key], depth + 1);
                 if (found !== null) return found;
@@ -345,24 +345,33 @@
             const token = typeof authData?.token === "string" ? authData.token : "";
             if (!token) return;
 
-            const response = await fetch(
-                "https://bynex.io/trading/ru/api/order/list/trading?page=1&pageSize=100&status=confirmed&status=notConfirmed",
-                {
-                    method: "GET",
-                    headers: {
-                        "Accept": "application/json, text/plain, */*",
-                        "Authorization": "Bearer " + token
-                    },
-                    referrer: "https://bynex.io/trading/ru/wallets",
-                    mode: "cors",
-                    credentials: "include",
-                    cache: "no-store"
-                }
-            );
-            if (!response.ok) throw new Error("Список открытых ордеров: HTTP " + response.status);
-            const payload = await response.json();
-            const sourceOrders = extractOrderList(payload);
-            if (sourceOrders === null) throw new Error("Не удалось распознать формат списка открытых ордеров");
+            const sourceOrders = [];
+            const pageSize = 25;
+            let page = 1;
+            for (; page <= 20; page += 1) {
+                const response = await fetch(
+                    "https://bynex.io/trading/ru/api/order/list/trading?page=" + page +
+                    "&pageSize=" + pageSize + "&status=confirmed&status=notConfirmed",
+                    {
+                        method: "GET",
+                        headers: {
+                            "Accept": "application/json, text/plain, */*",
+                            "Authorization": "Bearer " + token
+                        },
+                        referrer: "https://bynex.io/trading/ru/wallets",
+                        mode: "cors",
+                        credentials: "include",
+                        cache: "no-store"
+                    }
+                );
+                if (!response.ok) throw new Error("Список открытых ордеров: HTTP " + response.status);
+                const payload = await response.json();
+                const pageOrders = extractOrderList(payload);
+                if (pageOrders === null) throw new Error("Не удалось распознать формат списка открытых ордеров");
+                sourceOrders.push(...pageOrders);
+                if (pageOrders.length < pageSize) break;
+            }
+            if (page > 20) throw new Error("Достигнут предел страниц списка открытых ордеров; снимок не отправлен");
             const orders = sourceOrders.map(normalizeOpenOrder).filter(Boolean);
             if (orders.length !== sourceOrders.length) {
                 throw new Error("В списке открытых ордеров обнаружены записи неизвестного формата");
