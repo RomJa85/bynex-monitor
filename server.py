@@ -178,12 +178,12 @@ def decimal_value(value, default="0"):
 
 def progress_notification_text(order):
     return (
-        "Изменение исполнения ордера BYNEX\\n"
-        "Пара: {}\\n"
-        "Тип: {}\\n"
-        "Цена: {}\\n"
-        "Объём: {}\\n"
-        "Исполнено: {} ({}%)\\n"
+        "Изменение исполнения ордера BYNEX\n"
+        "Пара: {}\n"
+        "Тип: {}\n"
+        "Цена: {}\n"
+        "Объём: {}\n"
+        "Исполнено: {} ({}%)\n"
         "Остаток: {}"
     ).format(
         order.get("pair", "—"), order.get("side", "—"), order.get("price", "—"),
