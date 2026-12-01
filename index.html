@@ -143,6 +143,7 @@ h1 {
 }
 
 .monitor-card {
+    scroll-margin-top: 16px;
     display: grid;
     grid-template-columns: 155px 1fr;
     gap: 18px;
@@ -1255,6 +1256,22 @@ function addMonitor(initialPair = "USDT-BYN", savedCard = null) {
     monitorsContainer.appendChild(card);
 
     attachCollapsible(card, "monitor-card:" + id, "Торговая пара: " + initialPair);
+
+    // При ручном добавлении новой карточки сразу переводим её в видимую область.
+    // Восстановление конфигурации с сервера не должно менять позицию страницы.
+    if (!savedCard) {
+        requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+                if (!card.isConnected) return;
+                const reduceMotion = window.matchMedia &&
+                    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+                card.scrollIntoView({
+                    behavior: reduceMotion ? "auto" : "smooth",
+                    block: "start"
+                });
+            });
+        });
+    }
     const select = card.querySelector(".pair-select");
     select.value = initialPair;
     card._collapseTitle.textContent = "Торговая пара: " +
