@@ -72,6 +72,7 @@ orders_state = {
     "closed": [],
     "updated_at": None,
 }
+orders_notification_inflight = set()
 ORDERS_STATE_FILE = os.path.join(BASE_DIR, "orders_state.json")
 bynex_connection_state = {
     "page_present": False,
@@ -202,18 +203,27 @@ def persist_orders_state():
 
 def retry_order_notifications():
     with lock:
-        pending_notifications = [
-            item for item in orders_state["closed"]
-            if not item.get("notification_sent")
-        ]
+        pending_notifications = []
+        for item in orders_state["closed"]:
+            order_id = str(item.get("id", ""))
+            if not item.get("notification_sent") and order_id not in orders_notification_inflight:
+                orders_notification_inflight.add(order_id)
+                pending_notifications.append(dict(item))
     for item in pending_notifications:
-        if send_telegram_message(order_notification_text(item)):
+        order_id = str(item.get("id", ""))
+        sent = False
+        try:
+            sent = send_telegram_message(order_notification_text(item))
+        finally:
             with lock:
-                for stored in orders_state["closed"]:
-                    if stored.get("id") == item.get("id"):
-                        stored["notification_sent"] = True
-                        break
-            persist_orders_state()
+                orders_notification_inflight.discard(order_id)
+                if sent:
+                    for stored in orders_state["closed"]:
+                        if stored.get("id") == order_id:
+                            stored["notification_sent"] = True
+                            break
+            if sent:
+                persist_orders_state()
 
 
 def process_order_transactions(order_id, transactions):
@@ -228,6 +238,8 @@ def process_order_transactions(order_id, transactions):
         Decimal("0")
     )
     amount = decimal_value(original.get("amount"))
+    if amount <= 0:
+        raise ValueError("Исходный объём ордера должен быть положительным")
     if executed < 0:
         raise ValueError("Отрицательный объём исполнения")
     if amount > 0 and executed > amount:
@@ -277,7 +289,7 @@ def accept_open_orders_snapshot(raw_orders):
         order_type = str(item.get("orderType", item.get("type", ""))).strip()
         side = "Покупка" if "buy" in order_type.lower() else ("Продажа" if "sell" in order_type.lower() else order_type or "—")
         amount = str(item.get("amount", "0"))
-        rest = str(item.get("rest", "0"))
+        rest = str(item.get("rest", amount))
         executed = max(Decimal("0"), decimal_value(amount) - decimal_value(rest))
         percent = decimal_value(item.get("executionPercent"))
         if percent == 0 and decimal_value(amount) > 0 and executed > 0:
@@ -1116,6 +1128,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             return
 
         if parsed.path == "/api/orders":
+            retry_order_notifications()
             self.send_json(200, get_orders_snapshot())
             return
 
