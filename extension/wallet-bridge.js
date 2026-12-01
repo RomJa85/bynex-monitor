@@ -49,6 +49,7 @@
         if (instance.sessionActivityTimer !== null) clearTimeout(instance.sessionActivityTimer);
         if (instance.domRetryTimer !== null) clearTimeout(instance.domRetryTimer);
         if (instance.extendedBalancesTimer !== null) clearInterval(instance.extendedBalancesTimer);
+        if (instance.ordersTimer !== null) clearInterval(instance.ordersTimer);
         if (instance.connectionHeartbeatTimer !== null) clearInterval(instance.connectionHeartbeatTimer);
         instance = null;
         log("Bridge остановлен.");
@@ -256,6 +257,157 @@
         instance.sessionActivityTimer = setTimeout(dispatchSessionActivity, delay);
     }
 
+
+    function extractOrderList(payload, depth = 0) {
+        if (depth > 5) return null;
+        if (Array.isArray(payload)) {
+            if (payload.length === 0) return payload;
+            if (payload.some(item => item && typeof item === "object" && item.id != null)) return payload;
+            return null;
+        }
+        if (!payload || typeof payload !== "object") return null;
+        for (const key of ["orders", "items", "content", "result", "data"]) {
+            if (Object.prototype.hasOwnProperty.call(payload, key)) {
+                const found = extractOrderList(payload[key], depth + 1);
+                if (found !== null) return found;
+            }
+        }
+        return null;
+    }
+
+    function normalizeOpenOrder(item) {
+        if (!item || typeof item !== "object" || item.id == null) return null;
+        const pair = String(item.currencyPair || "").toUpperCase();
+        if (!/^[A-Z0-9]{2,12}-[A-Z0-9]{2,12}$/.test(pair)) return null;
+        return {
+            id: String(item.id),
+            orderType: String(item.orderType || ""),
+            currencyPair: pair,
+            price: String(item.price ?? ""),
+            amount: String(item.amount ?? ""),
+            rest: String(item.rest ?? item.amount ?? ""),
+            executionPercent: String(item.executionPercent ?? "0"),
+            status: String(item.status ?? ""),
+            createDate: item.createDate ?? null
+        };
+    }
+
+    async function sendOrderTransactions(orderId, token, endpoint) {
+        const response = await fetch(
+            "https://bynex.io/trading/ru/api/order/transactions/" + encodeURIComponent(orderId),
+            {
+                method: "GET",
+                headers: {
+                    "Accept": "application/json, text/plain, */*",
+                    "Authorization": "Bearer " + token
+                },
+                referrer: "https://bynex.io/trading/ru/wallets",
+                mode: "cors",
+                credentials: "include",
+                cache: "no-store"
+            }
+        );
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        const transactions = await response.json();
+        if (!Array.isArray(transactions)) throw new Error("Некорректный ответ API транзакций");
+
+        const normalized = transactions.map(item => ({
+            amount: String(item?.amount ?? "0"),
+            price: String(item?.price ?? ""),
+            fee: String(item?.fee ?? "0"),
+            totalWithoutFee: String(item?.totalWithoutFee ?? "0"),
+            totalWithFee: String(item?.totalWithFee ?? "0"),
+            date: item?.date ?? null
+        }));
+        const upload = await fetch(endpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ order_id: String(orderId), transactions: normalized }),
+            cache: "no-store",
+            credentials: "omit"
+        });
+        if (!upload.ok) throw new Error("Не удалось передать итог ордера: HTTP " + upload.status);
+    }
+
+    async function pollOrders() {
+        const activeInstance = instance;
+        if (!activeInstance || activeInstance.stopped || !activeInstance.apiUrl || activeInstance.ordersPolling) return;
+        activeInstance.ordersPolling = true;
+        try {
+            const rawAuthData = localStorage.getItem("bynex_token");
+            if (!rawAuthData) return;
+            let authData;
+            try {
+                authData = JSON.parse(rawAuthData);
+            } catch {
+                return;
+            }
+            const token = typeof authData?.token === "string" ? authData.token : "";
+            if (!token) return;
+
+            const response = await fetch(
+                "https://bynex.io/trading/ru/api/order/list/trading?page=1&pageSize=100&status=confirmed&status=notConfirmed",
+                {
+                    method: "GET",
+                    headers: {
+                        "Accept": "application/json, text/plain, */*",
+                        "Authorization": "Bearer " + token
+                    },
+                    referrer: "https://bynex.io/trading/ru/wallets",
+                    mode: "cors",
+                    credentials: "include",
+                    cache: "no-store"
+                }
+            );
+            if (!response.ok) throw new Error("Список открытых ордеров: HTTP " + response.status);
+            const payload = await response.json();
+            const sourceOrders = extractOrderList(payload);
+            if (sourceOrders === null) throw new Error("Не удалось распознать формат списка открытых ордеров");
+            const orders = sourceOrders.map(normalizeOpenOrder).filter(Boolean);
+            if (orders.length !== sourceOrders.length) {
+                throw new Error("В списке открытых ордеров обнаружены записи неизвестного формата");
+            }
+
+            const snapshotEndpoint = new URL(activeInstance.apiUrl);
+            if (!snapshotEndpoint.pathname.endsWith("/api/wallet-balance")) {
+                throw new Error("Некорректный адрес API сервера");
+            }
+            snapshotEndpoint.pathname = snapshotEndpoint.pathname.replace(
+                /\/api\/wallet-balance$/,
+                "/api/orders/snapshot"
+            );
+            const snapshotResponse = await fetch(snapshotEndpoint.toString(), {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ orders }),
+                cache: "no-store",
+                credentials: "omit"
+            });
+            if (!snapshotResponse.ok) throw new Error("Передача списка ордеров: HTTP " + snapshotResponse.status);
+            const snapshot = await snapshotResponse.json();
+
+            const transactionEndpoint = new URL(activeInstance.apiUrl);
+            transactionEndpoint.pathname = transactionEndpoint.pathname.replace(
+                /\/api\/wallet-balance$/,
+                "/api/orders/transactions"
+            );
+            const pendingIds = Array.isArray(snapshot.pending_ids) ? snapshot.pending_ids : [];
+            for (const orderId of pendingIds) {
+                if (instance !== activeInstance || activeInstance.stopped) return;
+                try {
+                    await sendOrderTransactions(orderId, token, transactionEndpoint.toString());
+                } catch (error) {
+                    console.warn("[BYNEX Monitor] Итоговая проверка ордера " + orderId + " отложена:", error.message);
+                }
+            }
+            activeInstance.lastOrdersPollAt = Date.now();
+        } catch (error) {
+            console.warn("[BYNEX Monitor] Мониторинг ордеров:", error.message);
+        } finally {
+            activeInstance.ordersPolling = false;
+        }
+    }
+
     function startWhenDomReady(settings, attempt = 0) {
         if (!instance || instance.stopped) return;
 
@@ -292,6 +444,8 @@
         }, 15_000);
         sendExtendedBalances();
         instance.extendedBalancesTimer = setInterval(sendExtendedBalances, 60_000);
+        pollOrders();
+        instance.ordersTimer = setInterval(pollOrders, 12_000);
 
         log("Bridge запущен. Перезагрузка страницы — каждые 10 минут.");
     }
@@ -320,6 +474,9 @@
             sessionActivityTimer: null,
             domRetryTimer: null,
             extendedBalancesTimer: null,
+            ordersTimer: null,
+            ordersPolling: false,
+            lastOrdersPollAt: null,
             connectionHeartbeatTimer: null
         };
 
