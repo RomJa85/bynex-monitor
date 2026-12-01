@@ -70,6 +70,7 @@ orders_state = {
     "open": {},
     "pending": {},
     "closed": [],
+    "progress_notifications": [],
     "updated_at": None,
 }
 orders_notification_inflight = set()
@@ -175,6 +176,22 @@ def decimal_value(value, default="0"):
         return Decimal(default)
 
 
+def progress_notification_text(order):
+    return (
+        "Изменение исполнения ордера BYNEX\\n"
+        "Пара: {}\\n"
+        "Тип: {}\\n"
+        "Цена: {}\\n"
+        "Объём: {}\\n"
+        "Исполнено: {} ({}%)\\n"
+        "Остаток: {}"
+    ).format(
+        order.get("pair", "—"), order.get("side", "—"), order.get("price", "—"),
+        order.get("amount", "—"), order.get("executed_amount", "0"),
+        order.get("execution_percent", "0"), order.get("rest", "—")
+    )
+
+
 def order_notification_text(order):
     pair = order.get("pair", "—")
     side = order.get("side", "Ордер")
@@ -220,6 +237,29 @@ def retry_order_notifications():
                 if sent:
                     for stored in orders_state["closed"]:
                         if stored.get("id") == order_id:
+                            stored["notification_sent"] = True
+                            break
+            if sent:
+                persist_orders_state()
+
+    with lock:
+        progress_events = []
+        for event in orders_state["progress_notifications"]:
+            event_key = "progress:" + str(event.get("event_id", ""))
+            if not event.get("notification_sent") and event_key not in orders_notification_inflight:
+                orders_notification_inflight.add(event_key)
+                progress_events.append(dict(event))
+    for event in progress_events:
+        event_key = "progress:" + str(event.get("event_id", ""))
+        sent = False
+        try:
+            sent = send_telegram_message(progress_notification_text(event))
+        finally:
+            with lock:
+                orders_notification_inflight.discard(event_key)
+                if sent:
+                    for stored in orders_state["progress_notifications"]:
+                        if stored.get("event_id") == event.get("event_id"):
                             stored["notification_sent"] = True
                             break
             if sent:
@@ -311,6 +351,8 @@ def accept_open_orders_snapshot(raw_orders):
 
     with lock:
         if not orders_state["initialized"]:
+            for order_id, current in incoming.items():
+                current["last_progress_signature"] = current["executed_amount"] + "|" + current["rest"]
             orders_state["open"] = incoming
             orders_state["initialized"] = True
         else:
@@ -325,10 +367,25 @@ def accept_open_orders_snapshot(raw_orders):
             for order_id, current in incoming.items():
                 if order_id in previous:
                     previous_state = previous[order_id]
+                    old_executed = decimal_value(previous_state.get("executed_amount"))
+                    new_executed = decimal_value(current.get("executed_amount"))
+                    signature = current["executed_amount"] + "|" + current["rest"]
+                    if new_executed > old_executed and new_executed > 0:
+                        event_id = order_id + ":" + signature
+                        if not any(event.get("event_id") == event_id for event in orders_state["progress_notifications"]):
+                            orders_state["progress_notifications"].append({
+                                **current,
+                                "event_id": event_id,
+                                "notification_sent": False,
+                            })
+                    current["last_progress_signature"] = signature
                     if current["execution_percent"] == "0" and previous_state.get("execution_percent") != "0":
                         current["execution_percent"] = previous_state.get("execution_percent")
                         current["executed_amount"] = previous_state.get("executed_amount")
                         current["state"] = "partially_filled_open"
+                else:
+                    current["last_progress_signature"] = current["executed_amount"] + "|" + current["rest"]
+            orders_state["progress_notifications"] = orders_state["progress_notifications"][-500:]
             orders_state["open"] = incoming
         orders_state["updated_at"] = utc_now()
         pending_ids = list(orders_state["pending"].keys())
@@ -1394,7 +1451,7 @@ def main():
 
     loaded_orders = read_json(ORDERS_STATE_FILE, {})
     if isinstance(loaded_orders, dict):
-        for key in ("initialized", "open", "pending", "closed", "updated_at"):
+        for key in ("initialized", "open", "pending", "closed", "progress_notifications", "updated_at"):
             if key in loaded_orders:
                 orders_state[key] = loaded_orders[key]
 
