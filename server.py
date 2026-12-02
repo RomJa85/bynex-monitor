@@ -9,7 +9,7 @@ import threading
 import time
 from collections import defaultdict, deque
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from decimal import Decimal, InvalidOperation
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from urllib.error import HTTPError, URLError
@@ -245,8 +245,12 @@ def history_filter_sql(params):
         clauses.append("calculated_at >= ?")
         values.append(date_from + "T00:00:00")
     if date_to:
+        try:
+            next_day = datetime.strptime(date_to, "%Y-%m-%d") + timedelta(days=1)
+        except ValueError:
+            raise ValueError("Некорректная конечная дата фильтра")
         clauses.append("calculated_at < ?")
-        values.append(date_to + "T23:59:59.999999")
+        values.append(next_day.strftime("%Y-%m-%d") + "T00:00:00")
     if currency and currency != "all":
         clauses.append("start_currency = ?")
         values.append(currency.upper())
@@ -1270,11 +1274,20 @@ def monitor_loop():
                 record_timing("arbitrage_calculation", time.perf_counter() - arbitrage_started)
                 if routes:
                     min_margin = float(arb.get("min_margin", 0.3))
-                    saved_count = save_arbitrage_routes(
-                        routes, min_margin, current_config.get("revision", 0)
-                    )
-                    print("ARBITRAGE: в историю сохранено цепочек:", saved_count)
-                qualifying_routes = [route for route in routes if route["margin"] >= float(arb.get("min_margin", 0.3))]
+                    try:
+                        saved_count = save_arbitrage_routes(
+                            routes, min_margin, current_config.get("revision", 0)
+                        )
+                        print("ARBITRAGE: в историю сохранено цепочек:", saved_count)
+                    except sqlite3.Error as history_error:
+                        print("ARBITRAGE HISTORY: ошибка записи SQLite ({})".format(
+                            type(history_error).__name__
+                        ))
+                qualifying_routes = [
+                    route for route in routes
+                    if route["profit"] > 0 and
+                    route["margin"] >= float(arb.get("min_margin", 0.3))
+                ]
                 best = qualifying_routes[0] if qualifying_routes else None
                 if best:
                     msg = format_arbitrage_message(
