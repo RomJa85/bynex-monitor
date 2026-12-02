@@ -1413,6 +1413,17 @@ class BynexHandler(SimpleHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
 
+        # SQLite-файл истории и его служебные файлы не должны раздаваться
+        # как статические ресурсы SimpleHTTPRequestHandler.
+        if parsed.path in (
+            "/arbitrage_history.db",
+            "/arbitrage_history.db-wal",
+            "/arbitrage_history.db-shm",
+            "/arbitrage_history.db-journal",
+        ):
+            self.send_error(404, "Not found")
+            return
+
         if parsed.path == "/api/orderbook":
             params = parse_qs(parsed.query)
             pair = params.get("pair", ["USDT-BYN"])[0].upper()
