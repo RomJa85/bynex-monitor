@@ -5,3 +5,7 @@ monitor_config.json.tmp
 monitor_state.json
 monitor_state.json.tmp
 __pycache__/
+arbitrage_history.db
+arbitrage_history.db-wal
+arbitrage_history.db-shm
+arbitrage_history.db-journal

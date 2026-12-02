@@ -2,10 +2,14 @@ import json
 import math
 import re
 import os
+import csv
+import io
+import sqlite3
 import threading
 import time
 from collections import defaultdict, deque
-from datetime import datetime, timezone
+from contextlib import closing
+from datetime import datetime, timezone, timedelta
 from decimal import Decimal, InvalidOperation
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from urllib.error import HTTPError, URLError
@@ -22,6 +26,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SECRETS_FILE = os.path.join(BASE_DIR, "secrets.json")
 CONFIG_FILE = os.path.join(BASE_DIR, "monitor_config.json")
 STATE_FILE = os.path.join(BASE_DIR, "monitor_state.json")
+ARBITRAGE_HISTORY_DB = os.path.join(BASE_DIR, "arbitrage_history.db")
 
 PAIRS = {
     "USDT-BYN", "USDT-USD",
@@ -146,6 +151,219 @@ monitor_metrics = {
 
 def utc_now():
     return datetime.now(timezone.utc).isoformat()
+
+
+def get_history_connection():
+    connection = sqlite3.connect(ARBITRAGE_HISTORY_DB, timeout=30)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA busy_timeout = 30000")
+    return connection
+
+
+def init_arbitrage_history_db():
+    with closing(get_history_connection()) as connection:
+        connection.execute("PRAGMA journal_mode = WAL")
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS arbitrage_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                calculated_at TEXT NOT NULL,
+                start_currency TEXT NOT NULL,
+                start_amount REAL NOT NULL,
+                final_amount REAL NOT NULL,
+                profit REAL NOT NULL,
+                margin REAL NOT NULL,
+                min_margin REAL NOT NULL,
+                meets_threshold INTEGER NOT NULL,
+                total_fees_json TEXT NOT NULL,
+                route_json TEXT NOT NULL,
+                config_revision INTEGER NOT NULL
+            )
+        """)
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_arb_history_date ON arbitrage_history(calculated_at DESC, id DESC)")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_arb_history_currency ON arbitrage_history(start_currency)")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_arb_history_margin ON arbitrage_history(margin)")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_arb_history_threshold ON arbitrage_history(meets_threshold)")
+        connection.commit()
+
+
+def aggregate_route_fees(route):
+    totals = {}
+    for step in route.get("steps", []):
+        currency = step.get("fee_currency")
+        amount = float(step.get("fee_amount", 0))
+        if currency and amount:
+            totals[currency] = totals.get(currency, 0.0) + amount
+    return totals
+
+
+def save_arbitrage_routes(routes, min_margin, config_revision):
+    if not routes:
+        return 0
+    timestamp = utc_now()
+    rows = []
+    for route in routes:
+        fees = aggregate_route_fees(route)
+        route_data = dict(route)
+        route_data["calculated_at"] = timestamp
+        route_data["min_margin"] = float(min_margin)
+        route_data["meets_threshold"] = bool(route["margin"] >= min_margin)
+        rows.append((
+            timestamp,
+            route["currency"],
+            float(route["amount"]),
+            float(route["final"]),
+            float(route["profit"]),
+            float(route["margin"]),
+            float(min_margin),
+            1 if route["margin"] >= min_margin else 0,
+            json.dumps(fees, ensure_ascii=False, separators=(",", ":")),
+            json.dumps(route_data, ensure_ascii=False, separators=(",", ":")),
+            int(config_revision),
+        ))
+    with closing(get_history_connection()) as connection:
+        connection.executemany("""
+            INSERT INTO arbitrage_history (
+                calculated_at, start_currency, start_amount, final_amount,
+                profit, margin, min_margin, meets_threshold,
+                total_fees_json, route_json, config_revision
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, rows)
+        connection.commit()
+    return len(rows)
+
+
+def history_filter_sql(params):
+    clauses = []
+    values = []
+    date_from = params.get("date_from", [None])[0]
+    date_to = params.get("date_to", [None])[0]
+    currency = params.get("start_currency", [None])[0]
+    min_margin = params.get("min_margin", [None])[0]
+    criterion = params.get("criterion", ["all"])[0]
+
+    if date_from:
+        clauses.append("calculated_at >= ?")
+        values.append(date_from + "T00:00:00")
+    if date_to:
+        try:
+            next_day = datetime.strptime(date_to, "%Y-%m-%d") + timedelta(days=1)
+        except ValueError:
+            raise ValueError("Некорректная конечная дата фильтра")
+        clauses.append("calculated_at < ?")
+        values.append(next_day.strftime("%Y-%m-%d") + "T00:00:00")
+    if currency and currency != "all":
+        clauses.append("start_currency = ?")
+        values.append(currency.upper())
+    if min_margin not in (None, ""):
+        try:
+            threshold = float(min_margin)
+            if not math.isfinite(threshold):
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ValueError("Некорректное значение минимальной доходности")
+        clauses.append("margin >= ?")
+        values.append(threshold)
+    if criterion == "yes":
+        clauses.append("meets_threshold = 1")
+    elif criterion == "no":
+        clauses.append("meets_threshold = 0")
+    elif criterion != "all":
+        raise ValueError("Некорректный фильтр соответствия порогу")
+    return (" WHERE " + " AND ".join(clauses) if clauses else ""), values
+
+
+def history_row_to_dict(row):
+    item = dict(row)
+    item["meets_threshold"] = bool(item["meets_threshold"])
+    item["total_fees"] = json.loads(item.pop("total_fees_json") or "{}")
+    item.pop("route_json", None)
+    return item
+
+
+def get_arbitrage_history(params):
+    where_sql, values = history_filter_sql(params)
+    try:
+        page = max(1, int(params.get("page", ["1"])[0]))
+        page_size = int(params.get("page_size", ["25"])[0])
+    except (TypeError, ValueError):
+        raise ValueError("Некорректные параметры пагинации")
+    if page_size not in (10, 25, 50, 100, 250):
+        raise ValueError("Недопустимый размер страницы")
+    with closing(get_history_connection()) as connection:
+        total = connection.execute(
+            "SELECT COUNT(*) FROM arbitrage_history" + where_sql, values
+        ).fetchone()[0]
+        rows = connection.execute(
+            "SELECT id, calculated_at, start_currency, start_amount, final_amount, "
+            "profit, margin, min_margin, meets_threshold, total_fees_json "
+            "FROM arbitrage_history" + where_sql +
+            " ORDER BY calculated_at DESC, id DESC LIMIT ? OFFSET ?",
+            values + [page_size, (page - 1) * page_size],
+        ).fetchall()
+    return {
+        "items": [history_row_to_dict(row) for row in rows],
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "pages": (total + page_size - 1) // page_size,
+    }
+
+
+def get_arbitrage_history_detail(record_id):
+    with closing(get_history_connection()) as connection:
+        row = connection.execute(
+            "SELECT id, calculated_at, start_currency, start_amount, final_amount, "
+            "profit, margin, min_margin, meets_threshold, total_fees_json, route_json "
+            "FROM arbitrage_history WHERE id = ?",
+            (record_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    item = history_row_to_dict(row)
+    item["route"] = json.loads(row["route_json"])
+    return item
+
+
+def export_arbitrage_history(params):
+    export_format = params.get("format", ["csv"])[0].lower()
+    scope = params.get("scope", ["filtered"])[0].lower()
+    if export_format not in ("csv", "json") or scope not in ("all", "filtered"):
+        raise ValueError("Некорректные параметры экспорта")
+    if scope == "all":
+        where_sql, values = "", []
+    else:
+        where_sql, values = history_filter_sql(params)
+    with closing(get_history_connection()) as connection:
+        rows = connection.execute(
+            "SELECT id, calculated_at, start_currency, start_amount, final_amount, "
+            "profit, margin, min_margin, meets_threshold, total_fees_json, route_json "
+            "FROM arbitrage_history" + where_sql +
+            " ORDER BY calculated_at DESC, id DESC",
+            values,
+        ).fetchall()
+    records = []
+    for row in rows:
+        item = history_row_to_dict(row)
+        item["route"] = json.loads(row["route_json"])
+        records.append(item)
+    if export_format == "json":
+        return "application/json; charset=utf-8", json.dumps(records, ensure_ascii=False, indent=2)
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow([
+        "id", "calculated_at", "start_currency", "start_amount",
+        "final_amount", "profit", "margin_percent", "min_margin_percent",
+        "meets_threshold", "total_fees", "route_details"
+    ])
+    for item in records:
+        writer.writerow([
+            item["id"], item["calculated_at"], item["start_currency"],
+            item["start_amount"], item["final_amount"], item["profit"],
+            item["margin"], item["min_margin"], item["meets_threshold"],
+            json.dumps(item["total_fees"], ensure_ascii=False),
+            json.dumps(item["route"], ensure_ascii=False),
+        ])
+    return "text/csv; charset=utf-8", output.getvalue()
 
 
 def update_metrics(**values):
@@ -700,26 +918,48 @@ def execute_arbitrage_edge(edge, amount):
     if not amount or amount <= 0:
         return None
     remaining = float(amount)
-    received = 0.0
+    gross_received = 0.0
+    levels_used = []
     for level in edge["levels"]:
         if remaining <= 1e-12:
             break
         if edge["side"] == "sell":
-            can = min(remaining, level["volume"])
-            received += can * level["price"] * (1 - edge["fee"])
-            remaining -= can
+            used_input = min(remaining, level["volume"])
+            gross_output = used_input * level["price"]
         else:
-            cost = level["volume"] * level["price"]
-            can = min(remaining, cost)
-            received += (can / level["price"]) * (1 - edge["fee"])
-            remaining -= can
+            level_cost = level["volume"] * level["price"]
+            used_input = min(remaining, level_cost)
+            gross_output = used_input / level["price"]
+        gross_received += gross_output
+        remaining -= used_input
+        levels_used.append({
+            "price": level["price"],
+            "input_amount": used_input,
+            "gross_output": gross_output,
+        })
     if remaining > amount * 1e-8:
         return None
-    return received
+    fee_amount = gross_received * edge["fee"]
+    net_received = gross_received - fee_amount
+    if edge["side"] == "sell":
+        average_price = gross_received / amount
+    else:
+        average_price = amount / gross_received if gross_received else 0
+    return {
+        "input": float(amount),
+        "gross_output": gross_received,
+        "fee_amount": fee_amount,
+        "fee_currency": edge["to"],
+        "output": net_received,
+        "average_price": average_price,
+        "levels_used": levels_used,
+    }
 
 
 def find_arbitrage(edges, start_currency, start_amount, min_margin):
     routes = []
+    if start_amount <= 0:
+        return routes
     for first in edges:
         if first["from"] != start_currency:
             continue
@@ -734,43 +974,57 @@ def find_arbitrage(edges, start_currency, start_amount, min_margin):
                 if third["pair"] in (first["pair"], second["pair"]):
                     continue
 
-                a1 = execute_arbitrage_edge(first, start_amount)
-                if a1 is None:
+                result1 = execute_arbitrage_edge(first, start_amount)
+                if result1 is None:
                     continue
-                a2 = execute_arbitrage_edge(second, a1)
-                if a2 is None:
+                result2 = execute_arbitrage_edge(second, result1["output"])
+                if result2 is None:
                     continue
-                final = execute_arbitrage_edge(third, a2)
-                if final is None:
+                result3 = execute_arbitrage_edge(third, result2["output"])
+                if result3 is None:
                     continue
 
+                final = result3["output"]
                 profit = final - start_amount
                 margin = (final / start_amount - 1) * 100
-                if profit > 0 and margin >= min_margin:
-                    routes.append({
-                        "margin": margin,
-                        "profit": profit,
-                        "final": final,
-                        "currency": start_currency,
-                        "amount": start_amount,
-                        "steps": [
-                            {"edge": first, "in": start_amount, "out": a1,
-                             "price": (a1 / (start_amount * (1 - first["fee"]))) if first["side"] == "sell" else (start_amount * (1 - first["fee"]) / a1)},
-                            {"edge": second, "in": a1, "out": a2,
-                             "price": (a2 / (a1 * (1 - second["fee"]))) if second["side"] == "sell" else (a1 * (1 - second["fee"]) / a2)},
-                            {"edge": third, "in": a2, "out": final,
-                             "price": (final / (a2 * (1 - third["fee"]))) if third["side"] == "sell" else (a2 * (1 - third["fee"]) / final)},
-                        ],
+                steps = []
+                for edge, result in (
+                    (first, result1), (second, result2), (third, result3)
+                ):
+                    steps.append({
+                        "edge": {
+                            "from": edge["from"],
+                            "to": edge["to"],
+                            "pair": edge["pair"],
+                            "direction": edge["direction"],
+                            "side": edge["side"],
+                        },
+                        "in": result["input"],
+                        "out": result["output"],
+                        "price": result["average_price"],
+                        "gross_output": result["gross_output"],
+                        "fee_amount": result["fee_amount"],
+                        "fee_currency": result["fee_currency"],
+                        "levels_used": result["levels_used"],
                     })
-    routes.sort(key=lambda r: r["margin"], reverse=True)
+                routes.append({
+                    "margin": margin,
+                    "profit": profit,
+                    "final": final,
+                    "currency": start_currency,
+                    "amount": float(start_amount),
+                    "min_margin": float(min_margin),
+                    "meets_threshold": margin >= min_margin,
+                    "steps": steps,
+                })
+    routes.sort(key=lambda route: route["margin"], reverse=True)
     return routes
-
 
 
 def run_server_arbitrage(current_config, order_books=None):
     arb = current_config.get("arbitrage") or {}
     if not arb.get("enabled"):
-        return None
+        return []
 
     if order_books is None:
         pairs = sorted({card["pair"] for card in current_config.get("cards", [])})
@@ -789,9 +1043,10 @@ def run_server_arbitrage(current_config, order_books=None):
                 ))
 
     if len(order_books) < 3:
-        return None
+        return []
 
     fee = float(arb.get("fee", 0.1)) / 100.0
+    min_margin = float(arb.get("min_margin", 0.3))
     edges = build_arbitrage_edges(order_books, fee)
     assets = arb.get("starting_assets") or [{
         "currency": arb.get("currency", "USDT"),
@@ -800,13 +1055,10 @@ def run_server_arbitrage(current_config, order_books=None):
     routes = []
     for asset in assets:
         routes.extend(find_arbitrage(
-            edges,
-            asset["currency"],
-            float(asset["amount"]),
-            float(arb.get("min_margin", 0.3)),
+            edges, asset["currency"], float(asset["amount"]), min_margin
         ))
     routes.sort(key=lambda route: route["margin"], reverse=True)
-    return routes[0] if routes else None
+    return routes
 
 
 def format_arbitrage_message(route, currency=None, amount=None):
@@ -1018,13 +1270,30 @@ def monitor_loop():
 
             if arbitrage_enabled:
                 arbitrage_started = time.perf_counter()
-                best = run_server_arbitrage(current_config, order_books)
+                routes = run_server_arbitrage(current_config, order_books)
                 record_timing("arbitrage_calculation", time.perf_counter() - arbitrage_started)
+                if routes:
+                    min_margin = float(arb.get("min_margin", 0.3))
+                    try:
+                        saved_count = save_arbitrage_routes(
+                            routes, min_margin, current_config.get("revision", 0)
+                        )
+                        print("ARBITRAGE: в историю сохранено цепочек:", saved_count)
+                    except sqlite3.Error as history_error:
+                        print("ARBITRAGE HISTORY: ошибка записи SQLite ({})".format(
+                            type(history_error).__name__
+                        ))
+                qualifying_routes = [
+                    route for route in routes
+                    if route["profit"] > 0 and
+                    route["margin"] >= float(arb.get("min_margin", 0.3))
+                ]
+                best = qualifying_routes[0] if qualifying_routes else None
                 if best:
                     msg = format_arbitrage_message(
                         best,
-                        arb.get("currency", "USDT"),
-                        arb.get("amount", 100),
+                        best.get("currency", arb.get("currency", "USDT")),
+                        best.get("amount", arb.get("amount", 100)),
                     )
                     telegram_started = time.perf_counter()
                     telegram_ok = send_telegram_message(msg)
@@ -1121,6 +1390,8 @@ class BynexHandler(SimpleHTTPRequestHandler):
             "/api/orders",
             "/api/orders/snapshot",
             "/api/orders/transactions",
+            "/api/arbitrage/history",
+            "/api/arbitrage/history/export",
         )
         if parsed.path not in allowed_paths:
             self.send_error(404, "Not found")
@@ -1141,6 +1412,17 @@ class BynexHandler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urlparse(self.path)
+
+        # SQLite-файл истории и его служебные файлы не должны раздаваться
+        # как статические ресурсы SimpleHTTPRequestHandler.
+        if parsed.path in (
+            "/arbitrage_history.db",
+            "/arbitrage_history.db-wal",
+            "/arbitrage_history.db-shm",
+            "/arbitrage_history.db-journal",
+        ):
+            self.send_error(404, "Not found")
+            return
 
         if parsed.path == "/api/orderbook":
             params = parse_qs(parsed.query)
@@ -1196,6 +1478,46 @@ class BynexHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/orders":
             retry_order_notifications()
             self.send_json(200, get_orders_snapshot())
+            return
+
+        if parsed.path == "/api/arbitrage/history/export":
+            try:
+                content_type, content = export_arbitrage_history(parse_qs(parsed.query))
+                data = content.encode("utf-8-sig" if content_type.startswith("text/csv") else "utf-8")
+                filename = "arbitrage_history_{}.{}".format(
+                    datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S"),
+                    "csv" if content_type.startswith("text/csv") else "json",
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Disposition", 'attachment; filename="{}"'.format(filename))
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+            except ValueError as error:
+                self.send_json(400, {"error": str(error)})
+            return
+
+        if parsed.path == "/api/arbitrage/history":
+            params = parse_qs(parsed.query)
+            try:
+                record_id = params.get("id", [None])[0]
+                if record_id is not None:
+                    try:
+                        record_id = int(record_id)
+                    except (TypeError, ValueError):
+                        self.send_json(400, {"error": "Некорректный идентификатор записи"})
+                        return
+                    item = get_arbitrage_history_detail(record_id)
+                    if item is None:
+                        self.send_json(404, {"error": "Запись не найдена"})
+                    else:
+                        self.send_json(200, item)
+                else:
+                    self.send_json(200, get_arbitrage_history(params))
+            except ValueError as error:
+                self.send_json(400, {"error": str(error)})
             return
 
         if parsed.path == "/api/config":
@@ -1450,6 +1772,7 @@ def main():
 
     stop_event.clear()
     wake_event.clear()
+    init_arbitrage_history_db()
     config = validate_config(read_json(CONFIG_FILE, DEFAULT_CONFIG))
     if not os.path.exists(CONFIG_FILE):
         atomic_write_json(CONFIG_FILE, config)
