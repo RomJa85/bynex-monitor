@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>BYNEX — монитор стакана</title>
+<title>Монитор BYNEX</title>
 
 <style>
 * {
@@ -131,7 +131,10 @@ h1 {
 
 @media (max-width: 700px) {
     .wallet-assets-grid {
-        grid-template-columns: 1fr;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .wallet-asset-total {
+        font-size: 18px;
     }
 }
 
@@ -671,6 +674,10 @@ input[type="checkbox"] {
 .orders-table { width: 100%; min-width: 850px; border-collapse: collapse; font-size: 12px; }
 .orders-table th, .orders-table td { padding: 10px 9px; border-bottom: 1px solid #2b394b; text-align: left; white-space: nowrap; }
 .orders-table th { color: #aab6c5; background: #202e3e; font-weight: 600; }
+.orders-sort-button { padding: 0; border: 0; border-radius: 0; background: transparent; color: inherit; font: inherit; text-align: inherit; }
+.orders-sort-button:hover { background: transparent; color: #ffffff; }
+.orders-sort-button[aria-sort="ascending"]::after { content: " ▲"; color: #36d69a; }
+.orders-sort-button[aria-sort="descending"]::after { content: " ▼"; color: #36d69a; }
 .orders-table tr:last-child td { border-bottom: 0; }
 .orders-table .numeric { text-align: right; font-variant-numeric: tabular-nums; }
 .order-progress { display: flex; align-items: center; gap: 7px; min-width: 105px; }
@@ -696,7 +703,7 @@ input[type="checkbox"] {
 
 <div class="container">
 
-    <h1>BYNEX — монитор стакана</h1>
+    <h1>Монитор BYNEX</h1>
 
     <div class="subtitle">
         Мониторинг лучших цен торговых пар
@@ -763,7 +770,6 @@ input[type="checkbox"] {
         <div class="orders-summary">
             <div class="orders-stat"><div class="orders-stat-label">Открытые</div><div class="orders-stat-value" id="ordersOpenCount">—</div></div>
             <div class="orders-stat"><div class="orders-stat-label">Частично исполнены</div><div class="orders-stat-value" id="ordersPartialCount">—</div></div>
-            <div class="orders-stat"><div class="orders-stat-label">Закрыты сегодня</div><div class="orders-stat-value" id="ordersClosedTodayCount">—</div></div>
         </div>
         <div class="orders-toolbar">
             <label>Пара <select id="ordersPairFilter"><option value="all">Все пары</option></select></label>
@@ -776,8 +782,15 @@ input[type="checkbox"] {
         <div class="orders-table-wrap">
             <table class="orders-table">
                 <thead><tr>
-                    <th>Пара</th><th>Тип</th><th class="numeric">Цена</th><th class="numeric">Объём</th>
-                    <th class="numeric">Исполнено</th><th class="numeric">Остаток</th><th>Исполнение</th><th>Состояние</th><th>Дата</th>
+                    <th scope="col"><button type="button" class="orders-sort-button" data-sort-key="pair">Пара</button></th>
+                    <th scope="col"><button type="button" class="orders-sort-button" data-sort-key="side">Тип</button></th>
+                    <th scope="col" class="numeric"><button type="button" class="orders-sort-button" data-sort-key="price">Цена</button></th>
+                    <th scope="col" class="numeric"><button type="button" class="orders-sort-button" data-sort-key="amount">Объём</button></th>
+                    <th scope="col" class="numeric"><button type="button" class="orders-sort-button" data-sort-key="executed_amount">Исполнено</button></th>
+                    <th scope="col" class="numeric"><button type="button" class="orders-sort-button" data-sort-key="remaining_amount">Остаток</button></th>
+                    <th scope="col"><button type="button" class="orders-sort-button" data-sort-key="execution_percent">Исполнение</button></th>
+                    <th scope="col"><button type="button" class="orders-sort-button" data-sort-key="status">Состояние</button></th>
+                    <th scope="col"><button type="button" class="orders-sort-button" data-sort-key="date">Дата</button></th>
                 </tr></thead>
                 <tbody id="ordersTableBody"><tr><td colspan="9" class="orders-empty">Ожидание данных от BYNEX</td></tr></tbody>
             </table>
@@ -1204,7 +1217,7 @@ function createPairOptions() {
 }
 
 // Создание нового блока мониторинга
-function addMonitor(initialPair = "USDT-BYN", savedCard = null) {
+function addMonitor(initialPair = "USDT-BYN", savedCard = null, scrollToNewCard = false) {
 
     const id = savedCard && savedCard.id != null
         ? String(savedCard.id)
@@ -1319,6 +1332,12 @@ function addMonitor(initialPair = "USDT-BYN", savedCard = null) {
     `;
 
     monitorsContainer.appendChild(card);
+
+    if (scrollToNewCard) {
+        requestAnimationFrame(() => {
+            card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        });
+    }
 
     attachCollapsible(card, "monitor-card:" + id, "Торговая пара: " + initialPair);
     const select = card.querySelector(".pair-select");
@@ -1773,7 +1792,7 @@ function startAutoUpdate() {
 
 // Кнопка добавления пары
 addButton.addEventListener("click", function() {
-    addMonitor();
+    addMonitor("USDT-BYN", null, true);
     scheduleConfigSave();
 });
 
@@ -2159,11 +2178,12 @@ const walletAssetsState = document.getElementById("walletAssetsState");
 const walletAssetsGrid = document.getElementById("walletAssetsGrid");
 const walletAssetsMeta = document.getElementById("walletAssetsMeta");
 
-function walletAssetFormat(value) {
-    return Number(value).toLocaleString("ru-RU", {
-        minimumFractionDigits: 0,
-        maximumFractionDigits: 10
-    });
+function walletAssetFormat(value, currency) {
+    const precision = { ETH: 4, LTC: 3, USD: 2, USDT: 2, BYN: 2 };
+    const digits = precision[String(currency || "").toUpperCase()];
+    return Number(value).toLocaleString("ru-RU", digits == null
+        ? { minimumFractionDigits: 0, maximumFractionDigits: 10 }
+        : { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 
 function renderWalletAssets(data) {
@@ -2197,13 +2217,13 @@ function renderWalletAssets(data) {
 
             const total = document.createElement("div");
             total.className = "wallet-asset-total";
-            total.textContent = walletAssetFormat(asset.total) + " " + currency;
+            total.textContent = walletAssetFormat(asset.total, currency) + " " + currency;
 
             const detail = document.createElement("div");
             detail.className = "wallet-asset-detail";
             detail.textContent =
-                "Баланс: " + walletAssetFormat(asset.balance) + " " + currency +
-                "\nВ ордерах: " + walletAssetFormat(asset.ordersAmount) + " " + currency;
+                "Баланс: " + walletAssetFormat(asset.balance, currency) + " " + currency +
+                "\nВ ордерах: " + walletAssetFormat(asset.ordersAmount, currency) + " " + currency;
 
             card.append(title, total, detail);
             walletAssetsGrid.append(card);
@@ -2240,7 +2260,19 @@ const ordersTableBody = document.getElementById("ordersTableBody");
 const ordersPairFilter = document.getElementById("ordersPairFilter");
 const ordersStatusFilter = document.getElementById("ordersStatusFilter");
 const ordersMeta = document.getElementById("ordersMeta");
+const ordersSortButtons = Array.from(document.querySelectorAll(".orders-sort-button"));
+const ORDERS_STATUS_FILTER_STORAGE_KEY = "bynexMonitor.ordersStatusFilter.v1";
 let latestOrdersSnapshot = { open: [], closed: [], pending_count: 0, updated_at: null };
+let ordersSort = { key: "date", direction: "descending" };
+
+try {
+    const savedStatusFilter = localStorage.getItem(ORDERS_STATUS_FILTER_STORAGE_KEY);
+    if (["all", "open", "closed"].includes(savedStatusFilter)) {
+        ordersStatusFilter.value = savedStatusFilter;
+    }
+} catch (error) {
+    console.warn("Не удалось восстановить фильтр ордеров:", error);
+}
 
 function orderFormat(value) {
     const number = Number(value);
@@ -2276,19 +2308,48 @@ function updateOrdersPairOptions(orders) {
     });
     ordersPairFilter.value = pairs.includes(selected) ? selected : "all";
 }
+function orderSortValue(order, key) {
+    switch (key) {
+        case "pair": return String(order.pair || "");
+        case "side": return String(order.side || "");
+        case "price": return Number(order.price);
+        case "amount": return Number(order.amount);
+        case "executed_amount": return Number(order.executed_amount);
+        case "remaining_amount": return Number(order._closed ? order.remaining_amount : order.rest);
+        case "execution_percent": return Number(order.execution_percent) || 0;
+        case "status": return orderStatusLabel(order, order._closed);
+        case "date": return new Date(order._closed ? order.closed_at : order.create_date || 0).getTime() || 0;
+        default: return 0;
+    }
+}
+function compareOrders(a, b, key, direction) {
+    const av = orderSortValue(a, key);
+    const bv = orderSortValue(b, key);
+    let result;
+    if (typeof av === "number" && typeof bv === "number") {
+        const aValue = Number.isFinite(av) ? av : -Infinity;
+        const bValue = Number.isFinite(bv) ? bv : -Infinity;
+        result = aValue === bValue ? 0 : (aValue < bValue ? -1 : 1);
+    } else {
+        result = String(av).localeCompare(String(bv), "ru", { numeric: true, sensitivity: "base" });
+    }
+    return direction === "ascending" ? result : -result;
+}
+function updateOrdersSortIndicators() {
+    ordersSortButtons.forEach(button => {
+        const active = button.dataset.sortKey === ordersSort.key;
+        button.setAttribute("aria-sort", active ? ordersSort.direction : "none");
+        button.setAttribute("aria-label", button.textContent.trim() +
+            (active ? (ordersSort.direction === "ascending" ? ", сортировка по возрастанию" : ", сортировка по убыванию") : ", сортировать"));
+    });
+}
 function renderOrders(data) {
     latestOrdersSnapshot = data || latestOrdersSnapshot;
     const openOrders = Array.isArray(data?.open) ? data.open : [];
     const closedOrders = Array.isArray(data?.closed) ? data.closed : [];
     const partialOpen = openOrders.filter(order => order.state === "partially_filled_open" || Number(order.execution_percent) > 0);
-    const today = new Date().toLocaleDateString("en-CA");
-    const closedToday = closedOrders.filter(order => {
-        const date = new Date(order.closed_at);
-        return Number.isFinite(date.getTime()) && date.toLocaleDateString("en-CA") === today;
-    });
     document.getElementById("ordersOpenCount").textContent = String(openOrders.length);
     document.getElementById("ordersPartialCount").textContent = String(partialOpen.length);
-    document.getElementById("ordersClosedTodayCount").textContent = String(closedToday.length);
 
     const allOrders = [
         ...openOrders.map(order => ({ ...order, _closed: false })),
@@ -2301,6 +2362,9 @@ function renderOrders(data) {
         (pairFilter === "all" || order.pair === pairFilter) &&
         (statusFilter === "all" || (statusFilter === "open" ? !order._closed : order._closed))
     );
+    filtered.sort((a, b) => compareOrders(a, b, ordersSort.key, ordersSort.direction));
+    updateOrdersSortIndicators();
+
     ordersTableBody.replaceChildren();
     if (filtered.length === 0) {
         const row = document.createElement("tr");
@@ -2309,11 +2373,6 @@ function renderOrders(data) {
         cell.textContent = data?.initialized ? "Нет ордеров, соответствующих фильтрам" : "Ожидание первого снимка открытых ордеров";
         row.append(cell); ordersTableBody.append(row);
     } else {
-        filtered.sort((a, b) => {
-            const ad = new Date(a._closed ? a.closed_at : a.create_date || 0).getTime() || 0;
-            const bd = new Date(b._closed ? b.closed_at : b.create_date || 0).getTime() || 0;
-            return bd - ad;
-        });
         filtered.forEach(order => {
             const row = document.createElement("tr");
             const percent = Math.max(0, Math.min(100, Number(order.execution_percent) || 0));
@@ -2341,6 +2400,26 @@ function renderOrders(data) {
     ordersMeta.textContent = "Последнее обновление: " + (data?.updated_at ? orderDate(data.updated_at) : "—") +
         " · Ожидают итоговой проверки: " + (Number(data?.pending_count) || 0);
 }
+ordersSortButtons.forEach(button => {
+    button.addEventListener("click", () => {
+        const key = button.dataset.sortKey;
+        if (ordersSort.key === key) {
+            ordersSort.direction = ordersSort.direction === "ascending" ? "descending" : "ascending";
+        } else {
+            ordersSort = { key, direction: key === "date" ? "descending" : "ascending" };
+        }
+        renderOrders(latestOrdersSnapshot);
+    });
+});
+ordersPairFilter.addEventListener("change", () => renderOrders(latestOrdersSnapshot));
+ordersStatusFilter.addEventListener("change", () => {
+    try {
+        localStorage.setItem(ORDERS_STATUS_FILTER_STORAGE_KEY, ordersStatusFilter.value);
+    } catch (error) {
+        console.warn("Не удалось сохранить фильтр ордеров:", error);
+    }
+    renderOrders(latestOrdersSnapshot);
+});
 async function pollOrders() {
     try {
         const response = await fetch(API_BASE + "/api/orders", { method: "GET", cache: "no-store" });
