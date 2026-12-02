@@ -316,7 +316,7 @@
                 throw new Error("В транзакции отсутствует сумма исполнения");
             }
             const amount = String(item.amount).trim();
-            if (!/^(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?$/.test(amount) || !Number.isFinite(Number(amount)) || Number(amount) <= 0) {
+            if (!/^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(amount) || !Number.isFinite(Number(amount)) || Number(amount) <= 0) {
                 throw new Error("Некорректная сумма исполнения в транзакции");
             }
             return {
