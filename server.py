@@ -8,6 +8,7 @@ import sqlite3
 import threading
 import time
 from collections import defaultdict, deque
+from contextlib import closing
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
@@ -160,7 +161,7 @@ def get_history_connection():
 
 
 def init_arbitrage_history_db():
-    with get_history_connection() as connection:
+    with closing(get_history_connection()) as connection:
         connection.execute("PRAGMA journal_mode = WAL")
         connection.execute("""
             CREATE TABLE IF NOT EXISTS arbitrage_history (
@@ -182,6 +183,7 @@ def init_arbitrage_history_db():
         connection.execute("CREATE INDEX IF NOT EXISTS idx_arb_history_currency ON arbitrage_history(start_currency)")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_arb_history_margin ON arbitrage_history(margin)")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_arb_history_threshold ON arbitrage_history(meets_threshold)")
+        connection.commit()
 
 
 def aggregate_route_fees(route):
@@ -218,7 +220,7 @@ def save_arbitrage_routes(routes, min_margin, config_revision):
             json.dumps(route_data, ensure_ascii=False, separators=(",", ":")),
             int(config_revision),
         ))
-    with get_history_connection() as connection:
+    with closing(get_history_connection()) as connection:
         connection.executemany("""
             INSERT INTO arbitrage_history (
                 calculated_at, start_currency, start_amount, final_amount,
@@ -226,6 +228,7 @@ def save_arbitrage_routes(routes, min_margin, config_revision):
                 total_fees_json, route_json, config_revision
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, rows)
+        connection.commit()
     return len(rows)
 
 
@@ -282,7 +285,7 @@ def get_arbitrage_history(params):
         raise ValueError("Некорректные параметры пагинации")
     if page_size not in (10, 25, 50, 100, 250):
         raise ValueError("Недопустимый размер страницы")
-    with get_history_connection() as connection:
+    with closing(get_history_connection()) as connection:
         total = connection.execute(
             "SELECT COUNT(*) FROM arbitrage_history" + where_sql, values
         ).fetchone()[0]
@@ -303,7 +306,7 @@ def get_arbitrage_history(params):
 
 
 def get_arbitrage_history_detail(record_id):
-    with get_history_connection() as connection:
+    with closing(get_history_connection()) as connection:
         row = connection.execute(
             "SELECT id, calculated_at, start_currency, start_amount, final_amount, "
             "profit, margin, min_margin, meets_threshold, total_fees_json, route_json "
@@ -326,7 +329,7 @@ def export_arbitrage_history(params):
         where_sql, values = "", []
     else:
         where_sql, values = history_filter_sql(params)
-    with get_history_connection() as connection:
+    with closing(get_history_connection()) as connection:
         rows = connection.execute(
             "SELECT id, calculated_at, start_currency, start_amount, final_amount, "
             "profit, margin, min_margin, meets_threshold, total_fees_json, route_json "
