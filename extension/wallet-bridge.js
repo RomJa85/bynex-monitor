@@ -336,6 +336,14 @@
             credentials: "omit"
         });
         if (!upload.ok) throw new Error("Не удалось передать итог ордера: HTTP " + upload.status);
+        const uploadResult = await upload.json();
+        if (!uploadResult || uploadResult.ok !== true || uploadResult.processed !== true) {
+            throw new Error(
+                uploadResult?.processed === false
+                    ? "Сервер не обработал итог ордера"
+                    : "Некорректное подтверждение обработки ордера сервером"
+            );
+        }
     }
 
     async function pollOrders() {
