@@ -12,18 +12,18 @@ class WalletStartingAssetsTests(unittest.TestCase):
 
     def test_uses_precalculated_total_for_only_usd_usdt_byn(self):
         state = self.wallet_state([
-            {"currency": "USD", "balance": 10.0, "ordersAmount": 5.0, "total": 15.0},
-            {"currency": "USDT", "balance": 8.0, "ordersAmount": 2.0, "total": 10.0},
-            {"currency": "BYN", "balance": 100.0, "ordersAmount": 20.0, "total": 120.0},
+            {"currency": "USD", "balance": 10.0, "ordersAmount": 5.0, "total": 14.25},
+            {"currency": "USDT", "balance": 8.0, "ordersAmount": 2.0, "total": 7.5},
+            {"currency": "BYN", "balance": 100.0, "ordersAmount": 20.0, "total": 110.0},
             {"currency": "LTC", "balance": 2.5, "ordersAmount": 7.0, "total": 9.5},
         ])
         with patch.object(server, "wallet_assets_state", state):
             self.assertEqual(
                 server.resolve_starting_assets({"wallet_sync_enabled": True}),
                 [
-                    {"currency": "USD", "amount": 15.0},
-                    {"currency": "USDT", "amount": 10.0},
-                    {"currency": "BYN", "amount": 120.0},
+                    {"currency": "USD", "amount": 14.25},
+                    {"currency": "USDT", "amount": 7.5},
+                    {"currency": "BYN", "amount": 110.0},
                 ],
             )
 
