@@ -870,7 +870,7 @@ input[type="checkbox"] {
 
         <label class="auto-control" style="align-self:end;">
             <input type="checkbox" id="arbWalletSync" checked>
-            Автоматически брать стартовые активы из кошелька BYNEX
+            Использовать остатки валют BYNEX как стартовые активы
         </label>
 
         <div id="arbWalletAssetsPanel" class="arb-wallet-assets-panel">
@@ -1168,7 +1168,7 @@ let configRevision = 0;
 let applyingRemoteConfig = false;
 let saveConfigTimer = null;
 let configPollTimer = null;
-let walletAssetOverrides = {};
+let walletAssetMinimums = { USD: 0, USDT: 0, BYN: 0 };
 let latestWalletAssets = null;
 
 // ==========================================
@@ -2047,7 +2047,7 @@ function buildCurrentConfig() {
                 }))
                 .filter(asset => Number.isFinite(asset.amount) && asset.amount > 0),
             wallet_sync_enabled: Boolean(document.getElementById("arbWalletSync")?.checked),
-            wallet_asset_overrides: walletAssetOverrides,
+            wallet_asset_minimums: walletAssetMinimums,
             fee: document.getElementById("arbFee")?.value.trim() === ""
                 ? 0.1
                 : Number(document.getElementById("arbFee").value),
@@ -2104,9 +2104,13 @@ function applyServerConfig(config) {
         };
         setCheck("autoArbitrage", arb.enabled);
         setCheck("arbWalletSync", arb.wallet_sync_enabled !== false);
-        walletAssetOverrides = arb.wallet_asset_overrides && typeof arb.wallet_asset_overrides === "object"
-            ? { ...arb.wallet_asset_overrides }
-            : {};
+        walletAssetMinimums = arb.wallet_asset_minimums && typeof arb.wallet_asset_minimums === "object"
+            ? {
+                USD: Number(arb.wallet_asset_minimums.USD) || 0,
+                USDT: Number(arb.wallet_asset_minimums.USDT) || 0,
+                BYN: Number(arb.wallet_asset_minimums.BYN) || 0
+            }
+            : { USD: 0, USDT: 0, BYN: 0 };
         const assetsContainer = document.getElementById("arbAssets");
         assetsContainer.innerHTML = "";
         const savedAssets = Array.isArray(arb.starting_assets) && arb.starting_assets.length
@@ -2315,7 +2319,7 @@ function walletAssetFormat(value, currency) {
         : { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 
-const ARBITRAGE_SUPPORTED_CURRENCIES = new Set(["USDT", "BTC", "LTC", "ETH", "SOL", "BYN", "USD"]);
+const ARBITRAGE_SUPPORTED_CURRENCIES = ["USD", "USDT", "BYN"];
 
 function walletAssetsAreFresh(data) {
     const receivedAt = data?.received_at ? new Date(data.received_at).getTime() : NaN;
@@ -2341,70 +2345,48 @@ function syncArbitrageWalletAssets(data) {
         return;
     }
 
-    const assets = (Array.isArray(data.assets) ? data.assets : []).filter(asset => {
-        const currency = String(asset?.currency || "").toUpperCase();
-        const balance = Number(asset?.balance || 0);
-        const reserved = Number(asset?.ordersAmount || 0);
-        return ARBITRAGE_SUPPORTED_CURRENCIES.has(currency) &&
-            Number.isFinite(balance) && Number.isFinite(reserved) && balance + reserved > 0;
-    });
+    const byCurrency = new Map(
+        (Array.isArray(data.assets) ? data.assets : [])
+            .filter(asset => asset && ARBITRAGE_SUPPORTED_CURRENCIES.includes(String(asset.currency || "").toUpperCase()))
+            .map(asset => [String(asset.currency).toUpperCase(), asset])
+    );
 
-    if (!assets.length) {
-        status.textContent = "Нет поддерживаемых положительных доступных остатков.";
-        status.className = "arb-wallet-assets-state stale";
-        return;
-    }
+    ARBITRAGE_SUPPORTED_CURRENCIES.forEach(currency => {
+        const asset = byCurrency.get(currency);
+        // total уже рассчитан сервером и отображается в блоке «Остатки валют BYNEX».
+        const total = asset ? Number(asset.total) : 0;
+        const validTotal = Number.isFinite(total) && total > 0 ? total : 0;
+        const minimum = Number(walletAssetMinimums[currency]) || 0;
 
-    assets.forEach(asset => {
-        const currency = String(asset.currency).toUpperCase();
-        const available = Number(asset.balance || 0);
-        const reserved = Number(asset.ordersAmount || 0);
-        const total = available + reserved;
-        const override = walletAssetOverrides[currency] || {};
-        const amount = override.amount != null ? Number(override.amount) : total;
         const row = document.createElement("div");
         row.className = "arb-wallet-asset-row";
+        row.dataset.currency = currency;
 
         const label = document.createElement("label");
-        const checkbox = document.createElement("input");
-        checkbox.type = "checkbox";
-        checkbox.checked = override.enabled !== false;
-        const currencyText = document.createElement("span");
-        currencyText.textContent = currency;
-        label.append(checkbox, currencyText);
+        label.textContent = currency;
+
+        const balance = document.createElement("span");
+        balance.className = "arb-wallet-total";
+        balance.textContent = "Остаток: " + walletAssetFormat(validTotal, currency);
 
         const input = document.createElement("input");
         input.type = "number";
+        input.className = "arb-wallet-minimum";
         input.min = "0";
         input.step = "any";
-        input.value = Number.isFinite(amount) ? String(amount) : String(total);
-        input.setAttribute("aria-label", "Стартовая сумма " + currency);
+        input.value = String(minimum);
+        input.setAttribute("aria-label", "Минимальный стартовый актив " + currency);
+        input.addEventListener("change", () => {
+            const value = Number(input.value);
+            walletAssetMinimums[currency] = Number.isFinite(value) && value >= 0 ? value : 0;
+            scheduleConfigSave();
+        });
 
-        const saveEnabled = () => {
-            walletAssetOverrides[currency] = {
-                ...(walletAssetOverrides[currency] || {}),
-                enabled: checkbox.checked
-            };
-            scheduleConfigSave();
-        };
-        const saveAmount = () => {
-            const override = { ...(walletAssetOverrides[currency] || {}) };
-            if (input.value.trim() === "") {
-                delete override.amount;
-            } else {
-                override.amount = Number(input.value);
-            }
-            walletAssetOverrides[currency] = override;
-            scheduleConfigSave();
-        };
-        checkbox.addEventListener("change", saveEnabled);
-        input.addEventListener("change", saveAmount);
-        row.append(label, input);
+        row.append(label, balance, input);
         grid.append(row);
     });
 
-    status.textContent = "Валют: " + assets.length +
-        " · Стартовая сумма = баланс + средства в открытых ордерах · " +
+    status.textContent = "Стартовые активы: USD, USDT, BYN · значения берутся из блока «Остатки валют» · " +
         new Date(data.received_at).toLocaleTimeString("ru-RU");
     status.className = "arb-wallet-assets-state";
 }
@@ -3026,12 +3008,15 @@ async function runArbitrage() {
     }
     const assets = walletSyncEnabled
         ? Array.from(document.querySelectorAll("#arbWalletAssets .arb-wallet-asset-row"))
-            .filter(row => row.querySelector("input[type=checkbox]")?.checked)
-            .map(row => ({
-                currency: row.querySelector("label span").textContent,
-                amount: Number(row.querySelector("input[type=number]").value)
-            }))
-            .filter(asset => Number.isFinite(asset.amount) && asset.amount > 0)
+            .map(row => {
+                const currency = row.dataset.currency;
+                const total = Number(latestWalletAssets?.assets?.find(asset =>
+                    String(asset.currency || "").toUpperCase() === currency
+                )?.total);
+                const minimum = Number(row.querySelector(".arb-wallet-minimum")?.value) || 0;
+                return { currency, amount: total, minimum };
+            })
+            .filter(asset => Number.isFinite(asset.amount) && asset.amount > 0 && asset.amount >= asset.minimum)
         : Array.from(document.querySelectorAll("#arbAssets .arb-asset-row"))
             .map(row => ({
                 currency: row.querySelector(".arb-asset-currency").value,
