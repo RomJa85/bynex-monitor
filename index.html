@@ -2380,15 +2380,25 @@ function syncArbitrageWalletAssets(data) {
         input.value = Number.isFinite(amount) ? String(amount) : String(total);
         input.setAttribute("aria-label", "Стартовая сумма " + currency);
 
-        const saveOverride = () => {
+        const saveEnabled = () => {
             walletAssetOverrides[currency] = {
-                enabled: checkbox.checked,
-                amount: input.value.trim() === "" ? 0 : Number(input.value)
+                ...(walletAssetOverrides[currency] || {}),
+                enabled: checkbox.checked
             };
             scheduleConfigSave();
         };
-        checkbox.addEventListener("change", saveOverride);
-        input.addEventListener("change", saveOverride);
+        const saveAmount = () => {
+            const override = { ...(walletAssetOverrides[currency] || {}) };
+            if (input.value.trim() === "") {
+                delete override.amount;
+            } else {
+                override.amount = Number(input.value);
+            }
+            walletAssetOverrides[currency] = override;
+            scheduleConfigSave();
+        };
+        checkbox.addEventListener("change", saveEnabled);
+        input.addEventListener("change", saveAmount);
         row.append(label, input);
         grid.append(row);
     });
