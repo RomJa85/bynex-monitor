@@ -2339,14 +2339,9 @@ function syncArbitrageWalletAssets(data) {
     if (!enabled) return;
 
     grid.replaceChildren();
-    if (!walletAssetsAreFresh(data)) {
-        status.textContent = "Данные кошелька отсутствуют или устарели. Стартовые активы не используются.";
-        status.className = "arb-wallet-assets-state stale";
-        return;
-    }
-
+    const fresh = walletAssetsAreFresh(data);
     const byCurrency = new Map(
-        (Array.isArray(data.assets) ? data.assets : [])
+        (fresh && Array.isArray(data.assets) ? data.assets : [])
             .filter(asset => asset && ARBITRAGE_SUPPORTED_CURRENCIES.includes(String(asset.currency || "").toUpperCase()))
             .map(asset => [String(asset.currency).toUpperCase(), asset])
     );
@@ -2386,6 +2381,11 @@ function syncArbitrageWalletAssets(data) {
         grid.append(row);
     });
 
+    if (!fresh) {
+        status.textContent = "Данные кошелька отсутствуют или устарели. Задайте минимумы; расчёт будет доступен после обновления остатков.";
+        status.className = "arb-wallet-assets-state stale";
+        return;
+    }
     status.textContent = "Стартовые активы: USD, USDT, BYN · значения берутся из блока «Остатки валют» · " +
         new Date(data.received_at).toLocaleTimeString("ru-RU");
     status.className = "arb-wallet-assets-state";
