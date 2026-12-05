@@ -1,6 +1,5 @@
 import unittest
 from datetime import datetime
-
 from unittest.mock import patch
 
 import server
@@ -15,7 +14,7 @@ class OrderNotificationTests(unittest.TestCase):
             "price": "80",
             "amount": amount,
             "executed_amount": executed_amount,
-            "execution_percent": "100.00",
+            "execution_percent": "100.00" if executed_amount == amount else "62.50",
             "final_status": final_status,
             "closed_at": "2026-12-02T17:19:00+00:00",
             "notification_sent": False,
@@ -26,12 +25,10 @@ class OrderNotificationTests(unittest.TestCase):
             "closed": closed_orders,
             "progress_notifications": progress_events or [],
         }
-        with (
-            patch.object(server, "orders_state", state),
-            patch.object(server, "orders_notification_inflight", set()),
-            patch.object(server, "persist_orders_state") as persist,
-            patch.object(server, "send_telegram_message", return_value=True) as send,
-        ):
+        with patch.object(server, "orders_state", state), \
+             patch.object(server, "orders_notification_inflight", set()), \
+             patch.object(server, "persist_orders_state") as persist, \
+             patch.object(server, "send_telegram_message", return_value=True) as send:
             server.retry_order_notifications()
         return state, send, persist
 
@@ -51,7 +48,7 @@ class OrderNotificationTests(unittest.TestCase):
 
         send.assert_called_once()
         self.assertIn("Частично исполнен, остаток отменён", send.call_args.args[0])
-        self.assertIn("Исполнено: 1.25 (100.00%)", send.call_args.args[0])
+        self.assertIn("Исполнено: 1.25 (62.50%)", send.call_args.args[0])
         self.assertTrue(state["closed"][0]["notification_sent"])
 
     def test_cancelled_without_execution_is_not_sent_and_marked_processed(self):
