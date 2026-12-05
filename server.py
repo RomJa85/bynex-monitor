@@ -410,6 +410,35 @@ def progress_notification_text(order):
     )
 
 
+def format_order_volume(value):
+    if value is None or value == "":
+        return "—"
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        return str(value)
+    if not number.is_finite():
+        return str(value)
+    formatted = format(number, "f")
+    if number == number.to_integral_value():
+        return formatted.split(".", 1)[0] + ".00"
+    if "." in formatted:
+        formatted = formatted.rstrip("0").rstrip(".")
+    return formatted
+
+
+def format_order_closed_at(value):
+    if not value:
+        return "—"
+    try:
+        timestamp = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        return timestamp.astimezone().strftime("%d-%m-%Y %H:%M")
+    except (TypeError, ValueError):
+        return str(value)
+
+
 def order_notification_text(order):
     pair = order.get("pair", "—")
     side = order.get("side", "Ордер")
@@ -424,11 +453,12 @@ def order_notification_text(order):
         "Статус: {}\n"
         "Закрыт: {}"
     ).format(
-        pair, side, order.get("price", "—"), order.get("amount", "—"),
-        order.get("executed_amount", "0"), order.get("execution_percent", "0"),
-        status, order.get("closed_at", "—")
+        pair, side, order.get("price", "—"),
+        format_order_volume(order.get("amount")),
+        format_order_volume(order.get("executed_amount", "0")),
+        order.get("execution_percent", "0"), status,
+        format_order_closed_at(order.get("closed_at"))
     )
-
 
 def persist_orders_state():
     with lock:
@@ -437,13 +467,24 @@ def persist_orders_state():
 
 
 def retry_order_notifications():
+    skipped_cancellation_notifications = False
     with lock:
         pending_notifications = []
         for item in orders_state["closed"]:
+            if item.get("notification_sent"):
+                continue
+            if decimal_value(item.get("executed_amount", "0")) <= 0:
+                # Отмена без исполнения выполняется пользователем вручную:
+                # фиксируем событие как обработанное, не отправляя Telegram.
+                item["notification_sent"] = True
+                skipped_cancellation_notifications = True
+                continue
             order_id = str(item.get("id", ""))
-            if not item.get("notification_sent") and order_id not in orders_notification_inflight:
+            if order_id not in orders_notification_inflight:
                 orders_notification_inflight.add(order_id)
                 pending_notifications.append(dict(item))
+    if skipped_cancellation_notifications:
+        persist_orders_state()
     for item in pending_notifications:
         order_id = str(item.get("id", ""))
         sent = False
