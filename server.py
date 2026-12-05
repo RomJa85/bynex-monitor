@@ -36,7 +36,7 @@ PAIRS = {
     "ETH-USDT", "ETH-BYN", "ETH-USD",
 }
 
-SUPPORTED_STARTING_CURRENCIES = {"USDT", "BTC", "LTC", "ETH", "SOL", "BYN", "USD"}
+SUPPORTED_STARTING_CURRENCIES = {"USD", "USDT", "BYN"}
 WALLET_ASSETS_MAX_AGE_SECONDS = 180
 
 DEFAULT_CONFIG = {
@@ -798,33 +798,24 @@ def validate_config(candidate):
     if not isinstance(wallet_sync_enabled, bool):
         raise ValueError("Некорректный режим получения стартовых активов из кошелька")
 
-    raw_overrides = arb.get("wallet_asset_overrides", {})
-    if not isinstance(raw_overrides, dict):
-        raw_overrides = {}
-    wallet_asset_overrides = {}
-    for raw_currency, raw_override in raw_overrides.items():
-        currency = str(raw_currency).upper().strip()
-        if currency not in SUPPORTED_STARTING_CURRENCIES or not isinstance(raw_override, dict):
-            continue
-        enabled = raw_override.get("enabled", True)
-        if not isinstance(enabled, bool):
-            enabled = True
-        override = {"enabled": enabled}
-        if "amount" in raw_override and raw_override.get("amount") is not None:
-            try:
-                override_amount = float(raw_override.get("amount"))
-            except (TypeError, ValueError):
-                continue
-            if not math.isfinite(override_amount) or override_amount < 0:
-                continue
-            override["amount"] = override_amount
-        wallet_asset_overrides[currency] = override
+    raw_minimums = arb.get("wallet_asset_minimums", {})
+    if not isinstance(raw_minimums, dict):
+        raw_minimums = {}
+    wallet_asset_minimums = {}
+    for currency in SUPPORTED_STARTING_CURRENCIES:
+        try:
+            minimum = float(raw_minimums.get(currency, 0) or 0)
+        except (TypeError, ValueError):
+            minimum = 0.0
+        if not math.isfinite(minimum) or minimum < 0:
+            minimum = 0.0
+        wallet_asset_minimums[currency] = minimum
 
     result["arbitrage"] = {
         "enabled": bool(arb.get("enabled", False)),
         "starting_assets": starting_assets,
         "wallet_sync_enabled": wallet_sync_enabled,
-        "wallet_asset_overrides": wallet_asset_overrides,
+        "wallet_asset_minimums": wallet_asset_minimums,
         "fee": float(arb.get("fee") if arb.get("fee") is not None else 0.1),
         "min_margin": float(arb.get("min_margin") if arb.get("min_margin") is not None else 0.3),
     }
@@ -843,7 +834,7 @@ def validate_config(candidate):
 
 
 def resolve_starting_assets(arb):
-    """Return manual assets or fresh wallet balances available for arbitrage."""
+    """Return manual assets or wallet totals that meet each currency minimum."""
     if not arb.get("wallet_sync_enabled", True):
         return list(arb.get("starting_assets") or [])
 
@@ -866,35 +857,32 @@ def resolve_starting_assets(arb):
     if age_seconds < -60 or age_seconds > WALLET_ASSETS_MAX_AGE_SECONDS:
         return []
 
-    overrides = arb.get("wallet_asset_overrides") or {}
-    result = []
+    minimums = arb.get("wallet_asset_minimums") or {}
+    wallet_by_currency = {}
     for asset in wallet_snapshot["assets"]:
         if not isinstance(asset, dict):
             continue
         currency = str(asset.get("currency") or "").upper().strip()
         if currency not in SUPPORTED_STARTING_CURRENCIES:
             continue
-        try:
-            available = float(asset.get("balance") or 0)
-            reserved = float(asset.get("ordersAmount") or 0)
-        except (TypeError, ValueError):
-            continue
-        # Open-order funds remain part of the starting capital because the user
-        # may cancel those orders when an arbitrage opportunity appears.
-        total = available + reserved
-        if not math.isfinite(available) or not math.isfinite(reserved) or total <= 0:
-            continue
+        wallet_by_currency[currency] = asset
 
-        override = overrides.get(currency) or {}
-        if override.get("enabled") is False:
+    result = []
+    for currency in ("USD", "USDT", "BYN"):
+        asset = wallet_by_currency.get(currency)
+        if asset is None:
             continue
+        # Use the exact total already prepared for the «Остатки валют» panel.
         try:
-            amount = float(override["amount"]) if "amount" in override else total
+            total = float(asset.get("total"))
+            minimum = float(minimums.get(currency, 0) or 0)
         except (TypeError, ValueError):
             continue
-        if not math.isfinite(amount) or amount <= 0:
+        if not math.isfinite(total) or total <= 0:
             continue
-        result.append({"currency": currency, "amount": amount})
+        if not math.isfinite(minimum) or minimum < 0 or total < minimum:
+            continue
+        result.append({"currency": currency, "amount": total})
     return result
 
 
