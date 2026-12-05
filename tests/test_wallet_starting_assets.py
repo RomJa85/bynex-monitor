@@ -10,39 +10,54 @@ class WalletStartingAssetsTests(unittest.TestCase):
         received_at = datetime.now(timezone.utc) - timedelta(seconds=age_seconds)
         return {"assets": assets, "received_at": received_at.isoformat()}
 
-    def test_includes_balance_and_reserved_order_funds(self):
+    def test_uses_precalculated_total_for_only_usd_usdt_byn(self):
         state = self.wallet_state([
-            {"currency": "LTC", "balance": 2.5, "ordersAmount": 7.0},
-            {"currency": "USDT", "balance": 0, "ordersAmount": 100.0},
-            {"currency": "DOGE", "balance": 10.0, "ordersAmount": 0},
+            {"currency": "USD", "balance": 10.0, "ordersAmount": 5.0, "total": 15.0},
+            {"currency": "USDT", "balance": 8.0, "ordersAmount": 2.0, "total": 10.0},
+            {"currency": "BYN", "balance": 100.0, "ordersAmount": 20.0, "total": 120.0},
+            {"currency": "LTC", "balance": 2.5, "ordersAmount": 7.0, "total": 9.5},
         ])
         with patch.object(server, "wallet_assets_state", state):
             self.assertEqual(
                 server.resolve_starting_assets({"wallet_sync_enabled": True}),
-                [{"currency": "LTC", "amount": 9.5}, {"currency": "USDT", "amount": 100.0}],
+                [
+                    {"currency": "USD", "amount": 15.0},
+                    {"currency": "USDT", "amount": 10.0},
+                    {"currency": "BYN", "amount": 120.0},
+                ],
             )
 
-    def test_applies_per_currency_disable_and_amount_override(self):
+    def test_skips_currency_when_total_is_below_its_minimum(self):
         state = self.wallet_state([
-            {"currency": "LTC", "balance": 2.5, "ordersAmount": 7.0},
-            {"currency": "BYN", "balance": 30.0, "ordersAmount": 0},
+            {"currency": "USDT", "balance": 10.0, "ordersAmount": 0.0, "total": 10.0},
+            {"currency": "BYN", "balance": 150.0, "ordersAmount": 0.0, "total": 150.0},
         ])
         arb = {
             "wallet_sync_enabled": True,
-            "wallet_asset_overrides": {
-                "LTC": {"enabled": True, "amount": 1.25},
-                "BYN": {"enabled": False},
-            },
+            "wallet_asset_minimums": {"USD": 0, "USDT": 20, "BYN": 100},
         }
         with patch.object(server, "wallet_assets_state", state):
             self.assertEqual(
                 server.resolve_starting_assets(arb),
-                [{"currency": "LTC", "amount": 1.25}],
+                [{"currency": "BYN", "amount": 150.0}],
+            )
+
+    def test_includes_currency_when_total_equals_minimum(self):
+        state = self.wallet_state([
+            {"currency": "USDT", "balance": 20.0, "ordersAmount": 0.0, "total": 20.0},
+        ])
+        with patch.object(server, "wallet_assets_state", state):
+            self.assertEqual(
+                server.resolve_starting_assets({
+                    "wallet_sync_enabled": True,
+                    "wallet_asset_minimums": {"USDT": 20},
+                }),
+                [{"currency": "USDT", "amount": 20.0}],
             )
 
     def test_stale_wallet_data_is_not_used(self):
         state = self.wallet_state([
-            {"currency": "LTC", "balance": 2.5, "ordersAmount": 0},
+            {"currency": "USD", "total": 25.0},
         ], age_seconds=181)
         with patch.object(server, "wallet_assets_state", state):
             self.assertEqual(
@@ -60,23 +75,22 @@ class WalletStartingAssetsTests(unittest.TestCase):
             manual,
         )
 
-    def test_config_enables_wallet_sync_by_default_and_preserves_overrides(self):
+    def test_config_preserves_three_currency_minimums(self):
         config = server.validate_config({
             "cards": [{"id": "1", "pair": "USDT-BYN"}],
             "arbitrage": {
-                "wallet_asset_overrides": {
-                    "LTC": {"enabled": False},
-                    "USD": {"enabled": True, "amount": 12.5},
+                "wallet_asset_minimums": {
+                    "USD": 50,
+                    "USDT": 20,
+                    "BYN": 100,
+                    "LTC": 1,
                 },
             },
         })
         self.assertTrue(config["arbitrage"]["wallet_sync_enabled"])
         self.assertEqual(
-            config["arbitrage"]["wallet_asset_overrides"],
-            {
-                "LTC": {"enabled": False},
-                "USD": {"enabled": True, "amount": 12.5},
-            },
+            config["arbitrage"]["wallet_asset_minimums"],
+            {"USD": 50.0, "USDT": 20.0, "BYN": 100.0},
         )
 
 
