@@ -36,6 +36,9 @@ PAIRS = {
     "ETH-USDT", "ETH-BYN", "ETH-USD",
 }
 
+SUPPORTED_STARTING_CURRENCIES = {"USDT", "BTC", "LTC", "ETH", "SOL", "BYN", "USD"}
+WALLET_ASSETS_MAX_AGE_SECONDS = 180
+
 DEFAULT_CONFIG = {
     "revision": 0,
     "auto_enabled": False,
@@ -791,9 +794,37 @@ def validate_config(candidate):
     if not starting_assets:
         starting_assets = [{"currency": "USDT", "amount": 100.0}]
 
+    wallet_sync_enabled = arb.get("wallet_sync_enabled", True)
+    if not isinstance(wallet_sync_enabled, bool):
+        raise ValueError("Некорректный режим получения стартовых активов из кошелька")
+
+    raw_overrides = arb.get("wallet_asset_overrides", {})
+    if not isinstance(raw_overrides, dict):
+        raw_overrides = {}
+    wallet_asset_overrides = {}
+    for raw_currency, raw_override in raw_overrides.items():
+        currency = str(raw_currency).upper().strip()
+        if currency not in SUPPORTED_STARTING_CURRENCIES or not isinstance(raw_override, dict):
+            continue
+        enabled = raw_override.get("enabled", True)
+        if not isinstance(enabled, bool):
+            enabled = True
+        override = {"enabled": enabled}
+        if "amount" in raw_override and raw_override.get("amount") is not None:
+            try:
+                override_amount = float(raw_override.get("amount"))
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(override_amount) or override_amount < 0:
+                continue
+            override["amount"] = override_amount
+        wallet_asset_overrides[currency] = override
+
     result["arbitrage"] = {
         "enabled": bool(arb.get("enabled", False)),
         "starting_assets": starting_assets,
+        "wallet_sync_enabled": wallet_sync_enabled,
+        "wallet_asset_overrides": wallet_asset_overrides,
         "fee": float(arb.get("fee") if arb.get("fee") is not None else 0.1),
         "min_margin": float(arb.get("min_margin") if arb.get("min_margin") is not None else 0.3),
     }
@@ -808,6 +839,58 @@ def validate_config(candidate):
     ):
         result["arbitrage"]["min_margin"] = 0.3
 
+    return result
+
+
+def resolve_starting_assets(arb):
+    """Return manual assets or fresh wallet balances available for arbitrage."""
+    if not arb.get("wallet_sync_enabled", True):
+        return list(arb.get("starting_assets") or [])
+
+    with lock:
+        wallet_snapshot = {
+            "assets": list(wallet_assets_state.get("assets") or []),
+            "received_at": wallet_assets_state.get("received_at"),
+        }
+
+    raw_received_at = wallet_snapshot.get("received_at")
+    if not raw_received_at:
+        return []
+    try:
+        received_at = datetime.fromisoformat(str(raw_received_at).replace("Z", "+00:00"))
+        if received_at.tzinfo is None:
+            received_at = received_at.replace(tzinfo=timezone.utc)
+        age_seconds = (datetime.now(timezone.utc) - received_at.astimezone(timezone.utc)).total_seconds()
+    except (TypeError, ValueError, OverflowError):
+        return []
+    if age_seconds < -60 or age_seconds > WALLET_ASSETS_MAX_AGE_SECONDS:
+        return []
+
+    overrides = arb.get("wallet_asset_overrides") or {}
+    result = []
+    for asset in wallet_snapshot["assets"]:
+        if not isinstance(asset, dict):
+            continue
+        currency = str(asset.get("currency") or "").upper().strip()
+        if currency not in SUPPORTED_STARTING_CURRENCIES:
+            continue
+        try:
+            available = float(asset.get("balance"))
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(available) or available <= 0:
+            continue
+
+        override = overrides.get(currency) or {}
+        if override.get("enabled") is False:
+            continue
+        try:
+            amount = float(override["amount"]) if "amount" in override else available
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(amount) or amount <= 0:
+            continue
+        result.append({"currency": currency, "amount": amount})
     return result
 
 
@@ -1089,10 +1172,7 @@ def run_server_arbitrage(current_config, order_books=None):
     fee = float(arb.get("fee", 0.1)) / 100.0
     min_margin = float(arb.get("min_margin", 0.3))
     edges = build_arbitrage_edges(order_books, fee)
-    assets = arb.get("starting_assets") or [{
-        "currency": arb.get("currency", "USDT"),
-        "amount": arb.get("amount", 100),
-    }]
+    assets = resolve_starting_assets(arb)
     routes = []
     for asset in assets:
         routes.extend(find_arbitrage(
