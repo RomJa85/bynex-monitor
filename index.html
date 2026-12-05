@@ -2377,7 +2377,9 @@ function syncArbitrageWalletAssets(data) {
             scheduleConfigSave();
         });
 
-        row.append(label, balance, input);
+        const minimumLabel = document.createElement("span");
+        minimumLabel.textContent = "Мин.:";
+        row.append(label, balance, minimumLabel, input);
         grid.append(row);
     });
 
