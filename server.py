@@ -875,17 +875,21 @@ def resolve_starting_assets(arb):
         if currency not in SUPPORTED_STARTING_CURRENCIES:
             continue
         try:
-            available = float(asset.get("balance"))
+            available = float(asset.get("balance") or 0)
+            reserved = float(asset.get("ordersAmount") or 0)
         except (TypeError, ValueError):
             continue
-        if not math.isfinite(available) or available <= 0:
+        # Open-order funds remain part of the starting capital because the user
+        # may cancel those orders when an arbitrage opportunity appears.
+        total = available + reserved
+        if not math.isfinite(available) or not math.isfinite(reserved) or total <= 0:
             continue
 
         override = overrides.get(currency) or {}
         if override.get("enabled") is False:
             continue
         try:
-            amount = float(override["amount"]) if "amount" in override else available
+            amount = float(override["amount"]) if "amount" in override else total
         except (TypeError, ValueError):
             continue
         if not math.isfinite(amount) or amount <= 0:

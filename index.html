@@ -2343,8 +2343,10 @@ function syncArbitrageWalletAssets(data) {
 
     const assets = (Array.isArray(data.assets) ? data.assets : []).filter(asset => {
         const currency = String(asset?.currency || "").toUpperCase();
-        const balance = Number(asset?.balance);
-        return ARBITRAGE_SUPPORTED_CURRENCIES.has(currency) && Number.isFinite(balance) && balance > 0;
+        const balance = Number(asset?.balance || 0);
+        const reserved = Number(asset?.ordersAmount || 0);
+        return ARBITRAGE_SUPPORTED_CURRENCIES.has(currency) &&
+            Number.isFinite(balance) && Number.isFinite(reserved) && balance + reserved > 0;
     });
 
     if (!assets.length) {
@@ -2355,9 +2357,11 @@ function syncArbitrageWalletAssets(data) {
 
     assets.forEach(asset => {
         const currency = String(asset.currency).toUpperCase();
-        const available = Number(asset.balance);
+        const available = Number(asset.balance || 0);
+        const reserved = Number(asset.ordersAmount || 0);
+        const total = available + reserved;
         const override = walletAssetOverrides[currency] || {};
-        const amount = override.amount != null ? Number(override.amount) : available;
+        const amount = override.amount != null ? Number(override.amount) : total;
         const row = document.createElement("div");
         row.className = "arb-wallet-asset-row";
 
@@ -2373,7 +2377,7 @@ function syncArbitrageWalletAssets(data) {
         input.type = "number";
         input.min = "0";
         input.step = "any";
-        input.value = Number.isFinite(amount) ? String(amount) : String(available);
+        input.value = Number.isFinite(amount) ? String(amount) : String(total);
         input.setAttribute("aria-label", "Стартовая сумма " + currency);
 
         const saveOverride = () => {
@@ -2389,8 +2393,8 @@ function syncArbitrageWalletAssets(data) {
         grid.append(row);
     });
 
-    status.textContent = "Доступно валют: " + assets.length +
-        " · Используется поле «Баланс», средства в ордерах исключены · " +
+    status.textContent = "Валют: " + assets.length +
+        " · Стартовая сумма = баланс + средства в открытых ордерах · " +
         new Date(data.received_at).toLocaleTimeString("ru-RU");
     status.className = "arb-wallet-assets-state";
 }

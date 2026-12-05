@@ -10,7 +10,7 @@ class WalletStartingAssetsTests(unittest.TestCase):
         received_at = datetime.now(timezone.utc) - timedelta(seconds=age_seconds)
         return {"assets": assets, "received_at": received_at.isoformat()}
 
-    def test_uses_available_balance_and_excludes_order_reserve(self):
+    def test_includes_balance_and_reserved_order_funds(self):
         state = self.wallet_state([
             {"currency": "LTC", "balance": 2.5, "ordersAmount": 7.0},
             {"currency": "USDT", "balance": 0, "ordersAmount": 100.0},
@@ -19,7 +19,7 @@ class WalletStartingAssetsTests(unittest.TestCase):
         with patch.object(server, "wallet_assets_state", state):
             self.assertEqual(
                 server.resolve_starting_assets({"wallet_sync_enabled": True}),
-                [{"currency": "LTC", "amount": 2.5}],
+                [{"currency": "LTC", "amount": 9.5}, {"currency": "USDT", "amount": 100.0}],
             )
 
     def test_applies_per_currency_disable_and_amount_override(self):
