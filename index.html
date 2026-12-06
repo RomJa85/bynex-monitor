@@ -2321,7 +2321,7 @@ function walletAssetFormat(value, currency) {
 
 function walletAssetHasVisibleAmount(value, currency) {
     const formatted = walletAssetFormat(value, currency)
-        .replace(/\\s/g, "")
+        .replace(/\s/g, "")
         .replace(",", ".");
     return Number.isFinite(Number(formatted)) && Number(formatted) !== 0;
 }
