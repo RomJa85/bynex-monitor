@@ -168,9 +168,12 @@
             });
             if (!upload.ok) throw new Error("HTTP " + upload.status);
             const result = await upload.json();
+            if (result?.ok !== true || !Array.isArray(result.wallet_assets?.assets)) {
+                throw new Error("Сервер не подтвердил обработку остатков кошелька");
+            }
 
             if (instance !== activeInstance || activeInstance.stopped) return;
-            log("Переданы ненулевые остатки валют:", result.wallet_assets?.assets?.length ?? assets.length);
+            log("Переданы ненулевые остатки валют:", result.wallet_assets.assets.length);
         } catch (error) {
             await sendConnectionDiagnostic({ page_present: true, api_check: true, auth_state: "api_unreachable", api_ok: false, api_status: null });
             console.error("[BYNEX Monitor] Ошибка обновления расширенных балансов:", error.message);

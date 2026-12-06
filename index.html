@@ -129,6 +129,30 @@ h1 {
     font-size: 12px;
 }
 
+.arb-wallet-assets-panel { width: 100%; margin: 8px 0 14px; }
+.arb-wallet-assets-state { color: #8d9aab; font-size: 12px; margin: 0 0 8px; }
+.arb-wallet-assets-state.stale { color: #f0b45c; }
+.arb-wallet-assets-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; }
+.arb-wallet-asset-row {
+    display: grid;
+    grid-template-columns: 42px minmax(0, 1fr) auto minmax(110px, 130px);
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    padding: 9px;
+    background: #202e3e;
+    border: 1px solid #35465b;
+    border-radius: 8px;
+}
+.arb-wallet-asset-row label { display: flex; align-items: center; gap: 6px; min-width: 0; font-weight: 700; }
+.arb-wallet-asset-row .arb-wallet-total { min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
+.arb-wallet-asset-row input[type="number"] {
+    width: 100%;
+    min-width: 110px;
+    font-variant-numeric: tabular-nums;
+}
+#arbWalletAssetsPanel[hidden], #arbManualAssetsPanel[hidden] { display: none !important; }
+
 @media (max-width: 700px) {
     .wallet-assets-grid {
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -447,14 +471,43 @@ input[type="checkbox"] {
     font-size: 20px;
 }
 
+.arb-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 22px;
+    align-items: stretch;
+}
+
+.arb-column {
+    min-width: 0;
+    padding: 16px;
+    background: #172332;
+    border: 1px solid #34465b;
+    border-radius: 10px;
+}
+
+.arb-column-title {
+    margin: 0 0 14px;
+    color: #e8edf5;
+    font-size: 15px;
+    font-weight: 600;
+}
+
 .arb-controls {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 18px;
+}
+
+.arb-settings-fields {
     display: flex;
     align-items: end;
     gap: 15px;
     flex-wrap: wrap;
 }
 
-.arb-controls label {
+.arb-settings-fields label {
     display: flex;
     flex-direction: column;
     gap: 7px;
@@ -462,11 +515,40 @@ input[type="checkbox"] {
     font-size: 13px;
 }
 
+.arb-settings-toggles {
+    display: flex;
+    align-items: center;
+    gap: 28px;
+    flex-wrap: wrap;
+}
+
+.arb-toggle-control {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    color: #aab6c5;
+    font-size: 13px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.arb-toggle-control input[type="checkbox"] {
+    width: auto;
+    margin: 0;
+}
+
 .arb-assets-control {
     display: flex;
     flex-direction: column;
     gap: 7px;
-    min-width: 260px;
+    width: 100%;
+    min-width: 0;
+}
+
+#arbAssets {
+    width: 100%;
+    min-width: 0;
 }
 
 .arb-assets-title {
@@ -476,15 +558,22 @@ input[type="checkbox"] {
 
 .arb-asset-row {
     display: grid;
-    grid-template-columns: 105px minmax(90px, 1fr) 36px;
+    grid-template-columns: minmax(80px, 105px) minmax(140px, 1fr) 36px;
     gap: 6px;
+    width: 100%;
+    min-width: 0;
     margin-bottom: 6px;
 }
 
-.arb-asset-row select,
-.arb-asset-row input {
+.arb-asset-row select {
     width: 100%;
     min-width: 0;
+}
+
+.arb-asset-row input {
+    width: 100%;
+    min-width: 140px;
+    font-variant-numeric: tabular-nums;
 }
 
 .remove-asset-button {
@@ -493,12 +582,19 @@ input[type="checkbox"] {
     font-size: 18px;
 }
 
-@media (max-width: 600px) {
-    .arb-assets-control { width: 100%; }
+@media (max-width: 700px) {
+    .arb-layout {
+        grid-template-columns: 1fr;
+        gap: 12px;
+    }
 }
 
-.arb-controls select,
-.arb-controls input {
+@media (max-width: 600px) {
+    .arb-assets-control { width: 100%; }
+    .arb-column { padding: 12px; }
+}
+
+.arb-settings-fields input[type="number"] {
     width: 145px;
     background: #101722;
     color: white;
@@ -563,14 +659,17 @@ input[type="checkbox"] {
 }
 
 @media (max-width: 600px) {
-    .arb-controls {
+    .arb-settings-fields {
         align-items: stretch;
     }
 
-    .arb-controls label,
-    .arb-controls select,
-    .arb-controls input {
+    .arb-settings-fields label,
+    .arb-settings-fields input[type="number"] {
         width: 100%;
+    }
+
+    .arb-toggle-control {
+        white-space: normal;
     }
 }
 
@@ -857,51 +956,75 @@ input[type="checkbox"] {
 
     <h2>Арбитраж</h2>
 
-    <div class="arb-controls">
+    <div class="arb-layout">
 
-        <div class="arb-assets-control">
-            <span class="arb-assets-title">Стартовые активы для расчёта</span>
-            <div id="arbAssets">
-                <div class="arb-asset-row">
-                    <select class="arb-asset-currency" aria-label="Валюта стартового актива">
-                        <option value="USDT">USDT</option>
-                        <option value="BTC">BTC</option>
-                        <option value="LTC">LTC</option>
-                        <option value="ETH">ETH</option>
-                        <option value="SOL">SOL</option>
-                        <option value="BYN">BYN</option>
-                        <option value="USD">USD</option>
-                    </select>
-                    <input type="number" class="arb-asset-amount" value="100"
-                           min="0.00000001" step="any" aria-label="Количество актива">
-                    <button type="button" class="remove-asset-button" title="Удалить актив">×</button>
+        <section class="arb-column arb-assets-column">
+            <h3 class="arb-column-title">Стартовые активы</h3>
+
+            <div id="arbWalletAssetsPanel" class="arb-wallet-assets-panel">
+                <div id="arbWalletAssetsState" class="arb-wallet-assets-state">Ожидание данных кошелька BYNEX</div>
+                <div id="arbWalletAssets" class="arb-wallet-assets-grid"></div>
+            </div>
+
+            <div class="arb-assets-control" id="arbManualAssetsPanel" hidden>
+                <span class="arb-assets-title">Стартовые активы (ручной режим)</span>
+                <div id="arbAssets">
+                    <div class="arb-asset-row">
+                        <select class="arb-asset-currency" aria-label="Валюта стартового актива">
+                            <option value="USDT">USDT</option>
+                            <option value="BTC">BTC</option>
+                            <option value="LTC">LTC</option>
+                            <option value="ETH">ETH</option>
+                            <option value="SOL">SOL</option>
+                            <option value="BYN">BYN</option>
+                            <option value="USD">USD</option>
+                        </select>
+                        <input type="number" class="arb-asset-amount" value="100"
+                               min="0.00000001" step="any" aria-label="Количество актива">
+                        <button type="button" class="remove-asset-button" title="Удалить актив">×</button>
+                    </div>
+                </div>
+                <button type="button" id="addArbAssetButton" class="add-button">+ Добавить актив</button>
+            </div>
+        </section>
+
+        <section class="arb-column arb-settings-column">
+            <h3 class="arb-column-title">Общие настройки</h3>
+
+            <div class="arb-controls">
+                <div class="arb-settings-fields">
+                    <label>
+                        Комиссия за сделку (%)
+                        <input type="number" id="arbFee"
+                               value="0.1" min="0"
+                               max="100" step="0.01">
+                    </label>
+
+                    <label>
+                        Мин. маржа (%)
+                        <input type="number" id="arbMinMargin"
+                               value="0.3" min="0"
+                               max="100" step="0.01">
+                    </label>
+
+                    <button id="arbButton" class="arb-button">
+                        Арбитраж
+                    </button>
+                </div>
+
+                <div class="arb-settings-toggles">
+                    <label class="arb-toggle-control">
+                        Использовать остатки валют BYNEX
+                        <input type="checkbox" id="arbWalletSync" checked>
+                    </label>
+
+                    <label class="arb-toggle-control">
+                        Автоарбитраж
+                        <input type="checkbox" id="autoArbitrage">
+                    </label>
                 </div>
             </div>
-            <button type="button" id="addArbAssetButton" class="add-button">+ Добавить актив</button>
-        </div>
-
-        <label>
-            Комиссия за сделку (%)
-            <input type="number" id="arbFee"
-                   value="0.1" min="0"
-                   max="100" step="0.01">
-        </label>
-
-        <label>
-            Мин. маржа (%)
-            <input type="number" id="arbMinMargin"
-                   value="0.3" min="0"
-                   max="100" step="0.01">
-        </label>
-
-        <button id="arbButton" class="arb-button">
-            Арбитраж
-        </button>
-
-        <label class="auto-control" style="align-self:end;">
-            <input type="checkbox" id="autoArbitrage">
-            Автоарбитраж
-        </label>
+        </section>
 
     </div>
 
@@ -1149,6 +1272,8 @@ let configRevision = 0;
 let applyingRemoteConfig = false;
 let saveConfigTimer = null;
 let configPollTimer = null;
+let walletAssetMinimums = { USD: 0, USDT: 0, BYN: 0 };
+let latestWalletAssets = null;
 
 // ==========================================
 // СВОРАЧИВАЕМЫЕ БЛОКИ И СОХРАНЕНИЕ ИХ СОСТОЯНИЯ
@@ -1925,13 +2050,18 @@ intervalInput.addEventListener("change", function() {
 });
 
 // Сохраняем настройки арбитража при изменении
-["autoArbitrage", "arbFee", "arbMinMargin"].forEach(function(id) {
+["autoArbitrage", "arbFee", "arbMinMargin", "arbWalletSync"].forEach(function(id) {
     const el = document.getElementById(id);
     if (!el) return;
     el.addEventListener("change", scheduleConfigSave);
     if (el.tagName === "INPUT") {
         el.addEventListener("input", scheduleConfigSave);
     }
+});
+
+document.getElementById("arbWalletSync").addEventListener("change", function() {
+    syncArbitrageWalletAssets(latestWalletAssets);
+    scheduleConfigSave();
 });
 
 // ==========================================
@@ -2014,12 +2144,14 @@ function buildCurrentConfig() {
         cards,
         arbitrage: {
             enabled: Boolean(document.getElementById("autoArbitrage")?.checked),
-            starting_assets: Array.from(document.querySelectorAll(".arb-asset-row"))
+            starting_assets: Array.from(document.querySelectorAll("#arbAssets .arb-asset-row"))
                 .map(row => ({
                     currency: row.querySelector(".arb-asset-currency").value,
                     amount: Number(row.querySelector(".arb-asset-amount").value)
                 }))
                 .filter(asset => Number.isFinite(asset.amount) && asset.amount > 0),
+            wallet_sync_enabled: Boolean(document.getElementById("arbWalletSync")?.checked),
+            wallet_asset_minimums: walletAssetMinimums,
             fee: document.getElementById("arbFee")?.value.trim() === ""
                 ? 0.1
                 : Number(document.getElementById("arbFee").value),
@@ -2075,12 +2207,21 @@ function applyServerConfig(config) {
             if (el) el.checked = Boolean(value);
         };
         setCheck("autoArbitrage", arb.enabled);
+        setCheck("arbWalletSync", arb.wallet_sync_enabled !== false);
+        walletAssetMinimums = arb.wallet_asset_minimums && typeof arb.wallet_asset_minimums === "object"
+            ? {
+                USD: Number(arb.wallet_asset_minimums.USD) || 0,
+                USDT: Number(arb.wallet_asset_minimums.USDT) || 0,
+                BYN: Number(arb.wallet_asset_minimums.BYN) || 0
+            }
+            : { USD: 0, USDT: 0, BYN: 0 };
         const assetsContainer = document.getElementById("arbAssets");
         assetsContainer.innerHTML = "";
         const savedAssets = Array.isArray(arb.starting_assets) && arb.starting_assets.length
             ? arb.starting_assets
             : [{ currency: arb.currency || "USDT", amount: arb.amount || 100 }];
         savedAssets.forEach(asset => addArbAssetRow(asset.currency, asset.amount));
+        syncArbitrageWalletAssets(latestWalletAssets);
         setVal("arbFee", arb.fee);
         setVal("arbMinMargin", arb.min_margin);
 
@@ -2282,7 +2423,89 @@ function walletAssetFormat(value, currency) {
         : { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 
+function walletAssetHasVisibleAmount(value, currency) {
+    const formatted = walletAssetFormat(value, currency)
+        .replace(/\s/g, "")
+        .replace(",", ".");
+    return Number.isFinite(Number(formatted)) && Number(formatted) !== 0;
+}
+
+const ARBITRAGE_SUPPORTED_CURRENCIES = ["USD", "USDT", "BYN"];
+
+function walletAssetsAreFresh(data) {
+    const receivedAt = data?.received_at ? new Date(data.received_at).getTime() : NaN;
+    const ageMs = Date.now() - receivedAt;
+    return Number.isFinite(ageMs) && ageMs >= -60_000 && ageMs <= 180_000;
+}
+
+function syncArbitrageWalletAssets(data) {
+    latestWalletAssets = data || null;
+    const enabled = Boolean(document.getElementById("arbWalletSync")?.checked);
+    const walletPanel = document.getElementById("arbWalletAssetsPanel");
+    const manualPanel = document.getElementById("arbManualAssetsPanel");
+    const status = document.getElementById("arbWalletAssetsState");
+    const grid = document.getElementById("arbWalletAssets");
+    walletPanel.hidden = !enabled;
+    manualPanel.hidden = enabled;
+    if (!enabled) return;
+
+    grid.replaceChildren();
+    const fresh = walletAssetsAreFresh(data);
+    const byCurrency = new Map(
+        (fresh && Array.isArray(data.assets) ? data.assets : [])
+            .filter(asset => asset && ARBITRAGE_SUPPORTED_CURRENCIES.includes(String(asset.currency || "").toUpperCase()))
+            .map(asset => [String(asset.currency).toUpperCase(), asset])
+    );
+
+    ARBITRAGE_SUPPORTED_CURRENCIES.forEach(currency => {
+        const asset = byCurrency.get(currency);
+        // total уже рассчитан сервером и отображается в блоке «Остатки валют BYNEX».
+        const total = asset ? Number(asset.total) : 0;
+        const validTotal = Number.isFinite(total) && total > 0 ? total : 0;
+        const minimum = Number(walletAssetMinimums[currency]) || 0;
+
+        const row = document.createElement("div");
+        row.className = "arb-wallet-asset-row";
+        row.dataset.currency = currency;
+
+        const label = document.createElement("label");
+        label.textContent = currency;
+
+        const balance = document.createElement("span");
+        balance.className = "arb-wallet-total";
+        balance.textContent = "Остаток: " + walletAssetFormat(validTotal, currency);
+
+        const input = document.createElement("input");
+        input.type = "number";
+        input.className = "arb-wallet-minimum";
+        input.min = "0";
+        input.step = "any";
+        input.value = String(minimum);
+        input.setAttribute("aria-label", "Минимальный стартовый актив " + currency);
+        input.addEventListener("change", () => {
+            const value = Number(input.value);
+            walletAssetMinimums[currency] = Number.isFinite(value) && value >= 0 ? value : 0;
+            scheduleConfigSave();
+        });
+
+        const minimumLabel = document.createElement("span");
+        minimumLabel.textContent = "Мин.:";
+        row.append(label, balance, minimumLabel, input);
+        grid.append(row);
+    });
+
+    if (!fresh) {
+        status.textContent = "Данные кошелька отсутствуют или устарели. Задайте минимумы; расчёт будет доступен после обновления остатков.";
+        status.className = "arb-wallet-assets-state stale";
+        return;
+    }
+    status.textContent = "Стартовые активы: USD, USDT, BYN · значения берутся из блока «Остатки валют» · " +
+        new Date(data.received_at).toLocaleTimeString("ru-RU");
+    status.className = "arb-wallet-assets-state";
+}
+
 function renderWalletAssets(data) {
+    syncArbitrageWalletAssets(data);
     const assets = Array.isArray(data?.assets) ? data.assets : [];
     const receivedAt = data?.received_at ? new Date(data.received_at) : null;
     const valid = receivedAt && Number.isFinite(receivedAt.getTime());
@@ -2296,13 +2519,17 @@ function renderWalletAssets(data) {
     }
 
     walletAssetsGrid.replaceChildren();
-    if (assets.length === 0) {
+    const visibleAssets = assets.filter(asset => {
+        const currency = String(asset.currency || "").toUpperCase();
+        return walletAssetHasVisibleAmount(asset.total, currency);
+    });
+    if (visibleAssets.length === 0) {
         const empty = document.createElement("div");
         empty.className = "wallet-asset-detail";
-        empty.textContent = "Ненулевых остатков нет";
+        empty.textContent = "Нет отображаемых остатков";
         walletAssetsGrid.append(empty);
     } else {
-        assets.forEach(asset => {
+        visibleAssets.forEach(asset => {
             const currency = String(asset.currency || "").toUpperCase();
             const card = document.createElement("div");
             card.className = "wallet-asset-card";
@@ -2332,7 +2559,7 @@ function renderWalletAssets(data) {
     walletAssetsState.className = isStale
         ? "wallet-balance-state stale"
         : "wallet-balance-state";
-    walletAssetsMeta.textContent = "Валют: " + assets.length +
+    walletAssetsMeta.textContent = "Валют: " + visibleAssets.length +
         " · Последнее обновление: " + receivedAt.toLocaleString("ru-RU");
 }
 
@@ -2347,6 +2574,7 @@ async function pollWalletAssets() {
     } catch (error) {
         walletAssetsState.textContent = "Нет связи с сервером";
         walletAssetsState.className = "wallet-balance-state stale";
+        syncArbitrageWalletAssets(null);
         console.warn("BYNEX wallet assets polling:", error);
     }
 }
@@ -2889,12 +3117,29 @@ function showArbitrageResult(routes, currency, failedPairs = []) {
 // Основная функция арбитража
 async function runArbitrage() {
 
-    const assets = Array.from(document.querySelectorAll(".arb-asset-row"))
-        .map(row => ({
-            currency: row.querySelector(".arb-asset-currency").value,
-            amount: Number(row.querySelector(".arb-asset-amount").value)
-        }))
-        .filter(asset => Number.isFinite(asset.amount) && asset.amount > 0);
+    const walletSyncEnabled = Boolean(document.getElementById("arbWalletSync")?.checked);
+    if (walletSyncEnabled && !walletAssetsAreFresh(latestWalletAssets)) {
+        arbResult.className = "arb-result error";
+        arbResult.textContent = "Нельзя выполнить расчёт: данные кошелька BYNEX отсутствуют или устарели.";
+        return;
+    }
+    const assets = walletSyncEnabled
+        ? Array.from(document.querySelectorAll("#arbWalletAssets .arb-wallet-asset-row"))
+            .map(row => {
+                const currency = row.dataset.currency;
+                const total = Number(latestWalletAssets?.assets?.find(asset =>
+                    String(asset.currency || "").toUpperCase() === currency
+                )?.total);
+                const minimum = Number(row.querySelector(".arb-wallet-minimum")?.value) || 0;
+                return { currency, amount: total, minimum };
+            })
+            .filter(asset => Number.isFinite(asset.amount) && asset.amount > 0 && asset.amount >= asset.minimum)
+        : Array.from(document.querySelectorAll("#arbAssets .arb-asset-row"))
+            .map(row => ({
+                currency: row.querySelector(".arb-asset-currency").value,
+                amount: Number(row.querySelector(".arb-asset-amount").value)
+            }))
+            .filter(asset => Number.isFinite(asset.amount) && asset.amount > 0);
 
     const feePercent = Number(document.getElementById("arbFee").value);
 
@@ -3041,10 +3286,19 @@ function historyNumber(value) {
         ? number.toLocaleString("ru-RU", { maximumFractionDigits: 10 })
         : "—";
 }
+function historyAmount(value, currency) {
+    return walletAssetFormat(value, currency);
+}
+function historyYield(value) {
+    const number = Number(value);
+    return Number.isFinite(number)
+        ? number.toLocaleString("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+        : "—";
+}
 function historyFeesText(fees) {
     const entries = Object.entries(fees || {}).filter(([, amount]) => Number(amount) !== 0);
     return entries.length
-        ? entries.map(([currency, amount]) => historyNumber(amount) + " " + currency).join(" + ")
+        ? entries.map(([currency, amount]) => historyAmount(amount, currency) + " " + currency).join(" + ")
         : "0";
 }
 function historyFilters() {
@@ -3140,10 +3394,10 @@ function renderArbitrageHistory(data) {
             const row = document.createElement("tr");
             const values = [
                 orderDate(item.calculated_at),
-                historyNumber(item.start_amount) + " " + item.start_currency,
-                historyNumber(item.final_amount) + " " + item.start_currency,
-                (Number(item.profit) > 0 ? "+" : "") + historyNumber(item.profit) + " " + item.start_currency,
-                (Number(item.margin) > 0 ? "+" : "") + historyNumber(item.margin) + "%",
+                historyAmount(item.start_amount, item.start_currency) + " " + item.start_currency,
+                historyAmount(item.final_amount, item.start_currency) + " " + item.start_currency,
+                (Number(item.profit) > 0 ? "+" : "") + historyAmount(item.profit, item.start_currency) + " " + item.start_currency,
+                (Number(item.margin) > 0 ? "+" : "") + historyYield(item.margin) + "%",
                 historyFeesText(item.total_fees),
                 historyNumber(item.min_margin) + "%",
                 item.meets_threshold ? "ОК" : "Нет"
