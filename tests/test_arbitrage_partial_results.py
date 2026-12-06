@@ -1,4 +1,8 @@
+import json
+import threading
 import unittest
+from http.server import HTTPServer
+from urllib.request import Request, urlopen
 from unittest.mock import patch
 
 import server
@@ -114,6 +118,60 @@ class PartialArbitrageTests(unittest.TestCase):
             self.assertEqual(recovered["status"], "ok")
             self.assertEqual(recovered["consecutive_failures"], 0)
             self.assertIsNotNone(recovered["last_success_at"])
+
+
+    def test_manual_calculation_api_returns_known_profitable_route(self):
+        profitable_books = [
+            order_book("USDT-BYN", [(3.2, 1000)], [(3.3, 1000)]),
+            order_book("LTC-BYN", [(3.0, 1000)], [(3.1, 1000)]),
+            order_book("LTC-USDT", [(1.1, 1000)], [(1.2, 1000)]),
+        ]
+        payload = {
+            "order_books": profitable_books,
+            "assets": [{"currency": "USDT", "amount": 100.0}],
+            "fee": 0.0,
+            "min_margin": 0.0,
+        }
+
+        http_server = HTTPServer(("127.0.0.1", 0), server.BynexHandler)
+        thread = threading.Thread(target=http_server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            request = Request(
+                "http://127.0.0.1:{}/api/arbitrage/calculate".format(
+                    http_server.server_port
+                ),
+                data=json.dumps(payload).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Origin": "http://127.0.0.1:8000",
+                },
+                method="POST",
+            )
+            with urlopen(request, timeout=5) as response:
+                self.assertEqual(response.status, 200)
+                result = json.loads(response.read().decode("utf-8"))
+        finally:
+            http_server.shutdown()
+            http_server.server_close()
+            thread.join(timeout=5)
+
+        self.assertEqual(
+            set(result["received_pairs"]),
+            {"USDT-BYN", "LTC-BYN", "LTC-USDT"},
+        )
+        self.assertTrue(result["routes"])
+        best = result["routes"][0]
+        self.assertEqual(best["currency"], "USDT")
+        self.assertAlmostEqual(best["amount"], 100.0)
+        self.assertGreater(best["profit"], 0)
+        self.assertGreater(best["margin"], 0)
+        self.assertEqual(len(best["steps"]), 3)
+        self.assertEqual(
+            [step["edge"]["pair"] for step in best["steps"]],
+            ["USDT-BYN", "LTC-BYN", "LTC-USDT"],
+        )
+        self.assertTrue(all(step["out"] > 0 for step in best["steps"]))
 
 
 if __name__ == "__main__":
