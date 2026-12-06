@@ -1696,7 +1696,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
         parsed = urlparse(self.path)
 
         if parsed.path == "/api/arbitrage/calculate":
-            if self.headers.get("Origin") != GITHUB_ORIGIN:
+            if self.headers.get("Origin") not in (GITHUB_ORIGIN, "http://127.0.0.1:8000"):
                 self.send_json(403, {"error": "Origin not allowed"})
                 return
             try:
@@ -1731,15 +1731,19 @@ class BynexHandler(SimpleHTTPRequestHandler):
                                 continue
                             price = level.get("price")
                             volume = level.get("volume")
+                            if isinstance(price, bool) or isinstance(volume, bool):
+                                continue
+                            try:
+                                price = float(price)
+                                volume = float(volume)
+                            except (TypeError, ValueError):
+                                continue
                             if (
-                                isinstance(price, bool) or isinstance(volume, bool)
-                                or not isinstance(price, (int, float))
-                                or not isinstance(volume, (int, float))
-                                or not math.isfinite(price) or not math.isfinite(volume)
+                                not math.isfinite(price) or not math.isfinite(volume)
                                 or price <= 0 or volume <= 0
                             ):
                                 continue
-                            clean_levels.append({"price": float(price), "volume": float(volume)})
+                            clean_levels.append({"price": price, "volume": volume})
                         sides[side] = clean_levels
                     if sides["bids"] and sides["asks"]:
                         validated_books.append({"pair": pair, "book": sides})
