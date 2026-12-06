@@ -527,7 +527,13 @@ input[type="checkbox"] {
     display: flex;
     flex-direction: column;
     gap: 7px;
-    min-width: 260px;
+    width: 100%;
+    min-width: 0;
+}
+
+#arbAssets {
+    width: 100%;
+    min-width: 0;
 }
 
 .arb-assets-title {
@@ -537,15 +543,22 @@ input[type="checkbox"] {
 
 .arb-asset-row {
     display: grid;
-    grid-template-columns: 105px minmax(90px, 1fr) 36px;
+    grid-template-columns: minmax(80px, 105px) minmax(140px, 1fr) 36px;
     gap: 6px;
+    width: 100%;
+    min-width: 0;
     margin-bottom: 6px;
 }
 
-.arb-asset-row select,
-.arb-asset-row input {
+.arb-asset-row select {
     width: 100%;
     min-width: 0;
+}
+
+.arb-asset-row input {
+    width: 100%;
+    min-width: 140px;
+    font-variant-numeric: tabular-nums;
 }
 
 .remove-asset-button {
