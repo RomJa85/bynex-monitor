@@ -3171,10 +3171,19 @@ function historyNumber(value) {
         ? number.toLocaleString("ru-RU", { maximumFractionDigits: 10 })
         : "—";
 }
+function historyAmount(value, currency) {
+    return walletAssetFormat(value, currency);
+}
+function historyYield(value) {
+    const number = Number(value);
+    return Number.isFinite(number)
+        ? number.toLocaleString("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+        : "—";
+}
 function historyFeesText(fees) {
     const entries = Object.entries(fees || {}).filter(([, amount]) => Number(amount) !== 0);
     return entries.length
-        ? entries.map(([currency, amount]) => historyNumber(amount) + " " + currency).join(" + ")
+        ? entries.map(([currency, amount]) => historyAmount(amount, currency) + " " + currency).join(" + ")
         : "0";
 }
 function historyFilters() {
@@ -3270,10 +3279,10 @@ function renderArbitrageHistory(data) {
             const row = document.createElement("tr");
             const values = [
                 orderDate(item.calculated_at),
-                historyNumber(item.start_amount) + " " + item.start_currency,
-                historyNumber(item.final_amount) + " " + item.start_currency,
-                (Number(item.profit) > 0 ? "+" : "") + historyNumber(item.profit) + " " + item.start_currency,
-                (Number(item.margin) > 0 ? "+" : "") + historyNumber(item.margin) + "%",
+                historyAmount(item.start_amount, item.start_currency) + " " + item.start_currency,
+                historyAmount(item.final_amount, item.start_currency) + " " + item.start_currency,
+                (Number(item.profit) > 0 ? "+" : "") + historyAmount(item.profit, item.start_currency) + " " + item.start_currency,
+                (Number(item.margin) > 0 ? "+" : "") + historyYield(item.margin) + "%",
                 historyFeesText(item.total_fees),
                 historyNumber(item.min_margin) + "%",
                 item.meets_threshold ? "ОК" : "Нет"
