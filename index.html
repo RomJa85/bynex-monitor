@@ -855,6 +855,9 @@ input[type="checkbox"] {
             </button>
 
             <span id="syncStatus" class="subtitle" style="margin:0; font-size:12px;">Подключение к серверу...</span>
+            <div id="orderbookDiagnostics" class="subtitle" style="flex-basis:100%; margin:0; font-size:12px; color:#aab6c5;">
+                Диагностика получения стаканов загружается...
+            </div>
 
             <button id="enableNotificationsButton" type="button">
                 Включить уведомления
@@ -2070,6 +2073,53 @@ document.getElementById("arbWalletSync").addEventListener("change", function() {
 
 const syncStatus = document.getElementById("syncStatus");
 
+const orderbookDiagnostics = document.getElementById("orderbookDiagnostics");
+
+async function pollOrderbookDiagnostics() {
+    try {
+        const response = await fetch(API_BASE + "/api/status", {
+            method: "GET",
+            cache: "no-store"
+        });
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        const data = await response.json();
+        const pairs = Object.entries(data.diagnostics?.orderbook_pairs || {})
+            .filter(([, state]) => Boolean(state.last_error_at));
+        orderbookDiagnostics.replaceChildren();
+        if (!pairs.length) {
+            orderbookDiagnostics.textContent = "Стаканы: ошибок получения нет";
+            orderbookDiagnostics.style.color = "#aab6c5";
+            return;
+        }
+        const title = document.createElement("strong");
+        title.textContent = "Ошибки получения стаканов:";
+        orderbookDiagnostics.append(title);
+        pairs.forEach(([pair, state]) => {
+            const line = document.createElement("div");
+            const lastError = state.last_error || "неизвестная ошибка";
+            const lastErrorAt = state.last_error_at
+                ? new Date(state.last_error_at).toLocaleString("ru-RU")
+                : "—";
+            const lastSuccessAt = state.last_success_at
+                ? new Date(state.last_success_at).toLocaleString("ru-RU")
+                : "ещё не было";
+            const stateLabel = Number(state.consecutive_failures) > 0
+                ? "ошибка, подряд: " + state.consecutive_failures
+                : "восстановлено";
+            line.textContent = pair + " — " + stateLabel
+                + "; последняя ошибка (" + lastErrorAt + "): " + lastError
+                + "; последний успех: " + lastSuccessAt;
+            orderbookDiagnostics.append(line);
+        });
+        orderbookDiagnostics.style.color = "#f0b45c";
+    } catch (error) {
+        orderbookDiagnostics.textContent =
+            "Не удалось получить диагностику стаканов: " + error.message;
+        orderbookDiagnostics.style.color = "#f0b45c";
+    }
+}
+
+
 function setSyncStatus(message, isError = false) {
     syncStatus.textContent = message;
     syncStatus.className = isError ? "subtitle error" : "subtitle";
@@ -2776,6 +2826,8 @@ async function initializeMonitor() {
     setInterval(pollWalletAssets, 3000);
     pollBynexConnection();
     setInterval(pollBynexConnection, 3000);
+    pollOrderbookDiagnostics();
+    setInterval(pollOrderbookDiagnostics, 5000);
 }
 
 initializeMonitor();
@@ -2826,176 +2878,22 @@ async function getArbitrageOrderBooks(pairs) {
     return { orderBooks, failedPairs };
 }
 
-// Формирование направлений обмена
-function buildArbitrageEdges(orderBooks, fee) {
-
-    const edges = [];
-
-    orderBooks.forEach(({ pair, book }) => {
-
-        const [base, quote] = pair.split("-");
-
-        const bestBid = book.bids.reduce((best, item) =>
-            Number(item.price) > Number(best.price) ? item : best
-        );
-
-        const bestAsk = book.asks.reduce((best, item) =>
-            Number(item.price) < Number(best.price) ? item : best
-        );
-
-        const bidPrice = Number(bestBid.price);
-        const askPrice = Number(bestAsk.price);
-
-        const bidVolume = Number(bestBid.volume);
-        const askVolume = Number(bestAsk.volume);
-
-        if (
-            !Number.isFinite(bidPrice) ||
-            !Number.isFinite(askPrice) ||
-            !Number.isFinite(bidVolume) ||
-            !Number.isFinite(askVolume) ||
-            bidPrice <= 0 ||
-            askPrice <= 0 ||
-            bidVolume <= 0 ||
-            askVolume <= 0
-        ) {
-            return;
-        }
-
-        // Направление 1:
-        // продаём BASE и получаем QUOTE по BID
-
-        edges.push({
-            from: base,
-            to: quote,
-            pair: pair,
-            direction: "Продажа по BID",
-            price: bidPrice,
-            rate: bidPrice * (1 - fee),
-            maxInput: bidVolume
-        });
-
-        // Направление 2:
-        // покупаем BASE за QUOTE по ASK
-
-        edges.push({
-            from: quote,
-            to: base,
-            pair: pair,
-            direction: "Покупка по ASK",
-            price: askPrice,
-            rate: (1 / askPrice) * (1 - fee),
-            maxInput: askPrice * askVolume
-        });
-
+// Расчёт передаётся серверу: ручной и автоматический режимы используют
+// одну и ту же depth-aware реализацию calculate_arbitrage_routes().
+async function calculateArbitrageOnServer(orderBooks, assets, fee, minMargin = 0) {
+    const response = await fetch(API_BASE + "/api/arbitrage/calculate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            order_books: orderBooks,
+            assets,
+            fee,
+            min_margin: minMargin
+        })
     });
-
-    return edges;
-}
-
-// Проверка возможности исполнить одну операцию
-function executeArbitrageEdge(edge, amount) {
-
-    // Объём на лучшем уровне стакана должен быть достаточным.
-    if (amount > edge.maxInput * (1 + 1e-10)) {
-        return null;
-    }
-
-    return amount * edge.rate;
-}
-
-// Поиск цепочек из трёх разных пар
-function findArbitrage(edges, startCurrency, startAmount) {
-
-    const profitableRoutes = [];
-
-    for (const first of edges) {
-
-        if (first.from !== startCurrency) continue;
-
-        for (const second of edges) {
-
-            if (second.from !== first.to) continue;
-            if (second.pair === first.pair) continue;
-
-            // Не допускаем повторение промежуточной валюты
-            if (second.to === startCurrency) continue;
-
-            for (const third of edges) {
-
-                if (third.from !== second.to) continue;
-                if (third.to !== startCurrency) continue;
-
-                // Используем три разные торговые пары
-                if (
-                    third.pair === first.pair ||
-                    third.pair === second.pair
-                ) {
-                    continue;
-                }
-
-                const amountAfterFirst =
-                    executeArbitrageEdge(first, startAmount);
-
-                if (amountAfterFirst === null) continue;
-
-                const amountAfterSecond =
-                    executeArbitrageEdge(second, amountAfterFirst);
-
-                if (amountAfterSecond === null) continue;
-
-                const finalAmount =
-                    executeArbitrageEdge(third, amountAfterSecond);
-
-                if (finalAmount === null) continue;
-
-                const profit = finalAmount - startAmount;
-
-                const margin =
-                    (finalAmount / startAmount - 1) * 100;
-
-                if (profit > 0 && margin > 0) {
-
-                    profitableRoutes.push({
-
-                        currency: startCurrency,
-                        startAmount: startAmount,
-                        finalAmount: finalAmount,
-                        profit: profit,
-                        margin: margin,
-
-                        steps: [
-                            {
-                                edge: first,
-                                input: startAmount,
-                                output: amountAfterFirst
-                            },
-                            {
-                                edge: second,
-                                input: amountAfterFirst,
-                                output: amountAfterSecond
-                            },
-                            {
-                                edge: third,
-                                input: amountAfterSecond,
-                                output: finalAmount
-                            }
-                        ]
-
-                    });
-
-                }
-
-            }
-
-        }
-
-    }
-
-    // Сначала показываем цепочку с максимальной маржой
-    profitableRoutes.sort((a, b) => b.margin - a.margin);
-
-    return profitableRoutes;
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || ("HTTP " + response.status));
+    return data.routes || [];
 }
 
 // Отображение результата
@@ -3022,7 +2920,7 @@ function showArbitrageResult(routes, currency, failedPairs = []) {
             Для валюты ${currency} не обнаружено
             прибыльных цепочек из трёх пар среди полученных
             торговых инструментов с учётом комиссии,
-            заданной суммы и доступного объёма на лучших ценах.
+            заданной суммы и доступной глубины всех уровней стаканов.
         `;
 
         return;
@@ -3044,11 +2942,11 @@ function showArbitrageResult(routes, currency, failedPairs = []) {
                 <strong>${index + 1}. ${edge.pair.replace("-", " / ")}</strong>
                 — ${edge.direction}
                 <br>
-                ${arbFormat(step.input)} ${edge.from}
-                → ${arbFormat(step.output)} ${edge.to}
+                ${arbFormat(step.in)} ${edge.from}
+                → ${arbFormat(step.out)} ${edge.to}
                 <br>
                 <span style="color:#aab6c5">
-                    Цена: ${arbFormat(edge.price)}
+                    Цена: ${arbFormat(step.price)}
                 </span>
             </li>
         `;
@@ -3085,7 +2983,7 @@ function showArbitrageResult(routes, currency, failedPairs = []) {
         <div>
             Начальная сумма:
             <strong>
-                ${arbFormat(best.startAmount)}
+                ${arbFormat(best.amount)}
                 ${best.currency}
             </strong>
         </div>
@@ -3093,7 +2991,7 @@ function showArbitrageResult(routes, currency, failedPairs = []) {
         <div>
             Конечная сумма:
             <strong style="color:#36d69a">
-                ${arbFormat(best.finalAmount)}
+                ${arbFormat(best.final)}
                 ${best.currency}
             </strong>
         </div>
@@ -3207,16 +3105,17 @@ async function runArbitrage() {
         }
 
         const fee = feePercent / 100;
-
-        const edges =
-            buildArbitrageEdges(orderBooks, fee);
-
-        const routes = assets.flatMap(asset =>
-            findArbitrage(edges, asset.currency, asset.amount)
-        ).sort((a, b) => b.margin - a.margin);
+        const routes = await calculateArbitrageOnServer(
+            orderBooks,
+            assets.map(asset => ({ currency: asset.currency, amount: asset.amount })),
+            fee
+        );
+        const profitableRoutes = routes.filter(route =>
+            Number(route.profit) > 0 && Number(route.margin) > 0
+        );
 
         showArbitrageResult(
-            routes,
+            profitableRoutes,
             assets.map(asset => asset.currency).join(", "),
             failedPairs
         );
