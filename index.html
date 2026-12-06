@@ -2319,6 +2319,13 @@ function walletAssetFormat(value, currency) {
         : { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 
+function walletAssetHasVisibleAmount(value, currency) {
+    const formatted = walletAssetFormat(value, currency)
+        .replace(/\\s/g, "")
+        .replace(",", ".");
+    return Number.isFinite(Number(formatted)) && Number(formatted) !== 0;
+}
+
 const ARBITRAGE_SUPPORTED_CURRENCIES = ["USD", "USDT", "BYN"];
 
 function walletAssetsAreFresh(data) {
@@ -2408,13 +2415,17 @@ function renderWalletAssets(data) {
     }
 
     walletAssetsGrid.replaceChildren();
-    if (assets.length === 0) {
+    const visibleAssets = assets.filter(asset => {
+        const currency = String(asset.currency || "").toUpperCase();
+        return walletAssetHasVisibleAmount(asset.total, currency);
+    });
+    if (visibleAssets.length === 0) {
         const empty = document.createElement("div");
         empty.className = "wallet-asset-detail";
-        empty.textContent = "Ненулевых остатков нет";
+        empty.textContent = "Нет отображаемых остатков";
         walletAssetsGrid.append(empty);
     } else {
-        assets.forEach(asset => {
+        visibleAssets.forEach(asset => {
             const currency = String(asset.currency || "").toUpperCase();
             const card = document.createElement("div");
             card.className = "wallet-asset-card";
@@ -2444,7 +2455,7 @@ function renderWalletAssets(data) {
     walletAssetsState.className = isStale
         ? "wallet-balance-state stale"
         : "wallet-balance-state";
-    walletAssetsMeta.textContent = "Валют: " + assets.length +
+    walletAssetsMeta.textContent = "Валют: " + visibleAssets.length +
         " · Последнее обновление: " + receivedAt.toLocaleString("ru-RU");
 }
 
