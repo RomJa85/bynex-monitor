@@ -2084,7 +2084,7 @@ async function pollOrderbookDiagnostics() {
         if (!response.ok) throw new Error("HTTP " + response.status);
         const data = await response.json();
         const pairs = Object.entries(data.diagnostics?.orderbook_pairs || {})
-            .filter(([, state]) => Boolean(state.last_error_at));
+            .filter(([, state]) => state.status === "error" && Number(state.consecutive_failures) > 0);
         orderbookDiagnostics.replaceChildren();
         if (!pairs.length) {
             orderbookDiagnostics.textContent = "Стаканы: ошибок получения нет";
