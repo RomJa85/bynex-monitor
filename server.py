@@ -1581,6 +1581,10 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 with orderbook_upstream_semaphore:
                     with urlopen(request, timeout=15) as response:
                         data = response.read()
+                parsed_book = json.loads(data.decode("utf-8"))
+                if not parsed_book.get("bids") or not parsed_book.get("asks"):
+                    raise ValueError("Стакан пуст")
+                record_orderbook_result(pair, True)
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(data)))
@@ -1588,9 +1592,11 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(data)
             except HTTPError as error:
+                record_orderbook_result(pair, False, "HTTP {}".format(error.code))
                 self.send_error(error.code, "BYNEX API returned an HTTP error")
-            except (URLError, TimeoutError, OSError) as error:
-                self.send_error(502, "Cannot connect to BYNEX: " + str(error))
+            except (URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as error:
+                record_orderbook_result(pair, False, error)
+                self.send_error(502, "Cannot retrieve a valid BYNEX order book: " + str(error))
             return
 
         if parsed.path == "/api/wallet-balance":
@@ -1754,7 +1760,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                     currency = str(asset.get("currency", "")).upper()
                     amount = asset.get("amount")
                     if (
-                        currency not in SUPPORTED_STARTING_CURRENCIES
+                        currency not in (SUPPORTED_STARTING_CURRENCIES | {"BTC", "LTC", "ETH", "SOL"})
                         or isinstance(amount, bool)
                         or not isinstance(amount, (int, float))
                         or not math.isfinite(amount) or amount <= 0
