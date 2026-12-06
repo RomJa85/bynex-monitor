@@ -2084,7 +2084,7 @@ async function pollOrderbookDiagnostics() {
         if (!response.ok) throw new Error("HTTP " + response.status);
         const data = await response.json();
         const pairs = Object.entries(data.diagnostics?.orderbook_pairs || {})
-            .filter(([, state]) => Number(state.consecutive_failures) > 0);
+            .filter(([, state]) => Boolean(state.last_error_at));
         orderbookDiagnostics.replaceChildren();
         if (!pairs.length) {
             orderbookDiagnostics.textContent = "Стаканы: ошибок получения нет";
@@ -2097,8 +2097,18 @@ async function pollOrderbookDiagnostics() {
         pairs.forEach(([pair, state]) => {
             const line = document.createElement("div");
             const lastError = state.last_error || "неизвестная ошибка";
-            line.textContent = pair + " — " + state.consecutive_failures
-                + " подряд; " + lastError;
+            const lastErrorAt = state.last_error_at
+                ? new Date(state.last_error_at).toLocaleString("ru-RU")
+                : "—";
+            const lastSuccessAt = state.last_success_at
+                ? new Date(state.last_success_at).toLocaleString("ru-RU")
+                : "ещё не было";
+            const stateLabel = Number(state.consecutive_failures) > 0
+                ? "ошибка, подряд: " + state.consecutive_failures
+                : "восстановлено";
+            line.textContent = pair + " — " + stateLabel
+                + "; последняя ошибка (" + lastErrorAt + "): " + lastError
+                + "; последний успех: " + lastSuccessAt;
             orderbookDiagnostics.append(line);
         });
         orderbookDiagnostics.style.color = "#f0b45c";
