@@ -456,6 +456,28 @@ input[type="checkbox"] {
     font-size: 20px;
 }
 
+.arb-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 22px;
+    align-items: stretch;
+}
+
+.arb-column {
+    min-width: 0;
+    padding: 16px;
+    background: #172332;
+    border: 1px solid #34465b;
+    border-radius: 10px;
+}
+
+.arb-column-title {
+    margin: 0 0 14px;
+    color: #e8edf5;
+    font-size: 15px;
+    font-weight: 600;
+}
+
 .arb-controls {
     display: flex;
     align-items: end;
@@ -502,8 +524,16 @@ input[type="checkbox"] {
     font-size: 18px;
 }
 
+@media (max-width: 700px) {
+    .arb-layout {
+        grid-template-columns: 1fr;
+        gap: 12px;
+    }
+}
+
 @media (max-width: 600px) {
     .arb-assets-control { width: 100%; }
+    .arb-column { padding: 12px; }
 }
 
 .arb-controls select,
@@ -866,61 +896,71 @@ input[type="checkbox"] {
 
     <h2>Арбитраж</h2>
 
-    <div class="arb-controls">
+    <div class="arb-layout">
 
-        <label class="auto-control" style="align-self:end;">
-            <input type="checkbox" id="arbWalletSync" checked>
-            Использовать остатки валют BYNEX как стартовые активы
-        </label>
+        <section class="arb-column arb-assets-column">
+            <h3 class="arb-column-title">Стартовые активы</h3>
 
-        <div id="arbWalletAssetsPanel" class="arb-wallet-assets-panel">
-            <div id="arbWalletAssetsState" class="arb-wallet-assets-state">Ожидание данных кошелька BYNEX</div>
-            <div id="arbWalletAssets" class="arb-wallet-assets-grid"></div>
-        </div>
-
-        <div class="arb-assets-control" id="arbManualAssetsPanel" hidden>
-            <span class="arb-assets-title">Стартовые активы (ручной режим)</span>
-            <div id="arbAssets">
-                <div class="arb-asset-row">
-                    <select class="arb-asset-currency" aria-label="Валюта стартового актива">
-                        <option value="USDT">USDT</option>
-                        <option value="BTC">BTC</option>
-                        <option value="LTC">LTC</option>
-                        <option value="ETH">ETH</option>
-                        <option value="SOL">SOL</option>
-                        <option value="BYN">BYN</option>
-                        <option value="USD">USD</option>
-                    </select>
-                    <input type="number" class="arb-asset-amount" value="100"
-                           min="0.00000001" step="any" aria-label="Количество актива">
-                    <button type="button" class="remove-asset-button" title="Удалить актив">×</button>
-                </div>
+            <div id="arbWalletAssetsPanel" class="arb-wallet-assets-panel">
+                <div id="arbWalletAssetsState" class="arb-wallet-assets-state">Ожидание данных кошелька BYNEX</div>
+                <div id="arbWalletAssets" class="arb-wallet-assets-grid"></div>
             </div>
-            <button type="button" id="addArbAssetButton" class="add-button">+ Добавить актив</button>
-        </div>
 
-        <label>
-            Комиссия за сделку (%)
-            <input type="number" id="arbFee"
-                   value="0.1" min="0"
-                   max="100" step="0.01">
-        </label>
+            <div class="arb-assets-control" id="arbManualAssetsPanel" hidden>
+                <span class="arb-assets-title">Стартовые активы (ручной режим)</span>
+                <div id="arbAssets">
+                    <div class="arb-asset-row">
+                        <select class="arb-asset-currency" aria-label="Валюта стартового актива">
+                            <option value="USDT">USDT</option>
+                            <option value="BTC">BTC</option>
+                            <option value="LTC">LTC</option>
+                            <option value="ETH">ETH</option>
+                            <option value="SOL">SOL</option>
+                            <option value="BYN">BYN</option>
+                            <option value="USD">USD</option>
+                        </select>
+                        <input type="number" class="arb-asset-amount" value="100"
+                               min="0.00000001" step="any" aria-label="Количество актива">
+                        <button type="button" class="remove-asset-button" title="Удалить актив">×</button>
+                    </div>
+                </div>
+                <button type="button" id="addArbAssetButton" class="add-button">+ Добавить актив</button>
+            </div>
+        </section>
 
-        <label>
-            Мин. маржа (%)
-            <input type="number" id="arbMinMargin"
-                   value="0.3" min="0"
-                   max="100" step="0.01">
-        </label>
+        <section class="arb-column arb-settings-column">
+            <h3 class="arb-column-title">Общие настройки</h3>
 
-        <button id="arbButton" class="arb-button">
-            Арбитраж
-        </button>
+            <div class="arb-controls">
+                <label class="auto-control">
+                    <input type="checkbox" id="arbWalletSync" checked>
+                    Использовать остатки валют BYNEX
+                </label>
 
-        <label class="auto-control" style="align-self:end;">
-            <input type="checkbox" id="autoArbitrage">
-            Автоарбитраж
-        </label>
+                <label>
+                    Комиссия за сделку (%)
+                    <input type="number" id="arbFee"
+                           value="0.1" min="0"
+                           max="100" step="0.01">
+                </label>
+
+                <label>
+                    Мин. маржа (%)
+                    <input type="number" id="arbMinMargin"
+                           value="0.3" min="0"
+                           max="100" step="0.01">
+                </label>
+
+                <button id="arbButton" class="arb-button">
+                    Арбитраж
+                </button>
+
+                <label class="auto-control">
+                    <input type="checkbox" id="autoArbitrage">
+                    Автоарбитраж
+                </label>
+            </div>
+        </section>
 
     </div>
 
