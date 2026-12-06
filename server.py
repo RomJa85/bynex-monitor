@@ -140,6 +140,7 @@ monitor_metrics = {
     "last_error_at": None,
     "last_error": None,
     "last_pair": None,
+    "orderbook_pairs": {},
     "cycles": 0,
     "successful_requests": 0,
     "failed_requests": 0,
@@ -378,13 +379,31 @@ def record_orderbook_result(pair, success, error=None):
     now = utc_now()
     with lock:
         monitor_metrics["last_pair"] = pair
+        pair_state = monitor_metrics["orderbook_pairs"].setdefault(pair, {
+            "status": "unknown",
+            "last_success_at": None,
+            "last_error_at": None,
+            "last_error": None,
+            "consecutive_failures": 0,
+        })
         if success:
             monitor_metrics["successful_requests"] += 1
             monitor_metrics["last_success_at"] = now
+            pair_state.update({
+                "status": "ok",
+                "last_success_at": now,
+                "consecutive_failures": 0,
+            })
         else:
             monitor_metrics["failed_requests"] += 1
             monitor_metrics["last_error_at"] = now
             monitor_metrics["last_error"] = "{}: {}".format(pair, str(error)[:300])
+            pair_state.update({
+                "status": "error",
+                "last_error_at": now,
+                "last_error": str(error)[:300],
+                "consecutive_failures": pair_state["consecutive_failures"] + 1,
+            })
 
 
 
@@ -1137,6 +1156,20 @@ def find_arbitrage(edges, start_currency, start_amount, min_margin):
     return routes
 
 
+def calculate_arbitrage_routes(order_books, assets, fee, min_margin):
+    """Единая функция расчёта для ручного и автоматического арбитража."""
+    if len(order_books) < 3:
+        return []
+    edges = build_arbitrage_edges(order_books, fee)
+    routes = []
+    for asset in assets:
+        routes.extend(find_arbitrage(
+            edges, asset["currency"], float(asset["amount"]), min_margin
+        ))
+    routes.sort(key=lambda route: route["margin"], reverse=True)
+    return routes
+
+
 def run_server_arbitrage(current_config, order_books=None):
     arb = current_config.get("arbitrage") or {}
     if not arb.get("enabled"):
@@ -1158,20 +1191,12 @@ def run_server_arbitrage(current_config, order_books=None):
                     pair, type(error).__name__
                 ))
 
-    if len(order_books) < 3:
-        return []
-
-    fee = float(arb.get("fee", 0.1)) / 100.0
-    min_margin = float(arb.get("min_margin", 0.3))
-    edges = build_arbitrage_edges(order_books, fee)
-    assets = resolve_starting_assets(arb)
-    routes = []
-    for asset in assets:
-        routes.extend(find_arbitrage(
-            edges, asset["currency"], float(asset["amount"]), min_margin
-        ))
-    routes.sort(key=lambda route: route["margin"], reverse=True)
-    return routes
+    return calculate_arbitrage_routes(
+        order_books,
+        resolve_starting_assets(arb),
+        float(arb.get("fee", 0.1)) / 100.0,
+        float(arb.get("min_margin", 0.3)),
+    )
 
 
 def format_arbitrage_message(route, currency=None, amount=None):
@@ -1505,6 +1530,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             "/api/orders/transactions",
             "/api/arbitrage/history",
             "/api/arbitrage/history/export",
+            "/api/arbitrage/calculate",
         )
         if parsed.path not in allowed_paths:
             self.send_error(404, "Not found")
@@ -1641,6 +1667,10 @@ class BynexHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/status":
             with lock:
                 diagnostics = dict(monitor_metrics)
+                diagnostics["orderbook_pairs"] = {
+                    pair: dict(values)
+                    for pair, values in monitor_metrics["orderbook_pairs"].items()
+                }
                 diagnostics["thread_alive"] = bool(
                     monitor_thread and monitor_thread.is_alive()
                 )
@@ -1664,6 +1694,85 @@ class BynexHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
+
+        if parsed.path == "/api/arbitrage/calculate":
+            if self.headers.get("Origin") != GITHUB_ORIGIN:
+                self.send_json(403, {"error": "Origin not allowed"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 2 * 1024 * 1024:
+                    raise ValueError("Некорректный размер запроса")
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("Ожидался JSON-объект")
+                books = payload.get("order_books")
+                assets = payload.get("assets")
+                if not isinstance(books, list) or len(books) > len(PAIRS):
+                    raise ValueError("Некорректный список стаканов")
+                if not isinstance(assets, list) or not assets or len(assets) > 3:
+                    raise ValueError("Некорректный список стартовых активов")
+                validated_books = []
+                for item in books:
+                    if not isinstance(item, dict):
+                        raise ValueError("Некорректный стакан")
+                    pair = str(item.get("pair", "")).upper()
+                    book = item.get("book")
+                    if pair not in PAIRS or not isinstance(book, dict):
+                        raise ValueError("Неизвестная пара или некорректный стакан")
+                    sides = {}
+                    for side in ("bids", "asks"):
+                        levels = book.get(side)
+                        if not isinstance(levels, list) or len(levels) > 1000:
+                            raise ValueError("Некорректная глубина стакана " + pair)
+                        clean_levels = []
+                        for level in levels:
+                            if not isinstance(level, dict):
+                                continue
+                            price = level.get("price")
+                            volume = level.get("volume")
+                            if (
+                                isinstance(price, bool) or isinstance(volume, bool)
+                                or not isinstance(price, (int, float))
+                                or not isinstance(volume, (int, float))
+                                or not math.isfinite(price) or not math.isfinite(volume)
+                                or price <= 0 or volume <= 0
+                            ):
+                                continue
+                            clean_levels.append({"price": float(price), "volume": float(volume)})
+                        sides[side] = clean_levels
+                    if sides["bids"] and sides["asks"]:
+                        validated_books.append({"pair": pair, "book": sides})
+                validated_assets = []
+                for asset in assets:
+                    if not isinstance(asset, dict):
+                        raise ValueError("Некорректный стартовый актив")
+                    currency = str(asset.get("currency", "")).upper()
+                    amount = asset.get("amount")
+                    if (
+                        currency not in SUPPORTED_STARTING_CURRENCIES
+                        or isinstance(amount, bool)
+                        or not isinstance(amount, (int, float))
+                        or not math.isfinite(amount) or amount <= 0
+                    ):
+                        raise ValueError("Некорректная валюта или сумма стартового актива")
+                    validated_assets.append({"currency": currency, "amount": float(amount)})
+                fee = payload.get("fee")
+                min_margin = payload.get("min_margin", 0.0)
+                if (
+                    isinstance(fee, bool) or not isinstance(fee, (int, float))
+                    or not math.isfinite(fee) or fee < 0 or fee >= 1
+                    or isinstance(min_margin, bool) or not isinstance(min_margin, (int, float))
+                    or not math.isfinite(min_margin)
+                ):
+                    raise ValueError("Некорректные параметры комиссии или маржи")
+                routes = calculate_arbitrage_routes(
+                    validated_books, validated_assets, float(fee), float(min_margin)
+                )
+                self.send_json(200, {"routes": routes, "received_pairs": [item["pair"] for item in validated_books]})
+            except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
+                self.send_json(400, {"error": str(error)})
+            return
 
         if parsed.path == "/api/orders/snapshot":
             if self.headers.get("Origin") != BYNEX_ORIGIN:
