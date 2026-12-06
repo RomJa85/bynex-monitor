@@ -1716,7 +1716,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 assets = payload.get("assets")
                 if not isinstance(books, list) or len(books) > len(PAIRS):
                     raise ValueError("Некорректный список стаканов")
-                if not isinstance(assets, list) or not assets or len(assets) > 3:
+                if not isinstance(assets, list) or not assets or len(assets) > 20:
                     raise ValueError("Некорректный список стартовых активов")
                 validated_books = []
                 for item in books:
