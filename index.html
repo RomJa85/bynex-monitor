@@ -480,17 +480,47 @@ input[type="checkbox"] {
 
 .arb-controls {
     display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 18px;
+}
+
+.arb-settings-fields {
+    display: flex;
     align-items: end;
     gap: 15px;
     flex-wrap: wrap;
 }
 
-.arb-controls label {
+.arb-settings-fields label {
     display: flex;
     flex-direction: column;
     gap: 7px;
     color: #aab6c5;
     font-size: 13px;
+}
+
+.arb-settings-toggles {
+    display: flex;
+    align-items: center;
+    gap: 28px;
+    flex-wrap: wrap;
+}
+
+.arb-toggle-control {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    color: #aab6c5;
+    font-size: 13px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.arb-toggle-control input[type="checkbox"] {
+    width: auto;
+    margin: 0;
 }
 
 .arb-assets-control {
@@ -536,8 +566,7 @@ input[type="checkbox"] {
     .arb-column { padding: 12px; }
 }
 
-.arb-controls select,
-.arb-controls input {
+.arb-settings-fields input[type="number"] {
     width: 145px;
     background: #101722;
     color: white;
@@ -602,14 +631,17 @@ input[type="checkbox"] {
 }
 
 @media (max-width: 600px) {
-    .arb-controls {
+    .arb-settings-fields {
         align-items: stretch;
     }
 
-    .arb-controls label,
-    .arb-controls select,
-    .arb-controls input {
+    .arb-settings-fields label,
+    .arb-settings-fields input[type="number"] {
         width: 100%;
+    }
+
+    .arb-toggle-control {
+        white-space: normal;
     }
 }
 
@@ -932,33 +964,37 @@ input[type="checkbox"] {
             <h3 class="arb-column-title">Общие настройки</h3>
 
             <div class="arb-controls">
-                <label class="auto-control">
-                    <input type="checkbox" id="arbWalletSync" checked>
-                    Использовать остатки валют BYNEX
-                </label>
+                <div class="arb-settings-fields">
+                    <label>
+                        Комиссия за сделку (%)
+                        <input type="number" id="arbFee"
+                               value="0.1" min="0"
+                               max="100" step="0.01">
+                    </label>
 
-                <label>
-                    Комиссия за сделку (%)
-                    <input type="number" id="arbFee"
-                           value="0.1" min="0"
-                           max="100" step="0.01">
-                </label>
+                    <label>
+                        Мин. маржа (%)
+                        <input type="number" id="arbMinMargin"
+                               value="0.3" min="0"
+                               max="100" step="0.01">
+                    </label>
 
-                <label>
-                    Мин. маржа (%)
-                    <input type="number" id="arbMinMargin"
-                           value="0.3" min="0"
-                           max="100" step="0.01">
-                </label>
+                    <button id="arbButton" class="arb-button">
+                        Арбитраж
+                    </button>
+                </div>
 
-                <button id="arbButton" class="arb-button">
-                    Арбитраж
-                </button>
+                <div class="arb-settings-toggles">
+                    <label class="arb-toggle-control">
+                        Использовать остатки валют BYNEX
+                        <input type="checkbox" id="arbWalletSync" checked>
+                    </label>
 
-                <label class="auto-control">
-                    <input type="checkbox" id="autoArbitrage">
-                    Автоарбитраж
-                </label>
+                    <label class="arb-toggle-control">
+                        Автоарбитраж
+                        <input type="checkbox" id="autoArbitrage">
+                    </label>
+                </div>
             </div>
         </section>
 
