@@ -44,7 +44,9 @@ class HttpDiagnosticsTests(unittest.TestCase):
 
         with self.assertRaises(HTTPError) as error:
             urlopen(self.base_url + "/missing-diagnostics-test", timeout=3)
+
         self.assertEqual(error.exception.code, 404)
+        error.exception.close()
 
         deadline = time.monotonic() + 2
         metrics = server.http_metrics_snapshot()

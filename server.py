@@ -7,6 +7,7 @@ import io
 import sqlite3
 import threading
 import time
+from diagnostic_events import DiagnosticEventStore
 from collections import defaultdict, deque
 from contextlib import closing
 from datetime import datetime, timezone, timedelta
@@ -97,6 +98,7 @@ wake_event = threading.Event()
 # Ограничиваем суммарное число одновременных обращений к BYNEX
 # независимо от количества вкладок и фоновых/браузерных запросов.
 orderbook_upstream_semaphore = threading.BoundedSemaphore(3)
+diagnostic_event_store = DiagnosticEventStore()
 
 
 # Ограниченная история замеров: не пишется на диск и не растёт бесконечно.
@@ -458,6 +460,54 @@ def record_orderbook_result(pair, success, error=None):
                 "last_error": str(error)[:300],
                 "consecutive_failures": pair_state["consecutive_failures"] + 1,
             })
+
+
+
+def record_backend_orderbook_diagnostic(pair, error, duration_seconds):
+    """Record one safe diagnostic event for a failed background order-book fetch."""
+    if isinstance(error, json.JSONDecodeError):
+        stage = "upstream_json_parse"
+        error_type = "invalid_json"
+        message = "Background monitor received invalid JSON"
+    elif isinstance(error, HTTPError):
+        stage = "upstream_http"
+        error_type = "http_error"
+        message = "Background monitor received an upstream HTTP error"
+    elif isinstance(error, TimeoutError):
+        stage = "upstream_http"
+        error_type = "timeout"
+        message = "Background monitor upstream request timed out"
+    elif isinstance(error, URLError):
+        stage = "upstream_http"
+        if isinstance(error.reason, TimeoutError):
+            error_type = "timeout"
+            message = "Background monitor upstream request timed out"
+        else:
+            error_type = "network"
+            message = "Background monitor upstream network error"
+    elif isinstance(error, ValueError) and str(error) == "Стакан пуст":
+        stage = "empty_orderbook"
+        error_type = "empty_orderbook"
+        message = "Background monitor received an empty order book"
+    elif isinstance(error, OSError):
+        stage = "upstream_http"
+        error_type = "network"
+        message = "Background monitor upstream connection error"
+    else:
+        stage = "upstream_http"
+        error_type = "upstream_error"
+        message = "Background monitor order-book processing failed"
+
+    diagnostic_event_store.add_event_result({
+        "source": "backend",
+        "pair": pair,
+        "stage": stage,
+        "duration_ms": max(0, round(duration_seconds * 1000)),
+        "attempt": 1,
+        "max_attempts": 1,
+        "error_type": error_type,
+        "message": message,
+    })
 
 
 
@@ -1334,6 +1384,7 @@ def monitor_loop():
             for pair in pairs:
                 if stop_event.is_set():
                     break
+                pair_started = time.perf_counter()
                 try:
                     bids, asks = fetch_full_orderbook(pair)
                     if not bids or not asks:
@@ -1353,6 +1404,9 @@ def monitor_loop():
 
                     record_orderbook_result(pair, True)
                 except Exception as error:
+                    record_backend_orderbook_diagnostic(
+                        pair, error, time.perf_counter() - pair_started
+                    )
                     record_orderbook_result(pair, False, error)
                     print("MONITOR: ошибка получения {} ({})".format(
                         pair, type(error).__name__
@@ -1585,7 +1639,20 @@ class BynexHandler(SimpleHTTPRequestHandler):
         path = urlparse(self.path).path
         origin_allowed = (
             origin == GITHUB_ORIGIN
-            or (origin == BYNEX_ORIGIN and path in ("/api/wallet-balance", "/api/wallet-assets", "/api/bynex-connection", "/api/orders/snapshot", "/api/orders/transactions"))
+            or (
+                origin == "http://127.0.0.1:8000"
+                and path == "/api/diagnostics/events"
+            )
+            or (
+                origin == BYNEX_ORIGIN
+                and path in (
+                    "/api/wallet-balance",
+                    "/api/wallet-assets",
+                    "/api/bynex-connection",
+                    "/api/orders/snapshot",
+                    "/api/orders/transactions",
+                )
+            )
         )
         if origin_allowed:
             self.send_header("Access-Control-Allow-Origin", origin)
@@ -1622,6 +1689,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             "/api/arbitrage/history",
             "/api/arbitrage/history/export",
             "/api/arbitrage/calculate",
+            "/api/diagnostics/events",
         )
         if parsed.path not in allowed_paths:
             self.send_error(404, "Not found")
@@ -1630,7 +1698,17 @@ class BynexHandler(SimpleHTTPRequestHandler):
         origin_allowed = (
             origin == GITHUB_ORIGIN
             or (
-                parsed.path in ("/api/wallet-balance", "/api/wallet-assets", "/api/bynex-connection", "/api/orders/snapshot", "/api/orders/transactions")
+                parsed.path == "/api/diagnostics/events"
+                and origin == "http://127.0.0.1:8000"
+            )
+            or (
+                parsed.path in (
+                    "/api/wallet-balance",
+                    "/api/wallet-assets",
+                    "/api/bynex-connection",
+                    "/api/orders/snapshot",
+                    "/api/orders/transactions",
+                )
                 and origin == BYNEX_ORIGIN
             )
         )
@@ -1654,12 +1732,32 @@ class BynexHandler(SimpleHTTPRequestHandler):
             self.send_error(404, "Not found")
             return
 
+
         if parsed.path == "/api/orderbook":
             params = parse_qs(parsed.query)
             pair = params.get("pair", ["USDT-BYN"])[0].upper()
+
             if pair not in PAIRS:
                 self.send_error(400, "Unsupported trading pair")
                 return
+
+            current_stage = "semaphore_wait"
+            stage_started = time.perf_counter()
+            semaphore_acquired = False
+            response_started = False
+
+            def add_diagnostic(stage, error_type, message, duration_ms=None):
+                diagnostic_event_store.add_event({
+                    "source": "backend",
+                    "pair": pair,
+                    "stage": stage,
+                    "duration_ms": duration_ms,
+                    "attempt": 1,
+                    "max_attempts": 1,
+                    "error_type": error_type,
+                    "message": message,
+                })
+
             try:
                 request = Request(
                     API_BASE + pair,
@@ -1669,40 +1767,203 @@ class BynexHandler(SimpleHTTPRequestHandler):
                         "Referer": "https://bynex.io/",
                     },
                 )
+
+                # 1. Ожидание semaphore
                 semaphore_wait_started = time.perf_counter()
-                orderbook_upstream_semaphore.acquire()
+
+                semaphore_acquired = orderbook_upstream_semaphore.acquire(
+                    timeout=15
+                )
+
+                semaphore_wait_duration = (
+                    time.perf_counter() - semaphore_wait_started
+                )
+
                 record_timing(
                     "http_orderbook_semaphore_wait",
-                    time.perf_counter() - semaphore_wait_started,
+                    semaphore_wait_duration,
                     pair,
                 )
-                upstream_started = time.perf_counter()
+
+                if not semaphore_acquired:
+                    add_diagnostic(
+                        "semaphore_wait",
+                        "timeout",
+                        "Upstream semaphore wait timed out",
+                        round(semaphore_wait_duration * 1000),
+                    )
+
+                    record_orderbook_result(
+                        pair, False, "Semaphore wait timeout"
+                    )
+
+                    self.send_error(
+                        504,
+                        "Timed out waiting for upstream connection"
+                    )
+                    return
+
+                # 2. Получение HTTP-ответа BYNEX
+                current_stage = "upstream_http"
+                stage_started = time.perf_counter()
+
                 try:
-                    with urlopen(request, timeout=15) as response:
-                        data = response.read()
+                    response = urlopen(request, timeout=15)
                 finally:
-                    orderbook_upstream_semaphore.release()
                     record_timing(
-                        "http_orderbook_upstream_total",
-                        time.perf_counter() - upstream_started,
+                        "http_orderbook_upstream_http",
+                        time.perf_counter() - stage_started,
                         pair,
                     )
-                parsed_book = json.loads(data.decode("utf-8"))
+
+                # 3. Чтение тела ответа
+                current_stage = "upstream_response_read"
+                stage_started = time.perf_counter()
+
+                try:
+                    with response:
+                        data = response.read()
+                finally:
+                    record_timing(
+                        "http_orderbook_response_read",
+                        time.perf_counter() - stage_started,
+                        pair,
+                    )
+
+                # 4. Разбор JSON
+                current_stage = "upstream_json_parse"
+                stage_started = time.perf_counter()
+
+                try:
+                    parsed_book = json.loads(data.decode("utf-8"))
+
+                    if not isinstance(parsed_book, dict):
+                        raise ValueError("Invalid order book structure")
+
+                finally:
+                    record_timing(
+                        "http_orderbook_json_parse",
+                        time.perf_counter() - stage_started,
+                        pair,
+                    )
+
+                # 5. Проверка содержимого стакана
+                current_stage = "empty_orderbook"
+                stage_started = time.perf_counter()
+
                 if not parsed_book.get("bids") or not parsed_book.get("asks"):
-                    raise ValueError("Стакан пуст")
+                    raise ValueError("Empty order book")
+
+                # Upstream успешно вернул корректный стакан
                 record_orderbook_result(pair, True)
+
+                # 6. Отправка ответа клиенту
+                current_stage = "response_to_client"
+                stage_started = time.perf_counter()
+
                 self.send_response(200)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header(
+                    "Content-Type",
+                    "application/json; charset=utf-8"
+                )
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
-                self.wfile.write(data)
+
+                response_started = True
+                try:
+                    self.wfile.write(data)
+                finally:
+                    record_timing(
+                        "http_orderbook_response_to_client",
+                        time.perf_counter() - stage_started,
+                        pair,
+                    )
+
             except HTTPError as error:
-                record_orderbook_result(pair, False, "HTTP {}".format(error.code))
-                self.send_error(error.code, "BYNEX API returned an HTTP error")
-            except (URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as error:
-                record_orderbook_result(pair, False, error)
-                self.send_error(502, "Cannot retrieve a valid BYNEX order book: " + str(error))
+                duration_ms = round(
+                    (time.perf_counter() - stage_started) * 1000
+                )
+
+                add_diagnostic(
+                    current_stage,
+                    "http_error",
+                    "BYNEX returned an HTTP error",
+                    duration_ms,
+                )
+
+                record_orderbook_result(
+                    pair, False, "HTTP {}".format(error.code)
+                )
+
+                error_code = error.code
+                error.close()
+
+                if not response_started:
+                    self.send_error(
+                        error_code,
+                        "BYNEX API returned an HTTP error"
+                    )
+
+            except Exception as error:
+                duration_ms = round(
+                    (time.perf_counter() - stage_started) * 1000
+                )
+
+                if current_stage == "empty_orderbook":
+                    error_type = "empty_orderbook"
+                    message = "BYNEX returned an empty order book"
+
+                elif current_stage == "upstream_json_parse":
+                    error_type = "invalid_json"
+                    message = "Cannot parse BYNEX JSON response"
+
+                elif current_stage == "response_to_client":
+                    error_type = "client_error"
+                    message = "Cannot send order book to client"
+
+                elif isinstance(error, TimeoutError):
+                    error_type = "timeout"
+                    message = "Upstream request timed out"
+
+                elif isinstance(error, URLError):
+                    if isinstance(error.reason, TimeoutError):
+                        error_type = "timeout"
+                        message = "Upstream request timed out"
+                    else:
+                        error_type = "network"
+                        message = "Upstream network error"
+
+                elif isinstance(error, OSError):
+                    error_type = "network"
+                    message = "Upstream connection error"
+
+                else:
+                    error_type = "upstream_error"
+                    message = "Unexpected order book processing error"
+
+                add_diagnostic(
+                    current_stage,
+                    error_type,
+                    message,
+                    duration_ms,
+                )
+
+                if current_stage != "response_to_client":
+                    record_orderbook_result(
+                        pair, False, message
+                    )
+
+                    if not response_started:
+                        self.send_error(
+                            502,
+                            "Cannot retrieve a valid BYNEX order book"
+                        )
+
+            finally:
+                if semaphore_acquired:
+                    orderbook_upstream_semaphore.release()
+
             return
 
         if parsed.path == "/api/wallet-balance":
@@ -1771,6 +2032,45 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 self.send_json(400, {"error": str(error)})
             return
 
+        if parsed.path == "/api/diagnostics/events":
+            params = parse_qs(parsed.query)
+
+            pair = params.get("pair", [None])[0]
+            raw_limit = params.get("limit", ["200"])[0]
+
+            try:
+                limit = int(raw_limit)
+            except (TypeError, ValueError):
+                self.send_json(400, {
+                    "error": "Некорректный лимит событий"
+                })
+                return
+
+            if limit < 1 or limit > 200:
+                self.send_json(400, {
+                    "error": "Лимит должен быть от 1 до 200"
+                })
+                return
+
+            if pair is not None:
+                pair = pair.upper()
+                if pair not in PAIRS:
+                    self.send_json(400, {
+                        "error": "Неизвестная торговая пара"
+                    })
+                    return
+
+            events = diagnostic_event_store.get_events(
+                pair=pair,
+                limit=limit
+            )
+
+            self.send_json(200, {
+                "events": events,
+                "count": len(events)
+            })
+            return
+
         if parsed.path == "/api/config":
             with lock:
                 self.send_json(200, config)
@@ -1807,6 +2107,53 @@ class BynexHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
+
+        if parsed.path == "/api/diagnostics/events":
+            if self.headers.get("Origin") not in (
+                GITHUB_ORIGIN,
+                "http://127.0.0.1:8000"
+            ):
+                self.send_json(403, {"error": "Origin not allowed"})
+                return
+
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+
+                if length <= 0 or length > 4096:
+                    self.send_json(400, {
+                        "error": "Некорректный размер запроса"
+                    })
+                    return
+
+                payload = json.loads(
+                    self.rfile.read(length).decode("utf-8")
+                )
+
+                if not isinstance(payload, dict):
+                    self.send_json(400, {
+                        "error": "Ожидался JSON-объект"
+                    })
+                    return
+
+                result = diagnostic_event_store.add_event_result(payload)
+
+                if result == "accepted":
+                    self.send_json(202, {"accepted": True})
+                elif result == "rate_limited":
+                    self.send_json(429, {
+                        "error": "Превышен лимит диагностических событий"
+                    })
+                else:
+                    self.send_json(400, {
+                        "error": "Некорректное диагностическое событие"
+                    })
+
+            except (ValueError, UnicodeDecodeError):
+                self.send_json(400, {
+                    "error": "Некорректный JSON"
+                })
+
+            return
 
         if parsed.path == "/api/arbitrage/calculate":
             if self.headers.get("Origin") not in (GITHUB_ORIGIN, "http://127.0.0.1:8000"):

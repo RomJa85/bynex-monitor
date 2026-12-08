@@ -1150,6 +1150,41 @@ let orderBookActiveRequests = 0;
 const orderBookQueue = [];
 const orderBookInFlight = new Map();
 
+function sendOrderbookDiagnostic(event) {
+    const payload = {
+        source: "frontend",
+        pair: event.pair,
+        stage: event.stage,
+        duration_ms: Number.isFinite(event.duration_ms)
+            ? Math.max(0, Math.round(event.duration_ms))
+            : null,
+        attempt: Number.isInteger(event.attempt) ? event.attempt : null,
+        max_attempts: Number.isInteger(event.max_attempts)
+            ? event.max_attempts
+            : null,
+        error_type: event.error_type || "unknown",
+        message: String(event.message || "Order-book diagnostic event").slice(0, 300)
+    };
+
+    fetch(API_BASE + "/api/diagnostics/events", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        cache: "no-store",
+        keepalive: true
+    }).catch(() => {
+        // Диагностика не должна влиять на получение стакана.
+    });
+}
+
+function classifyOrderbookError(error) {
+    if (error?.name === "AbortError") return "timeout";
+    if (error?.name === "TypeError") return "network";
+    if (error?.diagnosticErrorType) return error.diagnosticErrorType;
+    if (error?.retryable) return "upstream_error";
+    return "unknown";
+}
+
 function pumpOrderBookQueue() {
     while (
         orderBookActiveRequests < ORDERBOOK_MAX_CONCURRENT &&
@@ -1157,6 +1192,16 @@ function pumpOrderBookQueue() {
     ) {
         const task = orderBookQueue.shift();
         orderBookActiveRequests++;
+        const queueWaitMs = performance.now() - task.queuedAt;
+        if (queueWaitMs >= 250) {
+            sendOrderbookDiagnostic({
+                pair: task.pair,
+                stage: "queue_wait",
+                duration_ms: queueWaitMs,
+                error_type: "unknown",
+                message: "Browser order-book request waited in the queue"
+            });
+        }
 
         Promise.resolve()
             .then(task.run)
@@ -1168,9 +1213,15 @@ function pumpOrderBookQueue() {
     }
 }
 
-function enqueueOrderBookRequest(run) {
+function enqueueOrderBookRequest(run, pair) {
     return new Promise((resolve, reject) => {
-        orderBookQueue.push({ run, resolve, reject });
+        orderBookQueue.push({
+            run,
+            pair,
+            queuedAt: performance.now(),
+            resolve,
+            reject
+        });
         pumpOrderBookQueue();
     });
 }
@@ -1193,6 +1244,7 @@ function fetchOrderBookData(pair) {
                 () => controller.abort(),
                 ORDERBOOK_TIMEOUT_MS
             );
+            const requestStarted = performance.now();
 
             try {
                 const response = await fetch(getApiUrl(pair), {
@@ -1204,36 +1256,78 @@ function fetchOrderBookData(pair) {
                 if (!response.ok) {
                     const error = new Error("HTTP " + response.status);
                     error.retryable = [429, 502, 503, 504].includes(response.status);
+                    error.diagnosticErrorType = response.status === 429
+                        ? "rate_limited"
+                        : (response.status >= 500 ? "upstream_error" : "http_error");
                     throw error;
                 }
 
-                const book = await response.json();
+                let book;
+                try {
+                    book = await response.json();
+                } catch (error) {
+                    error.diagnosticStage = "response_json_parse";
+                    error.diagnosticErrorType = "invalid_json";
+                    throw error;
+                }
 
                 if (!book.bids?.length || !book.asks?.length) {
-                    throw new Error("Стакан пуст");
+                    const error = new Error("Стакан пуст");
+                    error.diagnosticStage = "empty_orderbook";
+                    error.diagnosticErrorType = "empty_orderbook";
+                    throw error;
                 }
 
                 return book;
 
             } catch (error) {
                 lastError = error;
-
+                const durationMs = performance.now() - requestStarted;
                 const retryable =
                     error.name === "TypeError" ||
                     error.name === "AbortError" ||
                     error.retryable === true;
 
-                if (!retryable || attempt === ORDERBOOK_MAX_ATTEMPTS) {
-                    throw new Error(pair + ": " + error.message);
+                const errorType = classifyOrderbookError(error);
+                const errorStage = error.diagnosticStage || "backend_request";
+                const safeMessage = errorStage === "empty_orderbook"
+                    ? "Получен пустой стакан"
+                    : (errorStage === "response_json_parse"
+                        ? "Не удалось разобрать JSON ответа сервера"
+                        : (error.message || "Ошибка получения стакана"));
+
+                if (retryable && attempt < ORDERBOOK_MAX_ATTEMPTS) {
+                    sendOrderbookDiagnostic({
+                        pair,
+                        stage: "retry",
+                        duration_ms: durationMs,
+                        attempt,
+                        max_attempts: ORDERBOOK_MAX_ATTEMPTS,
+                        error_type: errorType,
+                        message: "Повтор запроса после ошибки: " + safeMessage
+                    });
+
+                    console.warn(
+                        "BYNEX " + pair + ": временная ошибка, повтор " +
+                        attempt + "/" + (ORDERBOOK_MAX_ATTEMPTS - 1),
+                        error
+                    );
+
+                    await delay(400 * attempt);
+                    continue;
                 }
 
-                console.warn(
-                    "BYNEX " + pair + ": временная ошибка, повтор " +
-                    attempt + "/" + (ORDERBOOK_MAX_ATTEMPTS - 1),
-                    error
-                );
+                sendOrderbookDiagnostic({
+                    pair,
+                    stage: errorStage,
+                    duration_ms: durationMs,
+                    attempt,
+                    max_attempts: ORDERBOOK_MAX_ATTEMPTS,
+                    error_type: errorType,
+                    message: safeMessage
+                });
 
-                await delay(400 * attempt);
+                throw new Error(pair + ": " + (error.message || "ошибка запроса"));
 
             } finally {
                 clearTimeout(timeoutId);
@@ -1241,7 +1335,7 @@ function fetchOrderBookData(pair) {
         }
 
         throw new Error(pair + ": " + (lastError?.message || "ошибка запроса"));
-    });
+    }, pair);
 
     orderBookInFlight.set(pair, requestPromise);
     requestPromise.then(
@@ -2077,23 +2171,46 @@ const orderbookDiagnostics = document.getElementById("orderbookDiagnostics");
 
 async function pollOrderbookDiagnostics() {
     try {
-        const response = await fetch(API_BASE + "/api/status", {
-            method: "GET",
-            cache: "no-store"
-        });
-        if (!response.ok) throw new Error("HTTP " + response.status);
-        const data = await response.json();
-        const pairs = Object.entries(data.diagnostics?.orderbook_pairs || {})
-            .filter(([, state]) => state.status === "error" && Number(state.consecutive_failures) > 0);
-        orderbookDiagnostics.replaceChildren();
-        if (!pairs.length) {
-            orderbookDiagnostics.textContent = "Стаканы: ошибок получения нет";
-            orderbookDiagnostics.style.color = "#aab6c5";
-            return;
+        const [statusResponse, eventsResponse] = await Promise.all([
+            fetch(API_BASE + "/api/status", {
+                method: "GET",
+                cache: "no-store"
+            }),
+            fetch(API_BASE + "/api/diagnostics/events?limit=20", {
+                method: "GET",
+                cache: "no-store"
+            })
+        ]);
+
+        if (!statusResponse.ok) {
+            throw new Error("HTTP " + statusResponse.status + " при чтении статуса");
         }
-        const title = document.createElement("strong");
-        title.textContent = "Ошибки получения стаканов:";
-        orderbookDiagnostics.append(title);
+        if (!eventsResponse.ok) {
+            throw new Error("HTTP " + eventsResponse.status + " при чтении событий");
+        }
+
+        const statusData = await statusResponse.json();
+        const eventsData = await eventsResponse.json();
+
+        const pairs = Object.entries(
+            statusData.diagnostics?.orderbook_pairs || {}
+        ).filter(([, state]) =>
+            state.status === "error" &&
+            Number(state.consecutive_failures) > 0
+        );
+
+        const events = Array.isArray(eventsData.events)
+            ? eventsData.events.slice(0, 8)
+            : [];
+
+        orderbookDiagnostics.replaceChildren();
+
+        const statusTitle = document.createElement("strong");
+        statusTitle.textContent = pairs.length
+            ? "Состояние фонового мониторинга:"
+            : "Фоновый мониторинг: ошибок получения нет";
+        orderbookDiagnostics.append(statusTitle);
+
         pairs.forEach(([pair, state]) => {
             const line = document.createElement("div");
             const lastError = state.last_error || "неизвестная ошибка";
@@ -2103,22 +2220,53 @@ async function pollOrderbookDiagnostics() {
             const lastSuccessAt = state.last_success_at
                 ? new Date(state.last_success_at).toLocaleString("ru-RU")
                 : "ещё не было";
-            const stateLabel = Number(state.consecutive_failures) > 0
-                ? "ошибка, подряд: " + state.consecutive_failures
-                : "восстановлено";
-            line.textContent = pair + " — " + stateLabel
+            line.textContent = pair + " — ошибка, подряд: "
+                + state.consecutive_failures
                 + "; последняя ошибка (" + lastErrorAt + "): " + lastError
                 + "; последний успех: " + lastSuccessAt;
             orderbookDiagnostics.append(line);
         });
-        orderbookDiagnostics.style.color = "#f0b45c";
+
+        const eventsTitle = document.createElement("strong");
+        eventsTitle.style.display = "block";
+        eventsTitle.style.marginTop = "7px";
+        eventsTitle.textContent = "Последние диагностические события:";
+        orderbookDiagnostics.append(eventsTitle);
+
+        if (!events.length) {
+            const emptyLine = document.createElement("div");
+            emptyLine.textContent = "Событий пока нет";
+            orderbookDiagnostics.append(emptyLine);
+        } else {
+            events.forEach(event => {
+                const line = document.createElement("div");
+                const eventAt = event.timestamp
+                    ? new Date(event.timestamp).toLocaleString("ru-RU")
+                    : "—";
+                const duration = Number.isFinite(Number(event.duration_ms))
+                    ? "; " + Math.round(Number(event.duration_ms)) + " мс"
+                    : "";
+                const attempt = event.attempt && event.max_attempts
+                    ? "; попытка " + event.attempt + "/" + event.max_attempts
+                    : "";
+                line.textContent = eventAt + " · " + event.source + " · "
+                    + event.pair + " · " + event.stage + " · "
+                    + event.error_type + duration + attempt
+                    + " — " + (event.message || "без описания");
+                orderbookDiagnostics.append(line);
+            });
+        }
+
+        orderbookDiagnostics.style.color = pairs.length || events.length
+            ? "#f0b45c"
+            : "#aab6c5";
+
     } catch (error) {
         orderbookDiagnostics.textContent =
             "Не удалось получить диагностику стаканов: " + error.message;
         orderbookDiagnostics.style.color = "#f0b45c";
     }
 }
-
 
 function setSyncStatus(message, isError = false) {
     syncStatus.textContent = message;
