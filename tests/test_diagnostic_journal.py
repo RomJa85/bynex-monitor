@@ -27,7 +27,7 @@ class DiagnosticJournalTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.journal = DiagnosticJournal(self.temp.name, max_bytes=4096, backup_count=3)
+        self.journal = DiagnosticJournal(self.temp.name, max_bytes=1000, backup_count=3)
 
     def test_appends_one_valid_json_object_per_line(self):
         self.assertTrue(self.journal.append(event(1)))
