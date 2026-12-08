@@ -1725,11 +1725,15 @@ class BynexHandler(SimpleHTTPRequestHandler):
 
         # SQLite-файл истории и его служебные файлы не должны раздаваться
         # как статические ресурсы SimpleHTTPRequestHandler.
-        if parsed.path in (
-            "/arbitrage_history.db",
-            "/arbitrage_history.db-wal",
-            "/arbitrage_history.db-shm",
-            "/arbitrage_history.db-journal",
+        if (
+            parsed.path == "/diagnostics"
+            or parsed.path.startswith("/diagnostics/")
+            or parsed.path in (
+                "/arbitrage_history.db",
+                "/arbitrage_history.db-wal",
+                "/arbitrage_history.db-shm",
+                "/arbitrage_history.db-journal",
+            )
         ):
             self.send_error(404, "Not found")
             return

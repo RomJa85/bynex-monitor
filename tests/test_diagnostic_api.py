@@ -109,6 +109,18 @@ class DiagnosticApiTests(unittest.TestCase):
             "message": "Request timed out",
         }
 
+    def test_diagnostic_journal_files_are_not_served_as_static_files(self):
+        for path in (
+            "/diagnostics",
+            "/diagnostics/events.jsonl",
+            "/diagnostics/events.jsonl.1",
+        ):
+            with self.subTest(path=path):
+                with self.assertRaises(HTTPError) as context:
+                    self.request(path)
+                self.assertEqual(context.exception.code, 404)
+                context.exception.close()
+
     def test_get_returns_empty_event_list(self):
         with self.request("/api/diagnostics/events") as response:
             result = json.loads(response.read().decode("utf-8"))
