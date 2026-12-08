@@ -8,6 +8,7 @@ import sqlite3
 import threading
 import time
 from diagnostic_events import DiagnosticEventStore
+from diagnostic_journal import DiagnosticJournal
 from collections import defaultdict, deque
 from contextlib import closing
 from datetime import datetime, timezone, timedelta
@@ -98,7 +99,8 @@ wake_event = threading.Event()
 # Ограничиваем суммарное число одновременных обращений к BYNEX
 # независимо от количества вкладок и фоновых/браузерных запросов.
 orderbook_upstream_semaphore = threading.BoundedSemaphore(3)
-diagnostic_event_store = DiagnosticEventStore()
+diagnostic_journal = DiagnosticJournal(os.path.join(BASE_DIR, "diagnostics"))
+diagnostic_event_store = DiagnosticEventStore(journal=diagnostic_journal)
 
 
 # Ограниченная история замеров: не пишется на диск и не растёт бесконечно.

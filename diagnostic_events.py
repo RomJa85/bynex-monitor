@@ -55,8 +55,16 @@ SECRET_PATTERNS = [
 
 
 class DiagnosticEventStore:
-    def __init__(self):
-        self._events = deque(maxlen=MAX_EVENTS)
+    def __init__(self, journal=None):
+        self._journal = journal
+        restored = []
+        if journal is not None:
+            try:
+                restored = journal.load_recent(MAX_EVENTS)
+            except Exception:
+                # Восстановление истории не должно мешать запуску монитора.
+                restored = []
+        self._events = deque(restored, maxlen=MAX_EVENTS)
         self._rate_limits = {}
         self._lock = Lock()
 
@@ -168,6 +176,12 @@ class DiagnosticEventStore:
             }
 
             self._events.append(record)
+            if self._journal is not None:
+                try:
+                    self._journal.append(record)
+                except Exception:
+                    # Дисковая диагностика best-effort: не блокируем мониторинг.
+                    pass
 
         return "accepted"
 
