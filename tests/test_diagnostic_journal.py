@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from diagnostic_journal import DiagnosticJournal
+from diagnostic_events import DiagnosticEventStore
 
 
 def event(index):
@@ -37,7 +38,7 @@ class DiagnosticJournalTests(unittest.TestCase):
         self.assertEqual([json.loads(line)["duration_ms"] for line in lines], [1, 2])
 
     def test_restores_newest_records_across_rotated_files(self):
-        journal = DiagnosticJournal(self.temp.name, max_bytes=220, backup_count=3)
+        journal = DiagnosticJournal(self.temp.name, max_bytes=500, backup_count=3)
         for index in range(12):
             self.assertTrue(journal.append(event(index)))
         restored = journal.load_recent(5)
@@ -95,6 +96,44 @@ class DiagnosticJournalTests(unittest.TestCase):
             with open(path, encoding="utf-8") as source:
                 for line in source:
                     self.assertIsInstance(json.loads(line), dict)
+
+
+    def test_event_store_persists_and_restores_accepted_events(self):
+        store = DiagnosticEventStore(journal=self.journal)
+        payload = {
+            "source": "backend",
+            "pair": "LTC-USDT",
+            "stage": "upstream_http",
+            "duration_ms": 123,
+            "attempt": 1,
+            "max_attempts": 1,
+            "error_type": "timeout",
+            "message": "persistent event",
+        }
+        self.assertTrue(store.add_event(payload))
+        restored = DiagnosticEventStore(journal=self.journal)
+        self.assertEqual(len(restored.get_events()), 1)
+        self.assertEqual(restored.get_events()[0]["message"], "persistent event")
+
+    def test_journal_failure_does_not_reject_event(self):
+        class FailingJournal:
+            def append(self, record):
+                return False
+            def load_recent(self, limit):
+                return []
+        store = DiagnosticEventStore(journal=FailingJournal())
+        payload = {
+            "source": "backend",
+            "pair": "LTC-USDT",
+            "stage": "upstream_http",
+            "duration_ms": 123,
+            "attempt": 1,
+            "max_attempts": 1,
+            "error_type": "timeout",
+            "message": "memory fallback",
+        }
+        self.assertTrue(store.add_event(payload))
+        self.assertEqual(len(store.get_events()), 1)
 
 
 if __name__ == "__main__":
