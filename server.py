@@ -5,6 +5,7 @@ import os
 import csv
 import io
 import sqlite3
+import tempfile
 import threading
 import time
 from diagnostic_events import DiagnosticEventStore
@@ -63,6 +64,10 @@ DEFAULT_CONFIG = {
 }
 
 lock = threading.RLock()
+# Сериализует атомарные записи разных JSON-файлов.
+atomic_write_lock = threading.Lock()
+# Сериализует получение snapshot и запись состояния ордеров.
+orders_state_persist_lock = threading.Lock()
 config = None
 fired_state = {}
 status_state = {}
@@ -589,9 +594,12 @@ def order_notification_text(order):
     )
 
 def persist_orders_state():
-    with lock:
-        snapshot = json.loads(json.dumps(orders_state))
-    atomic_write_json(ORDERS_STATE_FILE, snapshot)
+    # Snapshot и запись выполняются последовательно: более старый snapshot
+    # не сможет завершить запись после более нового.
+    with orders_state_persist_lock:
+        with lock:
+            snapshot = json.loads(json.dumps(orders_state))
+        atomic_write_json(ORDERS_STATE_FILE, snapshot)
 
 
 def retry_order_notifications():
@@ -817,12 +825,31 @@ def read_json(path, default):
 
 
 def atomic_write_json(path, data):
-    temporary = path + ".tmp"
-    with open(temporary, "w", encoding="utf-8") as file:
-        json.dump(data, file, ensure_ascii=False, indent=2)
-        file.flush()
-        os.fsync(file.fileno())
-    os.replace(temporary, path)
+    directory = os.path.dirname(os.path.abspath(path))
+    prefix = "." + os.path.basename(path) + "."
+    temporary = None
+
+    # Уникальный временный файл исключает конфликт между параллельными
+    # обработчиками; отдельная блокировка сериализует замену целевых файлов.
+    with atomic_write_lock:
+        try:
+            descriptor, temporary = tempfile.mkstemp(
+                prefix=prefix,
+                suffix=".tmp",
+                dir=directory,
+            )
+            with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+                json.dump(data, file, ensure_ascii=False, indent=2)
+                file.flush()
+                os.fsync(file.fileno())
+            os.replace(temporary, path)
+            temporary = None
+        finally:
+            if temporary is not None:
+                try:
+                    os.unlink(temporary)
+                except FileNotFoundError:
+                    pass
 
 
 def load_secrets():
