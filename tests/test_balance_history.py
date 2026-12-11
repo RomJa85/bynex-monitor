@@ -167,8 +167,10 @@ class BalanceHistorySchedulingTests(unittest.TestCase):
             self.mgr._ensure_task(self.now.astimezone(__import__("balance_history").MINSK).date())["scheduled_at"]
         )
         task = self.mgr._ensure_task(self.now.astimezone(__import__("balance_history").MINSK).date())
-        with self.assertRaises(sqlite3.IntegrityError):
-            self.mgr._save_snapshot(self.now.astimezone(__import__("balance_history").MINSK).date(), task, event)
+        saved = self.mgr._save_snapshot(
+            self.now.astimezone(__import__("balance_history").MINSK).date(), task, event
+        )
+        self.assertFalse(saved)
 
         self.assertIsNone(_load_snapshot(self.db, "2026-12-11"))
         with sqlite3.connect(self.db) as db:
