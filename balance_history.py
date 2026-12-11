@@ -413,6 +413,7 @@ class BalanceHistory:
                         event["received_at"],
                         event["event_id"],
                         rate_date,
+                        str(rate),
                         str(result["byn_balance"]),
                         str(result["usd_total"]),
                         str(result["total_byn"]),
