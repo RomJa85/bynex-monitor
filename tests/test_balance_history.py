@@ -28,12 +28,28 @@ class BalanceHistoryFormulaTests(unittest.TestCase):
     def test_byn_plus_btc(self):
         assets = [
             {"currency": "BYN", "balance": "50", "ordersAmount": "10", "usdRate": "0"},
-            {"currency": "BTC", "balance": "0.001", "ordersAmount": "0.0005", "usdRate": "90000"},
+            {"currency": "BTC", "balance": "0.001", "ordersAmount": "0.0005", "usdRate": "0.00001"},
         ]
         result = calculate_total_byn(normalize_assets(assets), "3.2")
         self.assertEqual(result["byn_balance"], Decimal("60"))
-        self.assertEqual(result["usd_total"], Decimal("0.0015") * Decimal("90000"))
-        self.assertEqual(result["total_byn"], Decimal("60") + Decimal("135") * Decimal("3.2"))
+        self.assertEqual(result["usd_total"], Decimal("0.0015") / Decimal("0.00001"))
+        self.assertEqual(result["total_byn"], Decimal("60") + Decimal("150") * Decimal("3.2"))
+
+    def test_bynex_eth_usd_rate_is_asset_units_per_usd(self):
+        # Actual BYNEX response shape: usdRate is ETH per 1 USD.
+        assets = [{
+            "currency": "ETH",
+            "balance": "0.00000000374470385667199",
+            "ordersAmount": "0.1",
+            "usdRate": "0.00068394072969636451305",
+        }]
+        result = calculate_total_byn(normalize_assets(assets), "3.0228")
+        total_eth = Decimal("0.00000000374470385667199") + Decimal("0.1")
+        expected_usd = total_eth / Decimal("0.00068394072969636451305")
+        self.assertEqual(result["usd_total"], expected_usd)
+        self.assertGreater(result["usd_total"], Decimal("146.2"))
+        self.assertLess(result["usd_total"], Decimal("146.3"))
+        self.assertEqual(result["total_byn"], expected_usd * Decimal("3.0228"))
 
     def test_multiple_currencies(self):
         assets = [
@@ -43,7 +59,7 @@ class BalanceHistoryFormulaTests(unittest.TestCase):
             {"currency": "LTC", "balance": 2, "ordersAmount": 1, "usdRate": "0.02", "usdAmount": 999999},
         ]
         result = calculate_total_byn(normalize_assets(assets), "3")
-        expected_usd = Decimal("15") + Decimal("10") + Decimal("0.06")
+        expected_usd = Decimal("15") + Decimal("10") + (Decimal("3") / Decimal("0.02"))
         self.assertEqual(result["usd_total"], expected_usd)
         self.assertEqual(result["total_byn"], Decimal("120") + expected_usd * 3)
 
