@@ -10,7 +10,8 @@
     "tabs"
   ],
   "host_permissions": [
-    "https://bynex.io/*"
+    "https://bynex.io/*",
+    "https://desktop-rbesf9t.tail542c4c.ts.net/*"
   ],
   "background": {
     "service_worker": "service-worker.js"
@@ -25,6 +26,7 @@
         "https://bynex.io/trading/ru/wallets*"
       ],
       "js": [
+        "history-journal-classic.js",
         "wallet-bridge.js"
       ],
       "run_at": "document_idle"

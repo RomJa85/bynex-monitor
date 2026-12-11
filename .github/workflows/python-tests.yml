@@ -8,6 +8,7 @@ on:
     branches:
       - main
       - "diagnostics/**"
+      - "issue-*"
 
 permissions:
   contents: read
@@ -25,5 +26,30 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
+
+      - name: Run JS queue tests
+        run: node --test tests/js/wallet-bridge-queue.test.mjs tests/js/classic-journal.test.mjs tests/js/service-worker-proxy.test.mjs
+
+      - name: Verify classic content script build
+        run: |
+          node scripts/build-classic-journal.mjs
+          git diff --exit-code -- extension/history-journal-classic.js
+          node --check extension/history-journal-classic.js
+          node --check extension/wallet-bridge.js
+          node --test tests/js/classic-journal.test.mjs
+          python3 - << 'PY'
+          import json
+          m = json.load(open("extension/manifest.json"))
+          cs = m["content_scripts"][0]
+          assert "type" not in cs, "content_scripts must not use type:module"
+          assert cs["js"][0] == "history-journal-classic.js"
+          assert cs["js"][1] == "wallet-bridge.js"
+          print("manifest content_scripts OK")
+          PY
