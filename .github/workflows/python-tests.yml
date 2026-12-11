@@ -40,8 +40,10 @@ jobs:
       - name: Verify classic content script build
         run: |
           node scripts/build-classic-journal.mjs
+          git diff --exit-code -- extension/history-journal-classic.js
           node --check extension/history-journal-classic.js
           node --check extension/wallet-bridge.js
+          node --test tests/js/classic-journal.test.mjs
           python3 - << 'PY'
           import json
           m = json.load(open("extension/manifest.json"))
