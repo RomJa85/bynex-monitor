@@ -14,6 +14,7 @@ from balance_history import (
     calculate_total_byn,
     normalize_assets,
     _load_snapshot,
+    MINSK,
 )
 
 
@@ -164,7 +165,7 @@ class BalanceHistorySchedulingTests(unittest.TestCase):
             db.commit()
 
         event = self.mgr._get_new_event_after(
-            self.mgr._ensure_task(self.now.astimezone(__import__("balance_history").MINSK).date())["scheduled_at"]
+            self.mgr._ensure_task(self.now.astimezone(MINSK).date())["scheduled_at"]
         )
         task = self.mgr._ensure_task(self.now.astimezone(__import__("balance_history").MINSK).date())
         saved = self.mgr._save_snapshot(
