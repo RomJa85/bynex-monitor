@@ -33,43 +33,60 @@
     }
 
     async function loadHistoryQueue() {
-        try {
-            const data = await chrome.storage.local.get(HISTORY_QUEUE_KEY);
-            return Array.isArray(data[HISTORY_QUEUE_KEY]) ? data[HISTORY_QUEUE_KEY] : [];
-        } catch {
-            return [];
-        }
+        const data = await chrome.storage.local.get(HISTORY_QUEUE_KEY);
+        const q = data[HISTORY_QUEUE_KEY];
+        if (q == null) return [];
+        if (!Array.isArray(q)) throw new Error("history queue corrupted");
+        return q;
     }
 
     async function saveHistoryQueue(queue) {
-        try {
-            await chrome.storage.local.set({ [HISTORY_QUEUE_KEY]: queue.slice(0, HISTORY_MAX_QUEUE) });
-        } catch (e) {
-            console.warn("[BYNEX Monitor] Не удалось сохранить очередь истории:", e.message);
-        }
+        await chrome.storage.local.set({ [HISTORY_QUEUE_KEY]: queue });
+        return true;
     }
 
     async function loadDeadLetter() {
-        try {
-            const data = await chrome.storage.local.get(HISTORY_DEAD_KEY);
-            return Array.isArray(data[HISTORY_DEAD_KEY]) ? data[HISTORY_DEAD_KEY] : [];
-        } catch {
-            return [];
-        }
+        const data = await chrome.storage.local.get(HISTORY_DEAD_KEY);
+        const d = data[HISTORY_DEAD_KEY];
+        if (d == null) return [];
+        if (!Array.isArray(d)) throw new Error("dead-letter corrupted");
+        return d;
     }
 
     async function saveDeadLetter(items) {
-        try {
-            await chrome.storage.local.set({ [HISTORY_DEAD_KEY]: items.slice(-HISTORY_MAX_DEAD) });
-        } catch (e) {
-            console.warn("[BYNEX Monitor] Не удалось сохранить dead-letter:", e.message);
+        await chrome.storage.local.set({ [HISTORY_DEAD_KEY]: items.slice(-HISTORY_MAX_DEAD) });
+        return true;
+    }
+
+    // Move events to dead-letter. Returns true only after successful write.
+    // Does NOT modify the main queue — caller decides.
+    async function moveEventsToDeadLetter(events, reason) {
+        if (!events.length) return true;
+        const dead = await loadDeadLetter();
+        const now = Date.now();
+        for (const ev of events) {
+            dead.push({
+                event_id: ev.event_id,
+                assets: ev.assets,
+                attempts: ev.attempts || 0,
+                failedAt: now,
+                reason: reason
+            });
         }
+        await saveDeadLetter(dead);
+        return true;
     }
 
     async function enqueueHistoryEvent(eventId, assets) {
         return withHistoryQueueLock(async () => {
-            const queue = await loadHistoryQueue();
-            if (queue.some(item => item.event_id === eventId)) return;
+            let queue;
+            try {
+                queue = await loadHistoryQueue();
+            } catch (e) {
+                console.error("[BYNEX Monitor] История: ошибка чтения очереди", e.message);
+                throw e;
+            }
+            if (queue.some(item => item.event_id === eventId)) return false;
             queue.push({
                 event_id: eventId,
                 assets,
@@ -77,30 +94,37 @@
                 nextAttemptAt: Date.now()
             });
             if (queue.length > HISTORY_MAX_QUEUE) {
-                queue.splice(0, queue.length - HISTORY_MAX_QUEUE);
+                const overflow = queue.splice(0, queue.length - HISTORY_MAX_QUEUE);
+                try {
+                    await moveEventsToDeadLetter(overflow, "queue_overflow");
+                } catch (e) {
+                    // Restore overflow if dead-letter write failed
+                    queue.unshift(...overflow);
+                    console.error("[BYNEX Monitor] История: не удалось сохранить overflow в dead-letter", e.message);
+                    throw e;
+                }
             }
             await saveHistoryQueue(queue);
+            return true;
         });
     }
 
     async function flushHistoryQueue(historyEndpoint) {
         return withHistoryQueueLock(async () => {
-            const queue = await loadHistoryQueue();
+            let queue;
+            try {
+                queue = await loadHistoryQueue();
+            } catch (e) {
+                console.error("[BYNEX Monitor] История: ошибка чтения очереди", e.message);
+                return;
+            }
             if (!queue.length) return;
             const now = Date.now();
             const remaining = [];
-            const dead = await loadDeadLetter();
+            const toDead = [];
             for (const item of queue) {
                 if (item.attempts >= HISTORY_MAX_ATTEMPTS) {
-                    // Move to dead-letter instead of silent drop
-                    dead.push({
-                        event_id: item.event_id,
-                        assets: item.assets,
-                        attempts: item.attempts,
-                        failedAt: now,
-                        reason: "max_attempts_exceeded"
-                    });
-                    console.warn("[BYNEX Monitor] История: событие перемещено в dead-letter", item.event_id);
+                    toDead.push(item);
                     continue;
                 }
                 if (item.nextAttemptAt > now) {
@@ -118,7 +142,7 @@
                     if (!res.ok) throw new Error("HTTP " + res.status);
                     const body = await res.json();
                     if (body?.ok !== true) throw new Error("ok !== true");
-                    // success — do not re-queue
+                    // success — drop from queue
                 } catch (err) {
                     item.attempts += 1;
                     const delay = Math.min(300000, 2000 * Math.pow(2, item.attempts));
@@ -127,8 +151,22 @@
                     console.warn("[BYNEX Monitor] История: повтор для", item.event_id, err.message);
                 }
             }
-            await saveHistoryQueue(remaining);
-            if (dead.length) await saveDeadLetter(dead);
+            // Move exhausted to dead-letter first; only remove from main queue after success
+            if (toDead.length) {
+                try {
+                    await moveEventsToDeadLetter(toDead, "max_attempts_exceeded");
+                } catch (e) {
+                    // Keep them in main queue
+                    remaining.push(...toDead);
+                    console.error("[BYNEX Monitor] История: dead-letter write failed, keeping events", e.message);
+                }
+            }
+            try {
+                await saveHistoryQueue(remaining);
+            } catch (e) {
+                console.error("[BYNEX Monitor] История: не удалось сохранить очередь", e.message);
+                // Do not pretend success — original queue remains until next successful write
+            }
         });
     }
 

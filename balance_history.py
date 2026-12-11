@@ -454,45 +454,49 @@ class BalanceHistory:
             )
             db.commit()
 
-    def _run(self):
-        while True:
-            with self.condition:
-                if self.stop_flag:
-                    return
-            now = self.clock().astimezone(MINSK)
-            day = now.date()
-            task = self._ensure_task(day)
-            if not self._already_saved(day):
-                scheduled_dt = datetime.fromisoformat(task["scheduled_at"]).astimezone(timezone.utc)
-                now_utc = now.astimezone(timezone.utc)
-                if now_utc >= scheduled_dt:
-                    # Look for a new event received after scheduled time
-                    event = self._get_new_event_after(task["scheduled_at"])
-                    if event:
-                        try:
-                            if self._save_snapshot(day, task, event):
-                                continue
-                        except Exception as exc:
-                            print(f"Balance history snapshot deferred: {exc}")
-                    # Warning after 10 minutes if still no event
+    def _process_cycle(self):
+        """Process one scheduler cycle. Safe to call from tests."""
+        now = self.clock().astimezone(MINSK)
+        day = now.date()
+        task = self._ensure_task(day)
+        saved = False
+        if not self._already_saved(day):
+            scheduled_dt = datetime.fromisoformat(task["scheduled_at"]).astimezone(timezone.utc)
+            now_utc = now.astimezone(timezone.utc)
+            if now_utc >= scheduled_dt:
+                event = self._get_new_event_after(task["scheduled_at"])
+                if event:
+                    try:
+                        if self._save_snapshot(day, task, event):
+                            saved = True
+                    except Exception as exc:
+                        print(f"Balance history snapshot deferred: {exc}")
+                if not saved:
                     elapsed = now_utc - scheduled_dt
                     if elapsed >= WARNING_AFTER and not task.get("warning_sent_at"):
                         try:
                             self._send_warning_once(day, task["scheduled_at"])
                         except Exception as exc:
                             print(f"Balance history warning failed: {exc}")
-            # Process pending notifications and occasional cleanup
-            try:
-                self._process_notification_outbox()
-            except Exception as exc:
-                print(f"Balance history notification processing failed: {exc}")
-            try:
-                now_utc = self.clock().astimezone(timezone.utc)
-                if self._last_cleanup is None or (now_utc - self._last_cleanup) >= CLEANUP_INTERVAL:
-                    self._cleanup_old_events()
-                    self._last_cleanup = now_utc
-            except Exception as exc:
-                print(f"Balance history cleanup failed: {exc}")
+        try:
+            self._process_notification_outbox()
+        except Exception as exc:
+            print(f"Balance history notification processing failed: {exc}")
+        try:
+            now_utc = self.clock().astimezone(timezone.utc)
+            if self._last_cleanup is None or (now_utc - self._last_cleanup) >= CLEANUP_INTERVAL:
+                self._cleanup_old_events()
+                self._last_cleanup = now_utc
+        except Exception as exc:
+            print(f"Balance history cleanup failed: {exc}")
+        return saved
+
+    def _run(self):
+        while True:
+            with self.condition:
+                if self.stop_flag:
+                    return
+            self._process_cycle()
             with self.condition:
                 if self.stop_flag:
                     return

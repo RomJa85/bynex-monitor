@@ -118,14 +118,15 @@ class BalanceHistorySchedulingTests(unittest.TestCase):
 
     def test_new_event_after_10_saves(self):
         self.now = datetime(2026, 12, 11, 7, 1, tzinfo=timezone.utc)  # 10:01 Minsk
-        self.mgr.start()
         self.mgr.submit_event("e2", [{"currency": "BYN", "balance": "200", "ordersAmount": "10"}])
-        with self.mgr.condition:
-            self.mgr.condition.notify_all()
-        time.sleep(3.0)
+        # Deterministic: process one cycle directly (no sleep / race)
+        saved = self.mgr._process_cycle()
+        self.assertTrue(saved)
         snap = _load_snapshot(self.db, "2026-12-11")
         self.assertIsNotNone(snap)
         self.assertEqual(snap["source_event_id"], "e2")
+        # Notification is enqueued; process outbox to deliver
+        self.mgr._process_notification_outbox()
         self.assertTrue(any("сохранен" in n.lower() or "сохранена" in n.lower() for n in self.notifications))
 
     def test_warning_after_10_minutes(self):
@@ -268,3 +269,138 @@ class WalletExtendedEndpointTests(unittest.TestCase):
         src = Path(server.__file__).read_text(encoding="utf-8")
         self.assertIn("/api/wallet-extended", src)
         self.assertIn("wallet-extended", src)
+
+
+class TelegramOutboxRetryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Path(self.tmp.name) / "bh.db"
+        self.now = datetime(2026, 12, 11, 7, 0, tzinfo=timezone.utc)
+        self.calls = []
+        self.return_value = True
+        self.mgr = BalanceHistory(
+            self.db,
+            self._notify,
+            MagicMock(return_value=(Decimal("3"), "2026-12-11")),
+            lambda: self.now,
+        )
+
+    def tearDown(self):
+        self.mgr.stop()
+        self.tmp.cleanup()
+
+    def _notify(self, msg):
+        self.calls.append(msg)
+        return self.return_value
+
+    def test_retry_after_next_attempt_at(self):
+        self.return_value = False
+        self.mgr._enqueue_notification("snapshot", "retry-me", "2026-12-11")
+        self.mgr._process_notification_outbox()
+        self.assertEqual(len(self.calls), 1)
+        # Before next_attempt_at — no new call
+        self.calls.clear()
+        self.mgr._process_notification_outbox()
+        self.assertEqual(len(self.calls), 0)
+        # Advance past retry interval
+        self.now = self.now + timedelta(minutes=10)
+        self.return_value = True
+        self.mgr._process_notification_outbox()
+        self.assertEqual(len(self.calls), 1)
+        with sqlite3.connect(self.db) as db:
+            row = db.execute("SELECT sent_at FROM notification_outbox").fetchone()
+        self.assertIsNotNone(row[0])
+
+
+class WalletExtendedHttpTests(unittest.TestCase):
+    def setUp(self):
+        import server
+        from http.server import ThreadingHTTPServer
+        self.server_mod = server
+        self.tmp = tempfile.TemporaryDirectory()
+        server.BALANCE_HISTORY_DB = str(Path(self.tmp.name) / "balance_history.db")
+        server.balance_history = BalanceHistory(
+            server.BALANCE_HISTORY_DB,
+            lambda m: True,
+            MagicMock(return_value=(Decimal("3"), "2026-12-11")),
+        )
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.BynexHandler)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = "http://127.0.0.1:{}".format(self.httpd.server_address[1])
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join(timeout=2)
+        if self.server_mod.balance_history:
+            self.server_mod.balance_history.stop()
+        self.tmp.cleanup()
+
+    def _request(self, path, method="GET", data=None, origin=None):
+        from urllib.request import Request, urlopen
+        from urllib.error import HTTPError
+        headers = {}
+        if origin:
+            headers["Origin"] = origin
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(data).encode()
+        else:
+            body = None
+        req = Request(self.base + path, data=body, headers=headers, method=method)
+        try:
+            with urlopen(req, timeout=5) as resp:
+                return resp.status, dict(resp.headers), resp.read()
+        except HTTPError as e:
+            return e.code, dict(e.headers), e.read()
+
+    def test_options_bynex_origin(self):
+        status, headers, _ = self._request(
+            "/api/wallet-extended", method="OPTIONS", origin="https://bynex.io"
+        )
+        self.assertEqual(status, 204)
+        self.assertEqual(headers.get("Access-Control-Allow-Origin"), "https://bynex.io")
+
+    def test_post_accepts_event(self):
+        status, _, body = self._request(
+            "/api/wallet-extended",
+            method="POST",
+            origin="https://bynex.io",
+            data={"event_id": "http-test-1", "assets": [{"currency": "BYN", "balance": "100", "ordersAmount": "0"}]},
+        )
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertTrue(payload.get("ok"))
+
+    def test_duplicate_event_id(self):
+        payload = {"event_id": "dup-1", "assets": [{"currency": "BYN", "balance": "50", "ordersAmount": "0"}]}
+        self._request("/api/wallet-extended", method="POST", origin="https://bynex.io", data=payload)
+        status, _, body = self._request("/api/wallet-extended", method="POST", origin="https://bynex.io", data=payload)
+        self.assertEqual(status, 200)
+        # Still only one row
+        with sqlite3.connect(self.server_mod.BALANCE_HISTORY_DB) as db:
+            count = db.execute("SELECT COUNT(*) FROM events WHERE event_id=?", ("dup-1",)).fetchone()[0]
+        self.assertEqual(count, 1)
+
+    def test_invalid_json(self):
+        from urllib.request import Request, urlopen
+        from urllib.error import HTTPError
+        req = Request(
+            self.base + "/api/wallet-extended",
+            data=b"not-json",
+            headers={"Origin": "https://bynex.io", "Content-Type": "application/json"},
+            method="POST",
+        )
+        with self.assertRaises(HTTPError) as cm:
+            urlopen(req, timeout=5)
+        self.assertGreaterEqual(cm.exception.code, 400)
+
+    def test_foreign_origin_rejected(self):
+        status, _, _ = self._request(
+            "/api/wallet-extended",
+            method="POST",
+            origin="https://evil.example",
+            data={"event_id": "x", "assets": []},
+        )
+        self.assertEqual(status, 403)
