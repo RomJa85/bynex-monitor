@@ -82,7 +82,10 @@ def normalize_assets(assets):
 def calculate_total_byn(assets, nbrb_usd_byn):
     """Calculate total balance in BYN using Decimal.
 
-    B_total_BYN = (B_BYN + O_BYN) + SUM((B_i + O_i) * Rate_i_USD) * Rate_NBRB_USD_BYN
+    BYN total + SUM((balance_i + orders_i) / usdRate_i) * NBRB_USD_BYN.
+
+    BYNEX usdRate is denominated as units of the asset per 1 USD, so
+    non-BYN asset totals must be divided by usdRate to obtain USD.
     """
     rate_byn = _decimal(nbrb_usd_byn, "nbrb_usd_byn")
     if rate_byn <= 0:
@@ -98,7 +101,7 @@ def calculate_total_byn(assets, nbrb_usd_byn):
             if total > 0 and (usd_rate is None or Decimal(usd_rate) <= 0):
                 raise ValueError(f"Для {item['currency']} отсутствует положительный usdRate")
             if usd_rate is not None and total > 0:
-                usd_total += total * Decimal(usd_rate)
+                usd_total += total / Decimal(usd_rate)
     return {
         "byn_balance": byn_total,
         "usd_total": usd_total,
