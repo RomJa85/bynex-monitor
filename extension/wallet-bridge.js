@@ -1,5 +1,3 @@
-    import { createHistoryJournal } from "./history-journal.js";
-
 (() => {
     "use strict";
 
@@ -20,7 +18,7 @@
     let startRequestId = 0;
 
 
-    const historyJournal = createHistoryJournal({
+    const historyJournal = globalThis.BynexHistoryJournal.createHistoryJournal({
         storage: chrome.storage.local,
         fetchImpl: fetch,
         log: console

@@ -45,17 +45,7 @@ export function createHistoryJournal({ storage, fetchImpl = globalThis.fetch, no
         const dead = Array.isArray(old[HISTORY_DEAD_KEY]) ? old[HISTORY_DEAD_KEY] : [];
         if (!queue.length && !dead.length) return journal;
         const known = new Set(journal.map(e => e.event_id));
-        for (const item of queue) {
-            if (!item || !item.event_id || known.has(item.event_id)) continue;
-            journal.push({
-                event_id: item.event_id,
-                assets: item.assets,
-                attempts: item.attempts || 0,
-                nextAttemptAt: item.nextAttemptAt || now(),
-                status: "pending"
-            });
-            known.add(item.event_id);
-        }
+        // Prefer dead-letter when the same event_id exists in both sources.
         for (const item of dead) {
             if (!item || !item.event_id || known.has(item.event_id)) continue;
             journal.push({
@@ -66,6 +56,17 @@ export function createHistoryJournal({ storage, fetchImpl = globalThis.fetch, no
                 status: "dead_letter",
                 reason: item.reason || "migrated",
                 failedAt: item.failedAt || now()
+            });
+            known.add(item.event_id);
+        }
+        for (const item of queue) {
+            if (!item || !item.event_id || known.has(item.event_id)) continue;
+            journal.push({
+                event_id: item.event_id,
+                assets: item.assets,
+                attempts: item.attempts || 0,
+                nextAttemptAt: item.nextAttemptAt || now(),
+                status: "pending"
             });
             known.add(item.event_id);
         }

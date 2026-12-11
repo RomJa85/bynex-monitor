@@ -36,3 +36,18 @@ jobs:
 
       - name: Run JS queue tests
         run: node --test tests/js/wallet-bridge-queue.test.mjs
+
+      - name: Verify classic content script build
+        run: |
+          node scripts/build-classic-journal.mjs
+          node --check extension/history-journal-classic.js
+          node --check extension/wallet-bridge.js
+          python3 - << 'PY'
+          import json
+          m = json.load(open("extension/manifest.json"))
+          cs = m["content_scripts"][0]
+          assert "type" not in cs, "content_scripts must not use type:module"
+          assert cs["js"][0] == "history-journal-classic.js"
+          assert cs["js"][1] == "wallet-bridge.js"
+          print("manifest content_scripts OK")
+          PY

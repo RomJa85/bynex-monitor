@@ -230,3 +230,16 @@ test('same event_id in old and new not duplicated', async () => {
     const j = await q.loadJournal();
     assert.equal(j.filter(e => e.event_id === "shared").length, 1);
 });
+
+test('same event_id in queue and dead-letter prefers dead_letter', async () => {
+    const s = createMockStorage({
+        bynexHistoryQueue: [{ event_id: "both", assets: [], attempts: 0, nextAttemptAt: 0 }],
+        bynexHistoryDeadLetter: [{ event_id: "both", assets: [], attempts: 8, reason: "max", failedAt: 1 }],
+    });
+    const q = make(s);
+    await q.flushHistoryQueue("http://x");
+    const j = await q.loadJournal();
+    const hits = j.filter(e => e.event_id === "both");
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0].status, "dead_letter");
+});

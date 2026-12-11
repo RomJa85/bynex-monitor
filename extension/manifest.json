@@ -25,9 +25,9 @@
         "https://bynex.io/trading/ru/wallets*"
       ],
       "js": [
+        "history-journal-classic.js",
         "wallet-bridge.js"
       ],
-      "type": "module",
       "run_at": "document_idle"
     }
   ]
