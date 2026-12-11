@@ -10,6 +10,7 @@ import threading
 import time
 from diagnostic_events import DiagnosticEventStore
 from diagnostic_journal import DiagnosticJournal
+from balance_history import BalanceHistory
 from collections import defaultdict, deque
 from contextlib import closing
 from datetime import datetime, timezone, timedelta
@@ -30,6 +31,7 @@ SECRETS_FILE = os.path.join(BASE_DIR, "secrets.json")
 CONFIG_FILE = os.path.join(BASE_DIR, "monitor_config.json")
 STATE_FILE = os.path.join(BASE_DIR, "monitor_state.json")
 ARBITRAGE_HISTORY_DB = os.path.join(BASE_DIR, "arbitrage_history.db")
+BALANCE_HISTORY_DB = os.path.join(BASE_DIR, "balance_history.db")
 
 PAIRS = {
     "USDT-BYN", "USDT-USD",
@@ -99,6 +101,7 @@ bynex_connection_state = {
     "last_api_success_at": None,
 }
 monitor_thread = None
+balance_history = None
 stop_event = threading.Event()
 wake_event = threading.Event()
 # Ограничиваем суммарное число одновременных обращений к BYNEX
@@ -1677,6 +1680,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 and path in (
                     "/api/wallet-balance",
                     "/api/wallet-assets",
+                    "/api/wallet-extended",
                     "/api/bynex-connection",
                     "/api/orders/snapshot",
                     "/api/orders/transactions",
@@ -1711,6 +1715,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             "/api/status",
             "/api/wallet-balance",
             "/api/wallet-assets",
+            "/api/wallet-extended",
             "/api/bynex-connection",
             "/api/orders",
             "/api/orders/snapshot",
@@ -1760,6 +1765,10 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 "/arbitrage_history.db-wal",
                 "/arbitrage_history.db-shm",
                 "/arbitrage_history.db-journal",
+                "/balance_history.db",
+                "/balance_history.db-wal",
+                "/balance_history.db-shm",
+                "/balance_history.db-journal",
             )
         ):
             self.send_error(404, "Not found")
@@ -2455,6 +2464,34 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 self.send_json(400, {"error": str(error)})
             return
 
+        if parsed.path == "/api/wallet-extended":
+            if self.headers.get("Origin") != BYNEX_ORIGIN:
+                self.send_json(403, {"error": "Origin not allowed"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 64 * 1024:
+                    self.send_json(400, {"error": "Некорректный размер запроса"})
+                    return
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("Ожидался JSON-объект")
+                event_id = payload.get("event_id")
+                assets = payload.get("assets")
+                if not isinstance(event_id, str) or not event_id.strip():
+                    raise ValueError("Некорректный event_id")
+                if not isinstance(assets, list):
+                    raise ValueError("Ожидался список assets")
+                if balance_history is None:
+                    raise RuntimeError("Менеджер истории балансов не инициализирован")
+                result = balance_history.submit_event(event_id, assets)
+                self.send_json(200, {"ok": True, "event_id": result["event_id"], "received_at": result["received_at"]})
+            except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
+                self.send_json(400, {"error": str(error)})
+            except Exception as error:
+                self.send_json(500, {"error": str(error)})
+            return
+
         if parsed.path != "/api/config":
             self.send_error(404, "Not found")
             return
@@ -2510,6 +2547,10 @@ def main():
     if not secrets_data["telegram_token"] or not secrets_data["chat_id"]:
         print("WARNING: Telegram is not configured. Check secrets.json.")
 
+    global balance_history
+    balance_history = BalanceHistory(BALANCE_HISTORY_DB, send_telegram_message)
+    balance_history.start()
+
     monitor_thread = threading.Thread(target=monitor_loop, daemon=True)
     monitor_thread.start()
 
@@ -2526,6 +2567,8 @@ def main():
         print("\nStopping BYNEX Monitor...")
     finally:
         stop_event.set()
+        if balance_history is not None:
+            balance_history.stop()
         server.server_close()
 
 

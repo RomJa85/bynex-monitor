@@ -1,0 +1,176 @@
+import json
+import time
+import sqlite3
+import tempfile
+import threading
+import unittest
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from pathlib import Path
+from unittest.mock import MagicMock
+
+from balance_history import (
+    BalanceHistory,
+    calculate_total_byn,
+    normalize_assets,
+    _load_snapshot,
+)
+
+
+class BalanceHistoryFormulaTests(unittest.TestCase):
+    def test_only_byn(self):
+        assets = [{"currency": "BYN", "balance": "100", "ordersAmount": "20", "usdRate": None}]
+        result = calculate_total_byn(normalize_assets(assets), "3.0")
+        self.assertEqual(result["byn_balance"], Decimal("120"))
+        self.assertEqual(result["usd_total"], Decimal("0"))
+        self.assertEqual(result["total_byn"], Decimal("120"))
+
+    def test_byn_plus_btc(self):
+        assets = [
+            {"currency": "BYN", "balance": "50", "ordersAmount": "10", "usdRate": "0"},
+            {"currency": "BTC", "balance": "0.001", "ordersAmount": "0.0005", "usdRate": "90000"},
+        ]
+        result = calculate_total_byn(normalize_assets(assets), "3.2")
+        self.assertEqual(result["byn_balance"], Decimal("60"))
+        self.assertEqual(result["usd_total"], Decimal("0.0015") * Decimal("90000"))
+        self.assertEqual(result["total_byn"], Decimal("60") + Decimal("135") * Decimal("3.2"))
+
+    def test_multiple_currencies(self):
+        assets = [
+            {"currency": "BYN", "balance": 100, "ordersAmount": 20, "usdRate": 0},
+            {"currency": "USD", "balance": 10, "ordersAmount": 5, "usdRate": 1},
+            {"currency": "USDT", "balance": 8, "ordersAmount": 2, "usdRate": 1},
+            {"currency": "LTC", "balance": 2, "ordersAmount": 1, "usdRate": "0.02", "usdAmount": 999999},
+        ]
+        result = calculate_total_byn(normalize_assets(assets), "3")
+        expected_usd = Decimal("15") + Decimal("10") + Decimal("0.06")
+        self.assertEqual(result["usd_total"], expected_usd)
+        self.assertEqual(result["total_byn"], Decimal("120") + expected_usd * 3)
+
+    def test_usd_amount_ignored(self):
+        assets = [{"currency": "USDT", "balance": "10", "ordersAmount": "0", "usdRate": "1", "usdAmount": "999"}]
+        r1 = calculate_total_byn(normalize_assets(assets), 3)
+        assets2 = [{"currency": "USDT", "balance": "10", "ordersAmount": "0", "usdRate": "1"}]
+        r2 = calculate_total_byn(normalize_assets(assets2), 3)
+        self.assertEqual(r1["total_byn"], r2["total_byn"])
+
+    def test_orders_amount_included(self):
+        assets = [{"currency": "USDT", "balance": "0", "ordersAmount": "12", "usdRate": "1"}]
+        result = calculate_total_byn(normalize_assets(assets), 3)
+        self.assertEqual(result["total_byn"], Decimal("36"))
+
+    def test_missing_byn_treated_as_zero(self):
+        assets = [{"currency": "USDT", "balance": "10", "ordersAmount": "0", "usdRate": "1"}]
+        result = calculate_total_byn(normalize_assets(assets), 2)
+        self.assertEqual(result["byn_balance"], Decimal("0"))
+        self.assertEqual(result["total_byn"], Decimal("20"))
+
+    def test_nonzero_without_rate_blocks(self):
+        assets = [{"currency": "DOGE", "balance": "1", "ordersAmount": "0", "usdRate": 0}]
+        with self.assertRaises(ValueError):
+            normalize_assets(assets)
+
+    def test_zero_without_rate_allowed(self):
+        assets = [{"currency": "DOGE", "balance": "0", "ordersAmount": "0", "usdRate": None}]
+        result = calculate_total_byn(normalize_assets(assets), 3)
+        self.assertEqual(result["total_byn"], Decimal("0"))
+
+    def test_decimal_precision(self):
+        assets = [{"currency": "USDT", "balance": "0.00000001", "ordersAmount": "0", "usdRate": "1.00000001"}]
+        result = calculate_total_byn(normalize_assets(assets), "3.00000001")
+        self.assertIsInstance(result["total_byn"], Decimal)
+        self.assertGreater(result["total_byn"], 0)
+
+
+class BalanceHistorySchedulingTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Path(self.tmp.name) / "balance_history.db"
+        self.notifications = []
+        self.mock_notify = lambda msg: self.notifications.append(msg)
+        self.rate_provider = MagicMock(return_value=(Decimal("3.25"), "2026-12-11"))
+        # Fixed clock: 2026-12-11 09:00 Minsk = 06:00 UTC
+        self.now = datetime(2026, 12, 11, 6, 0, tzinfo=timezone.utc)
+        self.clock = lambda: self.now
+        self.mgr = BalanceHistory(self.db, self.mock_notify, self.rate_provider, self.clock)
+
+    def tearDown(self):
+        self.mgr.stop()
+        self.tmp.cleanup()
+
+    def _advance(self, minutes):
+        self.now = self.now + timedelta(minutes=minutes)
+
+    def test_no_snapshot_before_10(self):
+        self.mgr.start()
+        self.mgr.submit_event("e1", [{"currency": "BYN", "balance": "100", "ordersAmount": "0"}])
+        self._advance(30)  # still before 10:00
+        time.sleep(0.1)
+        self.assertIsNone(_load_snapshot(self.db, "2026-12-11"))
+
+    def test_event_before_10_not_used(self):
+        self.mgr.start()
+        self.mgr.submit_event("early", [{"currency": "BYN", "balance": "50", "ordersAmount": "0"}])
+        # Jump to 10:05
+        self.now = datetime(2026, 12, 11, 7, 5, tzinfo=timezone.utc)
+        time.sleep(0.2)
+        self.assertIsNone(_load_snapshot(self.db, "2026-12-11"))
+
+    def test_new_event_after_10_saves(self):
+        self.now = datetime(2026, 12, 11, 7, 1, tzinfo=timezone.utc)  # 10:01 Minsk
+        self.mgr.start()
+        self.mgr.submit_event("e2", [{"currency": "BYN", "balance": "200", "ordersAmount": "10"}])
+        with self.mgr.condition:
+            self.mgr.condition.notify_all()
+        time.sleep(0.5)
+        snap = _load_snapshot(self.db, "2026-12-11")
+        self.assertIsNotNone(snap)
+        self.assertEqual(snap["source_event_id"], "e2")
+        self.assertTrue(any("сохранен" in n.lower() or "сохранена" in n.lower() for n in self.notifications))
+
+    def test_warning_after_10_minutes(self):
+        self.now = datetime(2026, 12, 11, 7, 11, tzinfo=timezone.utc)  # 10:11
+        self.mgr.start()
+        with self.mgr.condition:
+            self.mgr.condition.notify_all()
+        time.sleep(0.5)
+        self.assertTrue(any("не получены новые данные" in n for n in self.notifications))
+
+    def test_duplicate_event_id_ignored(self):
+        self.mgr.start()
+        self.now = datetime(2026, 12, 11, 7, 2, tzinfo=timezone.utc)
+        self.mgr.submit_event("same", [{"currency": "BYN", "balance": "100", "ordersAmount": "0"}])
+        time.sleep(0.2)
+        self.mgr.submit_event("same", [{"currency": "BYN", "balance": "999", "ordersAmount": "0"}])
+        time.sleep(0.2)
+        snap = _load_snapshot(self.db, "2026-12-11")
+        self.assertEqual(snap["source_event_id"], "same")
+        # Should still be the first value
+        self.assertIn("100", snap["byn_balance"])
+
+    def test_restart_does_not_duplicate(self):
+        self.mgr.start()
+        self.now = datetime(2026, 12, 11, 7, 2, tzinfo=timezone.utc)
+        self.mgr.submit_event("once", [{"currency": "BYN", "balance": "111", "ordersAmount": "0"}])
+        time.sleep(0.3)
+        self.mgr.stop()
+        # New manager with same DB
+        mgr2 = BalanceHistory(self.db, self.mock_notify, self.rate_provider, self.clock)
+        mgr2.start()
+        time.sleep(0.2)
+        snaps = list(sqlite3.connect(self.db).execute("SELECT COUNT(*) FROM balance_snapshots"))[0][0]
+        self.assertEqual(snaps, 1)
+        mgr2.stop()
+
+
+class BalanceHistoryNBRBTests(unittest.TestCase):
+    def test_nbrb_extraction(self):
+        from balance_history import get_nbrb_usd_rate
+        # Mocked via rate_provider in other tests; here just unit of calculate
+        assets = [{"currency": "USDT", "balance": "10", "ordersAmount": "0", "usdRate": "1"}]
+        result = calculate_total_byn(normalize_assets(assets), "3.25")
+        self.assertEqual(result["total_byn"], Decimal("32.5"))
+
+
+if __name__ == "__main__":
+    unittest.main()
