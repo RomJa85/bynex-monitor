@@ -1739,6 +1739,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 parsed.path in (
                     "/api/wallet-balance",
                     "/api/wallet-assets",
+                    "/api/wallet-extended",
                     "/api/bynex-connection",
                     "/api/orders/snapshot",
                     "/api/orders/transactions",

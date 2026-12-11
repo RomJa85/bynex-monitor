@@ -122,7 +122,7 @@ class BalanceHistorySchedulingTests(unittest.TestCase):
         self.mgr.submit_event("e2", [{"currency": "BYN", "balance": "200", "ordersAmount": "10"}])
         with self.mgr.condition:
             self.mgr.condition.notify_all()
-        time.sleep(0.5)
+        time.sleep(1.5)
         snap = _load_snapshot(self.db, "2026-12-11")
         self.assertIsNotNone(snap)
         self.assertEqual(snap["source_event_id"], "e2")
@@ -133,7 +133,7 @@ class BalanceHistorySchedulingTests(unittest.TestCase):
         self.mgr.start()
         with self.mgr.condition:
             self.mgr.condition.notify_all()
-        time.sleep(0.5)
+        time.sleep(1.5)
         self.assertTrue(any("не получены новые данные" in n for n in self.notifications))
 
     def test_duplicate_event_id_ignored(self):

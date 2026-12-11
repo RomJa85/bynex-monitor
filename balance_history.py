@@ -26,6 +26,8 @@ except Exception:
 NBRB_URL = "https://api.nbrb.by/exrates/rates?onDate={}&periodicity=0"
 WARNING_AFTER = timedelta(minutes=10)
 NBRB_RETRY_INTERVAL = timedelta(minutes=5)
+CLEANUP_INTERVAL = timedelta(hours=1)
+NOTIFY_RETRY_INTERVAL = timedelta(minutes=5)
 
 
 def _decimal(value, field):
@@ -154,7 +156,9 @@ class BalanceHistory:
                     event_id TEXT PRIMARY KEY,
                     assets_json TEXT NOT NULL,
                     received_at TEXT NOT NULL,
-                    used INTEGER DEFAULT 0
+                    used INTEGER DEFAULT 0,
+                    permanent_error TEXT,
+                    error_count INTEGER DEFAULT 0
                 )
             """)
             db.execute("""
@@ -178,6 +182,18 @@ class BalanceHistory:
                     scheduled_at TEXT NOT NULL,
                     warning_sent_at TEXT,
                     last_seen_event_id TEXT
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS notification_outbox (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    kind TEXT NOT NULL,
+                    snapshot_date TEXT,
+                    message TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    sent_at TEXT,
+                    attempts INTEGER DEFAULT 0,
+                    next_attempt_at TEXT
                 )
             """)
             db.commit()
@@ -244,11 +260,11 @@ class BalanceHistory:
         return row is not None
 
     def _get_new_event_after(self, after_iso):
-        """Return the earliest unused event received strictly after `after_iso`, or None."""
+        """Return the earliest usable event received strictly after `after_iso`."""
         with self._connect() as db:
             row = db.execute(
                 """SELECT event_id, assets_json, received_at FROM events
-                   WHERE received_at > ? AND used = 0
+                   WHERE received_at > ? AND used = 0 AND permanent_error IS NULL
                    ORDER BY received_at ASC LIMIT 1""",
                 (after_iso,),
             ).fetchone()
@@ -259,6 +275,85 @@ class BalanceHistory:
             "assets": json.loads(row["assets_json"]),
             "received_at": row["received_at"],
         }
+
+    def _mark_permanent_error(self, event_id, reason):
+        with self._connect() as db:
+            db.execute(
+                "UPDATE events SET permanent_error=?, error_count=error_count+1 WHERE event_id=?",
+                (str(reason)[:500], event_id),
+            )
+            db.commit()
+
+    def _enqueue_notification(self, kind, message, snapshot_date=None):
+        now = self.clock().astimezone(timezone.utc).isoformat()
+        with self._connect() as db:
+            # Avoid duplicate pending for same kind+date
+            existing = db.execute(
+                "SELECT 1 FROM notification_outbox WHERE kind=? AND snapshot_date IS ? AND sent_at IS NULL",
+                (kind, snapshot_date),
+            ).fetchone()
+            if existing:
+                return
+            db.execute(
+                """INSERT INTO notification_outbox(kind, snapshot_date, message, created_at, next_attempt_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (kind, snapshot_date, message, now, now),
+            )
+            db.commit()
+
+    def _process_notification_outbox(self):
+        now = self.clock().astimezone(timezone.utc)
+        with self._connect() as db:
+            rows = db.execute(
+                """SELECT * FROM notification_outbox
+                   WHERE sent_at IS NULL AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+                   ORDER BY id ASC LIMIT 5""",
+                (now.isoformat(),),
+            ).fetchall()
+        for row in rows:
+            try:
+                self.notify(row["message"])
+                with self._connect() as db:
+                    db.execute(
+                        "UPDATE notification_outbox SET sent_at=?, attempts=attempts+1 WHERE id=?",
+                        (now.isoformat(), row["id"]),
+                    )
+                    if row["kind"] == "snapshot" and row["snapshot_date"]:
+                        db.execute(
+                            "UPDATE balance_snapshots SET notification_sent_at=? WHERE snapshot_date=?",
+                            (now.isoformat(), row["snapshot_date"]),
+                        )
+                    db.commit()
+            except Exception:
+                # Retry later
+                next_at = (now + NOTIFY_RETRY_INTERVAL).isoformat()
+                with self._connect() as db:
+                    db.execute(
+                        "UPDATE notification_outbox SET attempts=attempts+1, next_attempt_at=? WHERE id=?",
+                        (next_at, row["id"]),
+                    )
+                    db.commit()
+
+    def _cleanup_old_events(self):
+        """Safe periodic cleanup. Never touches balance_snapshots."""
+        now = self.clock().astimezone(MINSK)
+        today = now.date()
+        # Keep events for today until end of day; drop older unused or used events
+        cutoff = datetime.combine(today, dt_time(0, 0), tzinfo=MINSK).astimezone(timezone.utc).isoformat()
+        with self._connect() as db:
+            # Delete events from previous days that are either used or have permanent error
+            db.execute(
+                """DELETE FROM events
+                   WHERE received_at < ? AND (used = 1 OR permanent_error IS NOT NULL)""",
+                (cutoff,),
+            )
+            # Also drop very old unused events (older than 2 days) that were never needed
+            old_cutoff = (now - timedelta(days=2)).astimezone(timezone.utc).isoformat()
+            db.execute(
+                "DELETE FROM events WHERE received_at < ? AND used = 0",
+                (old_cutoff,),
+            )
+            db.commit()
 
     def _mark_event_used(self, event_id):
         with self._connect() as db:
@@ -282,9 +377,14 @@ class BalanceHistory:
     def _save_snapshot(self, day, task, event):
         rate_info = self._get_nbrb_rate_cached(day.isoformat())
         if rate_info is None:
-            return False  # retry later
+            return False  # temporary: NBRB unavailable, retry later
         rate, rate_date = rate_info
-        result = calculate_total_byn(event["assets"], rate)
+        try:
+            result = calculate_total_byn(event["assets"], rate)
+        except (ValueError, InvalidOperation) as exc:
+            # Permanent data error — mark and skip this event
+            self._mark_permanent_error(event["event_id"], exc)
+            return False
         received = datetime.fromisoformat(event["received_at"])
         with self._connect() as db:
             try:
@@ -331,33 +431,21 @@ class BalanceHistory:
             f"Дата курса: {rate_date}\n"
             f"Время получения данных: {minsk_received.strftime('%Y-%m-%d %H:%M:%S')} (Минск)"
         )
-        try:
-            self.notify(message)
-            with self._connect() as db:
-                db.execute(
-                    "UPDATE balance_snapshots SET notification_sent_at=? WHERE snapshot_date=?",
-                    (self.clock().astimezone(timezone.utc).isoformat(), day.isoformat()),
-                )
-                db.commit()
-        except Exception:
-            # Snapshot is already durable. Notification can be retried later if needed.
-            pass
+        # Always enqueue; delivery is retried independently of snapshot persistence
+        self._enqueue_notification("snapshot", message, day.isoformat())
 
     def _send_warning_once(self, day, scheduled_at):
         message = (
             "⚠️ История баланса BYNEX: на сегодня не получены новые данные после "
             "планового времени 10:00. Ожидание продолжается."
         )
-        try:
-            self.notify(message)
-            with self._connect() as db:
-                db.execute(
-                    "UPDATE balance_task_state SET warning_sent_at=? WHERE snapshot_date=?",
-                    (self.clock().astimezone(timezone.utc).isoformat(), day.isoformat()),
-                )
-                db.commit()
-        except Exception:
-            pass
+        self._enqueue_notification("warning", message, day.isoformat())
+        with self._connect() as db:
+            db.execute(
+                "UPDATE balance_task_state SET warning_sent_at=? WHERE snapshot_date=?",
+                (self.clock().astimezone(timezone.utc).isoformat(), day.isoformat()),
+            )
+            db.commit()
 
     def _run(self):
         while True:
@@ -386,10 +474,19 @@ class BalanceHistory:
                             self._send_warning_once(day, task["scheduled_at"])
                         except Exception as exc:
                             print(f"Balance history warning failed: {exc}")
+            # Process pending notifications and occasional cleanup
+            try:
+                self._process_notification_outbox()
+            except Exception as exc:
+                print(f"Balance history notification processing failed: {exc}")
+            try:
+                self._cleanup_old_events()
+            except Exception as exc:
+                print(f"Balance history cleanup failed: {exc}")
             with self.condition:
                 if self.stop_flag:
                     return
-                self.condition.wait(timeout=2.0)
+                self.condition.wait(timeout=5.0)
 
 
 # Convenience for tests

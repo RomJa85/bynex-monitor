@@ -17,6 +17,83 @@
     let instance = null;
     let startRequestId = 0;
 
+
+    const HISTORY_QUEUE_KEY = "bynexHistoryQueue";
+    const HISTORY_MAX_QUEUE = 30;
+    const HISTORY_MAX_ATTEMPTS = 8;
+
+    async function loadHistoryQueue() {
+        try {
+            const data = await chrome.storage.local.get(HISTORY_QUEUE_KEY);
+            return Array.isArray(data[HISTORY_QUEUE_KEY]) ? data[HISTORY_QUEUE_KEY] : [];
+        } catch {
+            return [];
+        }
+    }
+
+    async function saveHistoryQueue(queue) {
+        try {
+            await chrome.storage.local.set({ [HISTORY_QUEUE_KEY]: queue.slice(0, HISTORY_MAX_QUEUE) });
+        } catch (e) {
+            console.warn("[BYNEX Monitor] Не удалось сохранить очередь истории:", e.message);
+        }
+    }
+
+    async function enqueueHistoryEvent(eventId, assets) {
+        const queue = await loadHistoryQueue();
+        // Avoid duplicate event_id in queue
+        if (queue.some(item => item.event_id === eventId)) return;
+        queue.push({
+            event_id: eventId,
+            assets,
+            attempts: 0,
+            nextAttemptAt: Date.now()
+        });
+        // Keep only the newest entries if over limit
+        if (queue.length > HISTORY_MAX_QUEUE) {
+            queue.splice(0, queue.length - HISTORY_MAX_QUEUE);
+        }
+        await saveHistoryQueue(queue);
+    }
+
+    async function flushHistoryQueue(historyEndpoint) {
+        const queue = await loadHistoryQueue();
+        if (!queue.length) return;
+        const now = Date.now();
+        const remaining = [];
+        for (const item of queue) {
+            if (item.attempts >= HISTORY_MAX_ATTEMPTS) {
+                console.warn("[BYNEX Monitor] История: превышен лимит попыток для", item.event_id);
+                continue;
+            }
+            if (item.nextAttemptAt > now) {
+                remaining.push(item);
+                continue;
+            }
+            try {
+                const res = await fetch(historyEndpoint.toString(), {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ event_id: item.event_id, assets: item.assets }),
+                    cache: "no-store",
+                    credentials: "omit"
+                });
+                if (!res.ok) throw new Error("HTTP " + res.status);
+                const body = await res.json();
+                if (body?.ok !== true) throw new Error("ok !== true");
+                // success — do not re-queue
+            } catch (err) {
+                item.attempts += 1;
+                // exponential backoff, max 5 min
+                const delay = Math.min(300000, 2000 * Math.pow(2, item.attempts));
+                item.nextAttemptAt = Date.now() + delay;
+                remaining.push(item);
+                console.warn("[BYNEX Monitor] История: повтор для", item.event_id, err.message);
+            }
+        }
+        await saveHistoryQueue(remaining);
+    }
+
     function log(...args) {
         console.info("[BYNEX Monitor]", ...args);
     }
@@ -182,15 +259,9 @@
                 ? crypto.randomUUID()
                 : Date.now().toString(36) + Math.random().toString(36).slice(2);
 
-            // Fire-and-forget history upload (do not block existing flow)
-            fetch(historyEndpoint.toString(), {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ event_id: eventId, assets: fullAssets }),
-                cache: "no-store",
-                credentials: "omit"
-            }).catch(err => {
-                console.warn("[BYNEX Monitor] Не удалось передать расширенный баланс для истории:", err.message);
+            // Reliable history delivery with queue + retries (does not block assets upload)
+            enqueueHistoryEvent(eventId, fullAssets).then(() => flushHistoryQueue(historyEndpoint)).catch(err => {
+                console.warn("[BYNEX Monitor] История: ошибка постановки в очередь:", err.message);
             });
 
             // Continue with existing nonzero assets upload
