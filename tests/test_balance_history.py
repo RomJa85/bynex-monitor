@@ -167,9 +167,9 @@ class BalanceHistorySchedulingTests(unittest.TestCase):
         event = self.mgr._get_new_event_after(
             self.mgr._ensure_task(self.now.astimezone(MINSK).date())["scheduled_at"]
         )
-        task = self.mgr._ensure_task(self.now.astimezone(__import__("balance_history").MINSK).date())
+        task = self.mgr._ensure_task(self.now.astimezone(MINSK).date())
         saved = self.mgr._save_snapshot(
-            self.now.astimezone(__import__("balance_history").MINSK).date(), task, event
+            self.now.astimezone(MINSK).date(), task, event
         )
         self.assertFalse(saved)
 
