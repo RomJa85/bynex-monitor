@@ -18,13 +18,11 @@
     let startRequestId = 0;
 
 
-    const HISTORY_QUEUE_KEY = "bynexHistoryQueue";
-    const HISTORY_DEAD_KEY = "bynexHistoryDeadLetter";
-    const HISTORY_MAX_QUEUE = 30;
+    // Single journal: one key, status field. No cross-key transfer races.
+    const HISTORY_JOURNAL_KEY = "bynexHistoryJournal";
+    const HISTORY_MAX_JOURNAL = 80;
     const HISTORY_MAX_ATTEMPTS = 8;
-    const HISTORY_MAX_DEAD = 50;
 
-    // Simple mutex for serializing queue operations
     let historyQueueLock = Promise.resolve();
     function withHistoryQueueLock(fn) {
         const run = historyQueueLock.then(fn, fn);
@@ -32,105 +30,63 @@
         return run;
     }
 
-    async function loadHistoryQueue() {
-        const data = await chrome.storage.local.get(HISTORY_QUEUE_KEY);
-        const q = data[HISTORY_QUEUE_KEY];
-        if (q == null) return [];
-        if (!Array.isArray(q)) throw new Error("history queue corrupted");
-        return q;
+    async function loadJournal() {
+        const data = await chrome.storage.local.get(HISTORY_JOURNAL_KEY);
+        const j = data[HISTORY_JOURNAL_KEY];
+        if (j == null) return [];
+        if (!Array.isArray(j)) throw new Error("history journal corrupted");
+        return j;
     }
 
-    async function saveHistoryQueue(queue) {
-        await chrome.storage.local.set({ [HISTORY_QUEUE_KEY]: queue });
-        return true;
-    }
-
-    async function loadDeadLetter() {
-        const data = await chrome.storage.local.get(HISTORY_DEAD_KEY);
-        const d = data[HISTORY_DEAD_KEY];
-        if (d == null) return [];
-        if (!Array.isArray(d)) throw new Error("dead-letter corrupted");
-        return d;
-    }
-
-    async function saveDeadLetter(items) {
-        await chrome.storage.local.set({ [HISTORY_DEAD_KEY]: items.slice(-HISTORY_MAX_DEAD) });
-        return true;
-    }
-
-    // Move events to dead-letter. Returns true only after successful write.
-    // Does NOT modify the main queue — caller decides.
-    async function moveEventsToDeadLetter(events, reason) {
-        if (!events.length) return true;
-        const dead = await loadDeadLetter();
-        const now = Date.now();
-        for (const ev of events) {
-            dead.push({
-                event_id: ev.event_id,
-                assets: ev.assets,
-                attempts: ev.attempts || 0,
-                failedAt: now,
-                reason: reason
-            });
-        }
-        await saveDeadLetter(dead);
+    async function saveJournal(journal) {
+        await chrome.storage.local.set({ [HISTORY_JOURNAL_KEY]: journal });
         return true;
     }
 
     async function enqueueHistoryEvent(eventId, assets) {
         return withHistoryQueueLock(async () => {
-            let queue;
-            try {
-                queue = await loadHistoryQueue();
-            } catch (e) {
-                console.error("[BYNEX Monitor] История: ошибка чтения очереди", e.message);
-                throw e;
+            const journal = await loadJournal();
+            if (journal.some(e => e.event_id === eventId)) return false;
+            // Capacity: count only non-delivered entries
+            const active = journal.filter(e => e.status !== "delivered");
+            if (active.length >= HISTORY_MAX_JOURNAL) {
+                console.error("[BYNEX Monitor] История: журнал заполнен, событие отклонено", eventId);
+                throw new Error("journal full");
             }
-            if (queue.some(item => item.event_id === eventId)) return false;
-            queue.push({
+            journal.push({
                 event_id: eventId,
                 assets,
                 attempts: 0,
-                nextAttemptAt: Date.now()
+                nextAttemptAt: Date.now(),
+                status: "pending"
             });
-            if (queue.length > HISTORY_MAX_QUEUE) {
-                const overflow = queue.splice(0, queue.length - HISTORY_MAX_QUEUE);
-                try {
-                    await moveEventsToDeadLetter(overflow, "queue_overflow");
-                } catch (e) {
-                    // Restore overflow if dead-letter write failed
-                    queue.unshift(...overflow);
-                    console.error("[BYNEX Monitor] История: не удалось сохранить overflow в dead-letter", e.message);
-                    throw e;
-                }
-            }
-            await saveHistoryQueue(queue);
+            await saveJournal(journal);
             return true;
         });
     }
 
     async function flushHistoryQueue(historyEndpoint) {
         return withHistoryQueueLock(async () => {
-            let queue;
+            let journal;
             try {
-                queue = await loadHistoryQueue();
+                journal = await loadJournal();
             } catch (e) {
-                console.error("[BYNEX Monitor] История: ошибка чтения очереди", e.message);
+                console.error("[BYNEX Monitor] История: ошибка чтения журнала", e.message);
                 return;
             }
-            if (!queue.length) return;
             const now = Date.now();
-            const remaining = [];
-            const toDead = [];
-            for (const item of queue) {
+            let changed = false;
+            for (const item of journal) {
+                if (item.status !== "pending") continue;
                 if (item.attempts >= HISTORY_MAX_ATTEMPTS) {
-                    toDead.push(item);
+                    item.status = "dead_letter";
+                    item.reason = "max_attempts_exceeded";
+                    item.failedAt = now;
+                    changed = true;
+                    console.warn("[BYNEX Monitor] История: dead-letter", item.event_id);
                     continue;
                 }
-                if (item.nextAttemptAt > now) {
-                    remaining.push(item);
-                    continue;
-                }
+                if (item.nextAttemptAt > now) continue;
                 try {
                     const res = await fetch(historyEndpoint.toString(), {
                         method: "POST",
@@ -142,32 +98,29 @@
                     if (!res.ok) throw new Error("HTTP " + res.status);
                     const body = await res.json();
                     if (body?.ok !== true) throw new Error("ok !== true");
-                    // success — drop from queue
+                    item.status = "delivered";
+                    changed = true;
                 } catch (err) {
                     item.attempts += 1;
-                    const delay = Math.min(300000, 2000 * Math.pow(2, item.attempts));
-                    item.nextAttemptAt = Date.now() + delay;
-                    remaining.push(item);
-                    console.warn("[BYNEX Monitor] История: повтор для", item.event_id, err.message);
+                    item.nextAttemptAt = Date.now() + Math.min(300000, 2000 * Math.pow(2, item.attempts));
+                    changed = true;
+                    console.warn("[BYNEX Monitor] История: повтор", item.event_id, err.message);
                 }
             }
-            // Move exhausted to dead-letter first; only remove from main queue after success
-            if (toDead.length) {
-                try {
-                    await moveEventsToDeadLetter(toDead, "max_attempts_exceeded");
-                } catch (e) {
-                    // Keep them in main queue
-                    remaining.push(...toDead);
-                    console.error("[BYNEX Monitor] История: dead-letter write failed, keeping events", e.message);
-                }
-            }
-            try {
-                await saveHistoryQueue(remaining);
-            } catch (e) {
-                console.error("[BYNEX Monitor] История: не удалось сохранить очередь", e.message);
-                // Do not pretend success — original queue remains until next successful write
+            if (changed) {
+                await saveJournal(journal);
             }
         });
+    }
+
+    // Compatibility aliases used by older call sites / tests
+    async function loadHistoryQueue() {
+        const j = await loadJournal();
+        return j.filter(e => e.status === "pending");
+    }
+    async function loadDeadLetter() {
+        const j = await loadJournal();
+        return j.filter(e => e.status === "dead_letter");
     }
 
     function log(...args) {
