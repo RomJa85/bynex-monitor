@@ -139,6 +139,7 @@ class BalanceHistory:
         self.thread = None
         self._last_nbrb_attempt = None
         self._nbrb_cache = {}  # date_str -> (rate, actual_date)
+        self._last_cleanup = None
         self._init_db()
 
     def _connect(self):
@@ -311,8 +312,15 @@ class BalanceHistory:
                 (now.isoformat(),),
             ).fetchall()
         for row in rows:
+            success = False
             try:
-                self.notify(row["message"])
+                result = self.notify(row["message"])
+                # False (or any falsy non-exception) means delivery failed
+                success = result is not False
+            except Exception as exc:
+                print(f"Balance history notify raised: {type(exc).__name__}")
+                success = False
+            if success:
                 with self._connect() as db:
                     db.execute(
                         "UPDATE notification_outbox SET sent_at=?, attempts=attempts+1 WHERE id=?",
@@ -324,8 +332,7 @@ class BalanceHistory:
                             (now.isoformat(), row["snapshot_date"]),
                         )
                     db.commit()
-            except Exception:
-                # Retry later
+            else:
                 next_at = (now + NOTIFY_RETRY_INTERVAL).isoformat()
                 with self._connect() as db:
                     db.execute(
@@ -480,7 +487,10 @@ class BalanceHistory:
             except Exception as exc:
                 print(f"Balance history notification processing failed: {exc}")
             try:
-                self._cleanup_old_events()
+                now_utc = self.clock().astimezone(timezone.utc)
+                if self._last_cleanup is None or (now_utc - self._last_cleanup) >= CLEANUP_INTERVAL:
+                    self._cleanup_old_events()
+                    self._last_cleanup = now_utc
             except Exception as exc:
                 print(f"Balance history cleanup failed: {exc}")
             with self.condition:

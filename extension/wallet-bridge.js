@@ -19,8 +19,18 @@
 
 
     const HISTORY_QUEUE_KEY = "bynexHistoryQueue";
+    const HISTORY_DEAD_KEY = "bynexHistoryDeadLetter";
     const HISTORY_MAX_QUEUE = 30;
     const HISTORY_MAX_ATTEMPTS = 8;
+    const HISTORY_MAX_DEAD = 50;
+
+    // Simple mutex for serializing queue operations
+    let historyQueueLock = Promise.resolve();
+    function withHistoryQueueLock(fn) {
+        const run = historyQueueLock.then(fn, fn);
+        historyQueueLock = run.then(() => {}, () => {});
+        return run;
+    }
 
     async function loadHistoryQueue() {
         try {
@@ -39,59 +49,87 @@
         }
     }
 
-    async function enqueueHistoryEvent(eventId, assets) {
-        const queue = await loadHistoryQueue();
-        // Avoid duplicate event_id in queue
-        if (queue.some(item => item.event_id === eventId)) return;
-        queue.push({
-            event_id: eventId,
-            assets,
-            attempts: 0,
-            nextAttemptAt: Date.now()
-        });
-        // Keep only the newest entries if over limit
-        if (queue.length > HISTORY_MAX_QUEUE) {
-            queue.splice(0, queue.length - HISTORY_MAX_QUEUE);
+    async function loadDeadLetter() {
+        try {
+            const data = await chrome.storage.local.get(HISTORY_DEAD_KEY);
+            return Array.isArray(data[HISTORY_DEAD_KEY]) ? data[HISTORY_DEAD_KEY] : [];
+        } catch {
+            return [];
         }
-        await saveHistoryQueue(queue);
+    }
+
+    async function saveDeadLetter(items) {
+        try {
+            await chrome.storage.local.set({ [HISTORY_DEAD_KEY]: items.slice(-HISTORY_MAX_DEAD) });
+        } catch (e) {
+            console.warn("[BYNEX Monitor] Не удалось сохранить dead-letter:", e.message);
+        }
+    }
+
+    async function enqueueHistoryEvent(eventId, assets) {
+        return withHistoryQueueLock(async () => {
+            const queue = await loadHistoryQueue();
+            if (queue.some(item => item.event_id === eventId)) return;
+            queue.push({
+                event_id: eventId,
+                assets,
+                attempts: 0,
+                nextAttemptAt: Date.now()
+            });
+            if (queue.length > HISTORY_MAX_QUEUE) {
+                queue.splice(0, queue.length - HISTORY_MAX_QUEUE);
+            }
+            await saveHistoryQueue(queue);
+        });
     }
 
     async function flushHistoryQueue(historyEndpoint) {
-        const queue = await loadHistoryQueue();
-        if (!queue.length) return;
-        const now = Date.now();
-        const remaining = [];
-        for (const item of queue) {
-            if (item.attempts >= HISTORY_MAX_ATTEMPTS) {
-                console.warn("[BYNEX Monitor] История: превышен лимит попыток для", item.event_id);
-                continue;
+        return withHistoryQueueLock(async () => {
+            const queue = await loadHistoryQueue();
+            if (!queue.length) return;
+            const now = Date.now();
+            const remaining = [];
+            const dead = await loadDeadLetter();
+            for (const item of queue) {
+                if (item.attempts >= HISTORY_MAX_ATTEMPTS) {
+                    // Move to dead-letter instead of silent drop
+                    dead.push({
+                        event_id: item.event_id,
+                        assets: item.assets,
+                        attempts: item.attempts,
+                        failedAt: now,
+                        reason: "max_attempts_exceeded"
+                    });
+                    console.warn("[BYNEX Monitor] История: событие перемещено в dead-letter", item.event_id);
+                    continue;
+                }
+                if (item.nextAttemptAt > now) {
+                    remaining.push(item);
+                    continue;
+                }
+                try {
+                    const res = await fetch(historyEndpoint.toString(), {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ event_id: item.event_id, assets: item.assets }),
+                        cache: "no-store",
+                        credentials: "omit"
+                    });
+                    if (!res.ok) throw new Error("HTTP " + res.status);
+                    const body = await res.json();
+                    if (body?.ok !== true) throw new Error("ok !== true");
+                    // success — do not re-queue
+                } catch (err) {
+                    item.attempts += 1;
+                    const delay = Math.min(300000, 2000 * Math.pow(2, item.attempts));
+                    item.nextAttemptAt = Date.now() + delay;
+                    remaining.push(item);
+                    console.warn("[BYNEX Monitor] История: повтор для", item.event_id, err.message);
+                }
             }
-            if (item.nextAttemptAt > now) {
-                remaining.push(item);
-                continue;
-            }
-            try {
-                const res = await fetch(historyEndpoint.toString(), {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ event_id: item.event_id, assets: item.assets }),
-                    cache: "no-store",
-                    credentials: "omit"
-                });
-                if (!res.ok) throw new Error("HTTP " + res.status);
-                const body = await res.json();
-                if (body?.ok !== true) throw new Error("ok !== true");
-                // success — do not re-queue
-            } catch (err) {
-                item.attempts += 1;
-                // exponential backoff, max 5 min
-                const delay = Math.min(300000, 2000 * Math.pow(2, item.attempts));
-                item.nextAttemptAt = Date.now() + delay;
-                remaining.push(item);
-                console.warn("[BYNEX Monitor] История: повтор для", item.event_id, err.message);
-            }
-        }
-        await saveHistoryQueue(remaining);
+            await saveHistoryQueue(remaining);
+            if (dead.length) await saveDeadLetter(dead);
+        });
     }
 
     function log(...args) {

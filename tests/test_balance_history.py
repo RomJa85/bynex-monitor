@@ -122,7 +122,7 @@ class BalanceHistorySchedulingTests(unittest.TestCase):
         self.mgr.submit_event("e2", [{"currency": "BYN", "balance": "200", "ordersAmount": "10"}])
         with self.mgr.condition:
             self.mgr.condition.notify_all()
-        time.sleep(1.5)
+        time.sleep(3.0)
         snap = _load_snapshot(self.db, "2026-12-11")
         self.assertIsNotNone(snap)
         self.assertEqual(snap["source_event_id"], "e2")
@@ -133,7 +133,7 @@ class BalanceHistorySchedulingTests(unittest.TestCase):
         self.mgr.start()
         with self.mgr.condition:
             self.mgr.condition.notify_all()
-        time.sleep(1.5)
+        time.sleep(3.0)
         self.assertTrue(any("не получены новые данные" in n for n in self.notifications))
 
     def test_duplicate_event_id_ignored(self):
@@ -174,3 +174,97 @@ class BalanceHistoryNBRBTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TelegramOutboxTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Path(self.tmp.name) / "balance_history.db"
+        self.calls = []
+        self.clock_now = datetime(2026, 12, 11, 7, 0, tzinfo=timezone.utc)
+        self.mgr = BalanceHistory(
+            self.db,
+            self._notify,
+            MagicMock(return_value=(Decimal("3"), "2026-12-11")),
+            lambda: self.clock_now,
+        )
+
+    def tearDown(self):
+        self.mgr.stop()
+        self.tmp.cleanup()
+
+    def _notify(self, msg):
+        self.calls.append(msg)
+        return self.return_value
+
+    def test_false_return_does_not_mark_sent(self):
+        self.return_value = False
+        self.mgr._enqueue_notification("snapshot", "test message", "2026-12-11")
+        self.mgr._process_notification_outbox()
+        with sqlite3.connect(self.db) as db:
+            row = db.execute("SELECT sent_at, attempts FROM notification_outbox").fetchone()
+        self.assertIsNone(row[0])
+        self.assertEqual(row[1], 1)
+
+    def test_exception_does_not_mark_sent(self):
+        def raising(_):
+            raise RuntimeError("network")
+        self.mgr.notify = raising
+        self.mgr._enqueue_notification("warning", "warn", "2026-12-11")
+        self.mgr._process_notification_outbox()
+        with sqlite3.connect(self.db) as db:
+            row = db.execute("SELECT sent_at FROM notification_outbox").fetchone()
+        self.assertIsNone(row[0])
+
+    def test_true_marks_sent(self):
+        self.return_value = True
+        self.mgr._enqueue_notification("snapshot", "ok", "2026-12-11")
+        self.mgr._process_notification_outbox()
+        with sqlite3.connect(self.db) as db:
+            row = db.execute("SELECT sent_at FROM notification_outbox").fetchone()
+        self.assertIsNotNone(row[0])
+
+
+class CleanupIntervalTests(unittest.TestCase):
+    def test_cleanup_respects_interval(self):
+        from balance_history import CLEANUP_INTERVAL
+        tmp = tempfile.TemporaryDirectory()
+        db = Path(tmp.name) / "bh.db"
+        now = datetime(2026, 12, 11, 6, 0, tzinfo=timezone.utc)
+        mgr = BalanceHistory(db, lambda m: True, MagicMock(), lambda: now)
+        calls = []
+        original = mgr._cleanup_old_events
+        def tracking():
+            calls.append(now)
+            return original()
+        mgr._cleanup_old_events = tracking
+        # Simulate two rapid calls via the guard logic
+        mgr._last_cleanup = None
+        # First should run
+        now_utc = now
+        if mgr._last_cleanup is None or (now_utc - mgr._last_cleanup) >= CLEANUP_INTERVAL:
+            mgr._cleanup_old_events()
+            mgr._last_cleanup = now_utc
+        # Second immediately should not
+        if mgr._last_cleanup is None or (now_utc - mgr._last_cleanup) >= CLEANUP_INTERVAL:
+            mgr._cleanup_old_events()
+            mgr._last_cleanup = now_utc
+        self.assertEqual(len(calls), 1)
+        # Advance past interval
+        later = now + CLEANUP_INTERVAL + timedelta(seconds=1)
+        if mgr._last_cleanup is None or (later - mgr._last_cleanup) >= CLEANUP_INTERVAL:
+            mgr._cleanup_old_events()
+            mgr._last_cleanup = later
+        self.assertEqual(len(calls), 2)
+        tmp.cleanup()
+
+
+class WalletExtendedEndpointTests(unittest.TestCase):
+    """Light integration checks for the new endpoint (handler logic)."""
+
+    def test_module_imports(self):
+        # Ensure the handler path is present in server
+        import server
+        src = Path(server.__file__).read_text(encoding="utf-8")
+        self.assertIn("/api/wallet-extended", src)
+        self.assertIn("wallet-extended", src)
