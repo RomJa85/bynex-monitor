@@ -141,9 +141,41 @@ class BalanceHistorySchedulingTests(unittest.TestCase):
         snap = _load_snapshot(self.db, "2026-12-11")
         self.assertIsNotNone(snap)
         self.assertEqual(snap["source_event_id"], "e2")
+        with sqlite3.connect(self.db) as db:
+            used = db.execute("SELECT used FROM events WHERE event_id='e2'").fetchone()[0]
+        self.assertEqual(used, 1)
         # Notification is enqueued; process outbox to deliver
         self.mgr._process_notification_outbox()
         self.assertTrue(any("сохранен" in n.lower() or "сохранена" in n.lower() for n in self.notifications))
+
+    def test_snapshot_and_event_usage_roll_back_together(self):
+        self.now = datetime(2026, 12, 11, 7, 1, tzinfo=timezone.utc)
+        self.mgr.submit_event("atomic-failure", [
+            {"currency": "BYN", "balance": "200", "ordersAmount": "0"}
+        ])
+        with sqlite3.connect(self.db) as db:
+            db.execute("""
+                CREATE TRIGGER fail_event_consumption
+                BEFORE UPDATE OF used ON events
+                BEGIN
+                    SELECT RAISE(ABORT, 'simulated event update failure');
+                END
+            """)
+            db.commit()
+
+        event = self.mgr._get_new_event_after(
+            self.mgr._ensure_task(self.now.astimezone(__import__("balance_history").MINSK).date())["scheduled_at"]
+        )
+        task = self.mgr._ensure_task(self.now.astimezone(__import__("balance_history").MINSK).date())
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.mgr._save_snapshot(self.now.astimezone(__import__("balance_history").MINSK).date(), task, event)
+
+        self.assertIsNone(_load_snapshot(self.db, "2026-12-11"))
+        with sqlite3.connect(self.db) as db:
+            used = db.execute(
+                "SELECT used FROM events WHERE event_id='atomic-failure'"
+            ).fetchone()[0]
+        self.assertEqual(used, 0)
 
     def test_warning_after_10_minutes(self):
         self.now = datetime(2026, 12, 11, 7, 11, tzinfo=timezone.utc)  # 10:11
