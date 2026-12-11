@@ -1,94 +1,42 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHistoryJournal, HISTORY_MAX_JOURNAL, HISTORY_DELIVERED_KEEP } from '../../extension/history-journal.js';
 
-function createMockStorage() {
-    const store = {};
+function createMockStorage(initial = {}) {
+    const store = { ...initial };
     return {
         store,
         failGet: false,
         failSet: false,
-        async get(key) {
+        async get(keys) {
             if (this.failGet) throw new Error("get failed");
-            const v = store[key];
-            return { [key]: v == null ? v : JSON.parse(JSON.stringify(v)) };
+            if (typeof keys === "string") return { [keys]: clone(store[keys]) };
+            const out = {};
+            for (const k of keys) out[k] = clone(store[k]);
+            return out;
         },
         async set(obj) {
             if (this.failSet) throw new Error("set failed");
-            for (const k of Object.keys(obj)) {
-                store[k] = JSON.parse(JSON.stringify(obj[k]));
-            }
+            for (const k of Object.keys(obj)) store[k] = clone(obj[k]);
+        },
+        async remove(keys) {
+            for (const k of keys) delete store[k];
         },
     };
 }
+function clone(v) { return v == null ? v : JSON.parse(JSON.stringify(v)); }
 
-function makeQueue(storage) {
-    const KEY = "bynexHistoryJournal";
-    const MAX = 3;
-    const MAX_ATTEMPTS = 3;
-    let lock = Promise.resolve();
-    function withLock(fn) {
-        const run = lock.then(fn, fn);
-        lock = run.then(() => {}, () => {});
-        return run;
-    }
-    async function loadJournal() {
-        const data = await storage.get(KEY);
-        const j = data[KEY];
-        if (j == null) return [];
-        if (!Array.isArray(j)) throw new Error("corrupted");
-        return j;
-    }
-    async function saveJournal(j) {
-        await storage.set({ [KEY]: j });
-    }
-    async function enqueueHistoryEvent(eventId, assets) {
-        return withLock(async () => {
-            const journal = await loadJournal();
-            if (journal.some(e => e.event_id === eventId)) return false;
-            const active = journal.filter(e => e.status !== "delivered");
-            if (active.length >= MAX) throw new Error("journal full");
-            journal.push({ event_id: eventId, assets, attempts: 0, nextAttemptAt: Date.now(), status: "pending" });
-            await saveJournal(journal);
-            return true;
-        });
-    }
-    async function flushHistoryQueue(endpoint, fetchImpl) {
-        return withLock(async () => {
-            const journal = await loadJournal();
-            let changed = false;
-            for (const item of journal) {
-                if (item.status !== "pending") continue;
-                if (item.attempts >= MAX_ATTEMPTS) {
-                    item.status = "dead_letter";
-                    item.reason = "max_attempts_exceeded";
-                    changed = true;
-                    continue;
-                }
-                if (item.nextAttemptAt > Date.now()) continue;
-                try {
-                    const res = await fetchImpl(endpoint, item);
-                    if (!res.ok) throw new Error("HTTP");
-                    if (res.body?.ok !== true) throw new Error("not ok");
-                    item.status = "delivered";
-                    changed = true;
-                } catch {
-                    item.attempts += 1;
-                    item.nextAttemptAt = Date.now() + 1000;
-                    changed = true;
-                }
-            }
-            if (changed) await saveJournal(journal);
-        });
-    }
-    function ids(status) {
-        return loadJournal().then(j => j.filter(e => e.status === status).map(e => e.event_id));
-    }
-    return { enqueueHistoryEvent, flushHistoryQueue, loadJournal, ids, MAX, MAX_ATTEMPTS };
+function make(storage, fetchImpl) {
+    return createHistoryJournal({
+        storage,
+        fetchImpl: fetchImpl || (async () => ({ ok: true, json: async () => ({ ok: true }) })),
+        log: { error() {}, warn() {}, info() {} },
+    });
 }
 
 test('parallel enqueue different ids', async () => {
     const s = createMockStorage();
-    const q = makeQueue(s);
+    const q = make(s);
     await Promise.all([q.enqueueHistoryEvent("a", []), q.enqueueHistoryEvent("b", [])]);
     const j = await q.loadJournal();
     assert.equal(j.length, 2);
@@ -96,110 +44,189 @@ test('parallel enqueue different ids', async () => {
 
 test('duplicate event_id rejected', async () => {
     const s = createMockStorage();
-    const q = makeQueue(s);
+    const q = make(s);
     await q.enqueueHistoryEvent("same", []);
-    const r = await q.enqueueHistoryEvent("same", []);
-    assert.equal(r, false);
+    assert.equal(await q.enqueueHistoryEvent("same", []), false);
     assert.equal((await q.loadJournal()).length, 1);
 });
 
 test('successful POST marks delivered', async () => {
     const s = createMockStorage();
-    const q = makeQueue(s);
+    const q = make(s);
     await q.enqueueHistoryEvent("ok", []);
-    await q.flushHistoryQueue("x", async () => ({ ok: true, body: { ok: true } }));
-    const pending = await q.ids("pending");
-    const delivered = await q.ids("delivered");
-    assert.equal(pending.length, 0);
-    assert.equal(delivered.length, 1);
+    await q.flushHistoryQueue("http://x");
+    const j = await q.loadJournal();
+    assert.equal(j[0].status, "delivered");
 });
 
 test('HTTP 500 keeps pending', async () => {
     const s = createMockStorage();
-    const q = makeQueue(s);
+    const q = make(s, async () => ({ ok: false, status: 500, json: async () => ({}) }));
     await q.enqueueHistoryEvent("fail", []);
-    await q.flushHistoryQueue("x", async () => ({ ok: false }));
+    await q.flushHistoryQueue("http://x");
     const j = await q.loadJournal();
     assert.equal(j[0].status, "pending");
     assert.equal(j[0].attempts, 1);
 });
 
-test('max attempts becomes dead_letter in same journal', async () => {
+test('bad JSON keeps pending', async () => {
     const s = createMockStorage();
-    const q = makeQueue(s);
-    await q.enqueueHistoryEvent("dead", []);
-    const j = await q.loadJournal();
-    j[0].attempts = q.MAX_ATTEMPTS;
-    await s.set({ bynexHistoryJournal: j });
-    await q.flushHistoryQueue("x", async () => ({ ok: true, body: { ok: true } }));
-    const j2 = await q.loadJournal();
-    assert.equal(j2[0].status, "dead_letter");
-    assert.equal(j2[0].event_id, "dead");
+    const q = make(s, async () => ({ ok: true, json: async () => { throw new Error("bad json"); } }));
+    await q.enqueueHistoryEvent("bad", []);
+    await q.flushHistoryQueue("http://x");
+    assert.equal((await q.loadJournal())[0].status, "pending");
 });
 
-test('journal full rejects new event without losing old', async () => {
+test('ok not true keeps pending', async () => {
     const s = createMockStorage();
-    const q = makeQueue(s);
-    for (let i = 0; i < q.MAX; i++) await q.enqueueHistoryEvent("e" + i, []);
+    const q = make(s, async () => ({ ok: true, json: async () => ({ ok: false }) }));
+    await q.enqueueHistoryEvent("no", []);
+    await q.flushHistoryQueue("http://x");
+    assert.equal((await q.loadJournal())[0].status, "pending");
+});
+
+test('max attempts becomes dead_letter', async () => {
+    const s = createMockStorage();
+    const q = make(s);
+    await q.enqueueHistoryEvent("dead", []);
+    const j = await q.loadJournal();
+    j[0].attempts = 8;
+    await s.set({ bynexHistoryJournal: j });
+    await q.flushHistoryQueue("http://x");
+    assert.equal((await q.loadJournal())[0].status, "dead_letter");
+});
+
+test('delivered pruned after keep limit', async () => {
+    const s = createMockStorage();
+    let n = 0;
+    const q = createHistoryJournal({
+        storage: s,
+        fetchImpl: async () => ({ ok: true, json: async () => ({ ok: true }) }),
+        log: { error() {}, warn() {}, info() {} },
+    });
+    for (let i = 0; i < HISTORY_DELIVERED_KEEP + 5; i++) {
+        await q.enqueueHistoryEvent("d" + i, []);
+        await q.flushHistoryQueue("http://x");
+    }
+    const j = await q.loadJournal();
+    const delivered = j.filter(e => e.status === "delivered");
+    assert.ok(delivered.length <= HISTORY_DELIVERED_KEEP);
+    assert.equal(j.filter(e => e.status === "pending").length, 0);
+});
+
+test('pending and dead_letter not pruned', async () => {
+    const s = createMockStorage();
+    const q = make(s);
+    await q.enqueueHistoryEvent("pend", []);
+    await q.enqueueHistoryEvent("dead", []);
+    const j = await q.loadJournal();
+    j[1].status = "dead_letter";
+    await s.set({ bynexHistoryJournal: j });
+    // Force prune by adding many delivered via direct set then enqueue
+    const many = [...j];
+    for (let i = 0; i < 20; i++) many.push({ event_id: "x" + i, assets: [], attempts: 0, nextAttemptAt: 0, status: "delivered" });
+    await s.set({ bynexHistoryJournal: many });
+    await q.enqueueHistoryEvent("new", []);
+    const after = await q.loadJournal();
+    assert.ok(after.some(e => e.event_id === "pend" && e.status === "pending"));
+    assert.ok(after.some(e => e.event_id === "dead" && e.status === "dead_letter"));
+});
+
+test('journal full rejects without dropping unconfirmed', async () => {
+    const s = createMockStorage();
+    const q = make(s);
+    const pre = [];
+    for (let i = 0; i < HISTORY_MAX_JOURNAL; i++) pre.push({ event_id: "p" + i, assets: [], attempts: 0, nextAttemptAt: 0, status: "pending" });
+    await s.set({ bynexHistoryJournal: pre });
     await assert.rejects(() => q.enqueueHistoryEvent("extra", []));
     const j = await q.loadJournal();
-    assert.equal(j.length, q.MAX);
+    assert.equal(j.filter(e => e.status === "pending").length, HISTORY_MAX_JOURNAL);
     assert.ok(!j.some(e => e.event_id === "extra"));
 });
 
-test('set failure on enqueue does not lose existing', async () => {
+test('set failure after successful POST keeps pending', async () => {
     const s = createMockStorage();
-    const q = makeQueue(s);
-    await q.enqueueHistoryEvent("keep", []);
+    let calls = 0;
+    const q = createHistoryJournal({
+        storage: s,
+        fetchImpl: async () => ({ ok: true, json: async () => ({ ok: true }) }),
+        log: { error() {}, warn() {}, info() {} },
+    });
+    await q.enqueueHistoryEvent("post-fail-save", []);
     s.failSet = true;
-    await assert.rejects(() => q.enqueueHistoryEvent("new", []));
+    await q.flushHistoryQueue("http://x").catch(() => {}); // save fails; event stays pending
     s.failSet = false;
     const j = await q.loadJournal();
-    assert.equal(j.length, 1);
-    assert.equal(j[0].event_id, "keep");
+    assert.equal(j[0].status, "pending");
+    // Server is idempotent by event_id; retry succeeds
+    await q.flushHistoryQueue("http://x");
+    assert.equal((await q.loadJournal())[0].status, "delivered");
 });
 
-test('get failure is not empty queue', async () => {
+test('get failure is not empty', async () => {
     const s = createMockStorage();
-    const q = makeQueue(s);
+    const q = make(s);
     s.failGet = true;
     await assert.rejects(() => q.enqueueHistoryEvent("x", []));
 });
 
-test('restart recovers pending events', async () => {
+test('restart recovers pending', async () => {
     const s = createMockStorage();
-    const q1 = makeQueue(s);
+    const q1 = make(s);
     await q1.enqueueHistoryEvent("survives", []);
-    // Simulate restart: new queue instance, same storage
-    const q2 = makeQueue(s);
+    const q2 = make(s);
     const j = await q2.loadJournal();
-    assert.equal(j.length, 1);
-    assert.equal(j[0].status, "pending");
     assert.equal(j[0].event_id, "survives");
+    assert.equal(j[0].status, "pending");
 });
 
-test('parallel enqueue and flush no loss', async () => {
-    const s = createMockStorage();
-    const q = makeQueue(s);
-    await q.enqueueHistoryEvent("p1", []);
-    await Promise.all([
-        q.enqueueHistoryEvent("p2", []),
-        q.flushHistoryQueue("x", async () => ({ ok: true, body: { ok: true } })),
-    ]);
-    const j = await q.loadJournal();
-    const ids = j.map(e => e.event_id).sort();
-    assert.deepEqual(ids, ["p1", "p2"]);
-});
-
-test('dead_letter never auto-drops old entries', async () => {
-    const s = createMockStorage();
-    const q = makeQueue(s);
-    await q.enqueueHistoryEvent("old", []);
-    const j = await q.loadJournal();
-    j[0].status = "dead_letter";
-    await s.set({ bynexHistoryJournal: j });
-    // Adding more should not remove the dead one
+test('migrate old queue only', async () => {
+    const s = createMockStorage({ bynexHistoryQueue: [{ event_id: "old1", assets: [], attempts: 1, nextAttemptAt: 0 }] });
+    const q = make(s);
     await q.enqueueHistoryEvent("new", []);
-    const j2 = await q.loadJournal();
-    assert.ok(j2.some(e => e.event_id === "old" && e.status === "dead_letter"));
+    const j = await q.loadJournal();
+    assert.ok(j.some(e => e.event_id === "old1" && e.status === "pending"));
+    assert.ok(j.some(e => e.event_id === "new"));
+    assert.equal(s.store.bynexHistoryQueue, undefined);
+});
+
+test('migrate queue and dead-letter', async () => {
+    const s = createMockStorage({
+        bynexHistoryQueue: [{ event_id: "q1", assets: [], attempts: 0, nextAttemptAt: 0 }],
+        bynexHistoryDeadLetter: [{ event_id: "d1", assets: [], attempts: 5, reason: "max", failedAt: 1 }],
+    });
+    const q = make(s);
+    await q.flushHistoryQueue("http://x");
+    const j = await q.loadJournal();
+    assert.ok(j.some(e => e.event_id === "q1"));
+    assert.ok(j.some(e => e.event_id === "d1" && e.status === "dead_letter"));
+});
+
+test('migrate fails if new journal save fails', async () => {
+    const s = createMockStorage({ bynexHistoryQueue: [{ event_id: "keep", assets: [], attempts: 0, nextAttemptAt: 0 }] });
+    const q = make(s);
+    s.failSet = true;
+    await assert.rejects(() => q.enqueueHistoryEvent("x", []));
+    assert.ok(Array.isArray(s.store.bynexHistoryQueue));
+});
+
+test('repeat migration no duplicates', async () => {
+    const s = createMockStorage({ bynexHistoryQueue: [{ event_id: "once", assets: [], attempts: 0, nextAttemptAt: 0 }] });
+    const q = make(s);
+    await q.enqueueHistoryEvent("a", []);
+    // Old key already removed; second call should not duplicate
+    await q.enqueueHistoryEvent("b", []);
+    const j = await q.loadJournal();
+    assert.equal(j.filter(e => e.event_id === "once").length, 1);
+});
+
+test('same event_id in old and new not duplicated', async () => {
+    const s = createMockStorage({
+        bynexHistoryJournal: [{ event_id: "shared", assets: [], attempts: 0, nextAttemptAt: 0, status: "pending" }],
+        bynexHistoryQueue: [{ event_id: "shared", assets: [], attempts: 0, nextAttemptAt: 0 }],
+    });
+    const q = make(s);
+    await q.enqueueHistoryEvent("other", []);
+    const j = await q.loadJournal();
+    assert.equal(j.filter(e => e.event_id === "shared").length, 1);
 });

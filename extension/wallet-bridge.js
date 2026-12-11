@@ -1,3 +1,5 @@
+    import { createHistoryJournal } from "./history-journal.js";
+
 (() => {
     "use strict";
 
@@ -18,110 +20,13 @@
     let startRequestId = 0;
 
 
-    // Single journal: one key, status field. No cross-key transfer races.
-    const HISTORY_JOURNAL_KEY = "bynexHistoryJournal";
-    const HISTORY_MAX_JOURNAL = 80;
-    const HISTORY_MAX_ATTEMPTS = 8;
-
-    let historyQueueLock = Promise.resolve();
-    function withHistoryQueueLock(fn) {
-        const run = historyQueueLock.then(fn, fn);
-        historyQueueLock = run.then(() => {}, () => {});
-        return run;
-    }
-
-    async function loadJournal() {
-        const data = await chrome.storage.local.get(HISTORY_JOURNAL_KEY);
-        const j = data[HISTORY_JOURNAL_KEY];
-        if (j == null) return [];
-        if (!Array.isArray(j)) throw new Error("history journal corrupted");
-        return j;
-    }
-
-    async function saveJournal(journal) {
-        await chrome.storage.local.set({ [HISTORY_JOURNAL_KEY]: journal });
-        return true;
-    }
-
-    async function enqueueHistoryEvent(eventId, assets) {
-        return withHistoryQueueLock(async () => {
-            const journal = await loadJournal();
-            if (journal.some(e => e.event_id === eventId)) return false;
-            // Capacity: count only non-delivered entries
-            const active = journal.filter(e => e.status !== "delivered");
-            if (active.length >= HISTORY_MAX_JOURNAL) {
-                console.error("[BYNEX Monitor] История: журнал заполнен, событие отклонено", eventId);
-                throw new Error("journal full");
-            }
-            journal.push({
-                event_id: eventId,
-                assets,
-                attempts: 0,
-                nextAttemptAt: Date.now(),
-                status: "pending"
-            });
-            await saveJournal(journal);
-            return true;
-        });
-    }
-
-    async function flushHistoryQueue(historyEndpoint) {
-        return withHistoryQueueLock(async () => {
-            let journal;
-            try {
-                journal = await loadJournal();
-            } catch (e) {
-                console.error("[BYNEX Monitor] История: ошибка чтения журнала", e.message);
-                return;
-            }
-            const now = Date.now();
-            let changed = false;
-            for (const item of journal) {
-                if (item.status !== "pending") continue;
-                if (item.attempts >= HISTORY_MAX_ATTEMPTS) {
-                    item.status = "dead_letter";
-                    item.reason = "max_attempts_exceeded";
-                    item.failedAt = now;
-                    changed = true;
-                    console.warn("[BYNEX Monitor] История: dead-letter", item.event_id);
-                    continue;
-                }
-                if (item.nextAttemptAt > now) continue;
-                try {
-                    const res = await fetch(historyEndpoint.toString(), {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ event_id: item.event_id, assets: item.assets }),
-                        cache: "no-store",
-                        credentials: "omit"
-                    });
-                    if (!res.ok) throw new Error("HTTP " + res.status);
-                    const body = await res.json();
-                    if (body?.ok !== true) throw new Error("ok !== true");
-                    item.status = "delivered";
-                    changed = true;
-                } catch (err) {
-                    item.attempts += 1;
-                    item.nextAttemptAt = Date.now() + Math.min(300000, 2000 * Math.pow(2, item.attempts));
-                    changed = true;
-                    console.warn("[BYNEX Monitor] История: повтор", item.event_id, err.message);
-                }
-            }
-            if (changed) {
-                await saveJournal(journal);
-            }
-        });
-    }
-
-    // Compatibility aliases used by older call sites / tests
-    async function loadHistoryQueue() {
-        const j = await loadJournal();
-        return j.filter(e => e.status === "pending");
-    }
-    async function loadDeadLetter() {
-        const j = await loadJournal();
-        return j.filter(e => e.status === "dead_letter");
-    }
+    const historyJournal = createHistoryJournal({
+        storage: chrome.storage.local,
+        fetchImpl: fetch,
+        log: console
+    });
+    const enqueueHistoryEvent = historyJournal.enqueueHistoryEvent;
+    const flushHistoryQueue = historyJournal.flushHistoryQueue;
 
     function log(...args) {
         console.info("[BYNEX Monitor]", ...args);

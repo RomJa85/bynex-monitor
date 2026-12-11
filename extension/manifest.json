@@ -27,6 +27,7 @@
       "js": [
         "wallet-bridge.js"
       ],
+      "type": "module",
       "run_at": "document_idle"
     }
   ]
