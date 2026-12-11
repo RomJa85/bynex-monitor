@@ -108,3 +108,71 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return true;
     }
 });
+
+const ALLOWED_API_PATHS = new Set([
+    "/api/wallet-balance",
+    "/api/wallet-assets",
+    "/api/wallet-extended",
+    "/api/bynex-connection",
+    "/api/orders/snapshot",
+    "/api/orders/transactions",
+]);
+
+function resolveApiUrl(apiUrl, path) {
+    const base = new URL(apiUrl);
+    if (!base.pathname.endsWith("/api/wallet-balance")) {
+        throw new Error("invalid apiUrl");
+    }
+    base.pathname = base.pathname.replace(/\/api\/wallet-balance$/, path);
+    base.search = "";
+    base.hash = "";
+    return base.toString();
+}
+
+async function proxyLocalApi(path, body) {
+    const settings = await getSettings();
+    if (!settings.enabled) {
+        return { ok: false, error: "disabled" };
+    }
+    if (!ALLOWED_API_PATHS.has(path)) {
+        return { ok: false, error: "path not allowed" };
+    }
+    if (!settings.apiUrl) {
+        return { ok: false, error: "apiUrl missing" };
+    }
+    let url;
+    try {
+        url = resolveApiUrl(settings.apiUrl, path);
+    } catch (e) {
+        return { ok: false, error: e.message };
+    }
+    try {
+        const response = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body == null ? {} : body),
+            cache: "no-store",
+            credentials: "omit",
+        });
+        let payload = null;
+        try {
+            payload = await response.json();
+        } catch {
+            payload = null;
+        }
+        return { ok: response.ok, status: response.status, body: payload };
+    } catch (e) {
+        return { ok: false, error: e.message || "network" };
+    }
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (!message || message.type !== "BYNEX_API") return;
+    if (!sender || !sender.tab || !sender.tab.url || !sender.tab.url.startsWith("https://bynex.io/")) {
+        sendResponse({ ok: false, error: "origin" });
+        return;
+    }
+    proxyLocalApi(message.path, message.body).then(sendResponse);
+    return true;
+});
+

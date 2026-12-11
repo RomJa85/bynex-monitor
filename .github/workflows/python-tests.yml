@@ -35,7 +35,7 @@ jobs:
         run: python -m unittest discover -s tests -v
 
       - name: Run JS queue tests
-        run: node --test tests/js/wallet-bridge-queue.test.mjs
+        run: node --test tests/js/wallet-bridge-queue.test.mjs tests/js/classic-journal.test.mjs tests/js/service-worker-proxy.test.mjs
 
       - name: Verify classic content script build
         run: |

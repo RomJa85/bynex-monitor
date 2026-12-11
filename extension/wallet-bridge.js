@@ -20,11 +20,46 @@
 
     const historyJournal = globalThis.BynexHistoryJournal.createHistoryJournal({
         storage: chrome.storage.local,
-        fetchImpl: fetch,
+        fetchImpl: async (_url, options) => {
+            const payload = options && options.body ? JSON.parse(options.body) : {};
+            const result = await localApi("/api/wallet-extended", payload);
+            if (result.error && !result.status) throw new Error(result.error);
+            return {
+                ok: !!result.ok,
+                status: result.status || 0,
+                json: async () => result.body
+            };
+        },
         log: console
     });
     const enqueueHistoryEvent = historyJournal.enqueueHistoryEvent;
     const flushHistoryQueue = historyJournal.flushHistoryQueue;
+
+    async function localApi(path, body) {
+        try {
+            const result = await chrome.runtime.sendMessage({
+                type: "BYNEX_API",
+                path,
+                body
+            });
+            return result || { ok: false, error: "no response" };
+        } catch (e) {
+            return { ok: false, error: e.message || "sendMessage failed" };
+        }
+    }
+
+    async function localFetchLike(path, body) {
+        const result = await localApi(path, body);
+        if (result.error && !result.status) {
+            throw new Error(result.error);
+        }
+        return {
+            ok: !!result.ok,
+            status: result.status || 0,
+            json: async () => result.body
+        };
+    }
+
 
     function log(...args) {
         console.info("[BYNEX Monitor]", ...args);
@@ -36,14 +71,7 @@
         try {
             const endpoint = new URL(activeInstance.apiUrl);
             if (!endpoint.pathname.endsWith("/api/wallet-balance")) return;
-            endpoint.pathname = endpoint.pathname.slice(0, -"/api/wallet-balance".length) + "/api/bynex-connection";
-            await fetch(endpoint.toString(), {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(details),
-                cache: "no-store",
-                credentials: "omit"
-            });
+            await localApi("/api/bynex-connection", details);
         } catch (error) {
             console.warn("[BYNEX Monitor] Не удалось передать диагностику связи:", error.message);
         }
@@ -199,13 +227,7 @@
             // Continue with existing nonzero assets upload
             const assets = nonzeroAssets;
 
-            const upload = await fetch(assetsEndpoint.toString(), {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ assets }),
-                cache: "no-store",
-                credentials: "omit"
-            });
+            const upload = await localFetchLike("/api/wallet-assets", { assets });
             if (!upload.ok) throw new Error("HTTP " + upload.status);
             const result = await upload.json();
             if (result?.ok !== true || !Array.isArray(result.wallet_assets?.assets)) {
@@ -245,13 +267,7 @@
 
         activeInstance.sending = true;
         try {
-            const response = await fetch(apiUrl, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(current),
-                cache: "no-store",
-                credentials: "omit"
-            });
+            const response = await localFetchLike("/api/wallet-balance", current);
 
             if (!response.ok) throw new Error("HTTP " + response.status);
             const result = await response.json();
@@ -371,13 +387,7 @@
                 date: item.date ?? null
             };
         });
-        const upload = await fetch(endpoint, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ order_id: String(orderId), transactions: normalized }),
-            cache: "no-store",
-            credentials: "omit"
-        });
+        const upload = await localFetchLike("/api/orders/transactions", { order_id: String(orderId), transactions: normalized });
         if (!upload.ok) throw new Error("Не удалось передать итог ордера: HTTP " + upload.status);
         const uploadResult = await upload.json();
         if (!uploadResult || uploadResult.ok !== true || uploadResult.processed !== true) {
@@ -445,13 +455,7 @@
                 /\/api\/wallet-balance$/,
                 "/api/orders/snapshot"
             );
-            const snapshotResponse = await fetch(snapshotEndpoint.toString(), {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ orders }),
-                cache: "no-store",
-                credentials: "omit"
-            });
+            const snapshotResponse = await localFetchLike("/api/orders/snapshot", { orders });
             if (!snapshotResponse.ok) throw new Error("Передача списка ордеров: HTTP " + snapshotResponse.status);
             const snapshot = await snapshotResponse.json();
 
