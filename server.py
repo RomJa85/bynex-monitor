@@ -23,6 +23,27 @@ from urllib.request import Request, urlopen
 API_BASE = "https://bynex.io/trading/ru/api/symbolOrderBook/pair/"
 GITHUB_ORIGIN = "https://romja85.github.io"
 BYNEX_ORIGIN = "https://bynex.io"
+# Exact Chrome Extension origin. Override with BYNEX_EXTENSION_ORIGIN if the
+# unpacked extension id changes. Never accept arbitrary chrome-extension://.
+EXTENSION_ORIGIN = os.environ.get(
+    "BYNEX_EXTENSION_ORIGIN",
+    "chrome-extension://ednebdllceoienjfpljalcaehhlhnhii",
+)
+WALLET_API_PATHS = (
+    "/api/wallet-balance",
+    "/api/wallet-assets",
+    "/api/wallet-extended",
+    "/api/bynex-connection",
+    "/api/orders/snapshot",
+    "/api/orders/transactions",
+)
+
+
+def wallet_origin_allowed(origin, path):
+    """BYNEX page or the configured extension, only on the six wallet routes."""
+    if path not in WALLET_API_PATHS:
+        return False
+    return origin in (BYNEX_ORIGIN, EXTENSION_ORIGIN)
 HOST = "127.0.0.1"
 PORT = 8000
 
@@ -1675,17 +1696,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 origin == "http://127.0.0.1:8000"
                 and path == "/api/diagnostics/events"
             )
-            or (
-                origin == BYNEX_ORIGIN
-                and path in (
-                    "/api/wallet-balance",
-                    "/api/wallet-assets",
-                    "/api/wallet-extended",
-                    "/api/bynex-connection",
-                    "/api/orders/snapshot",
-                    "/api/orders/transactions",
-                )
-            )
+            or wallet_origin_allowed(origin, path)
         )
         if origin_allowed:
             self.send_header("Access-Control-Allow-Origin", origin)
@@ -1735,17 +1746,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 parsed.path == "/api/diagnostics/events"
                 and origin == "http://127.0.0.1:8000"
             )
-            or (
-                parsed.path in (
-                    "/api/wallet-balance",
-                    "/api/wallet-assets",
-                    "/api/wallet-extended",
-                    "/api/bynex-connection",
-                    "/api/orders/snapshot",
-                    "/api/orders/transactions",
-                )
-                and origin == BYNEX_ORIGIN
-            )
+            or wallet_origin_allowed(origin, parsed.path)
         )
         if not origin_allowed:
             self.send_error(403, "Origin not allowed")
@@ -2282,7 +2283,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             return
 
         if parsed.path == "/api/orders/snapshot":
-            if self.headers.get("Origin") != BYNEX_ORIGIN:
+            if not wallet_origin_allowed(self.headers.get("Origin"), parsed.path):
                 self.send_json(403, {"error": "Origin not allowed"})
                 return
             try:
@@ -2302,7 +2303,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             return
 
         if parsed.path == "/api/orders/transactions":
-            if self.headers.get("Origin") != BYNEX_ORIGIN:
+            if not wallet_origin_allowed(self.headers.get("Origin"), parsed.path):
                 self.send_json(403, {"error": "Origin not allowed"})
                 return
             try:
@@ -2326,7 +2327,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             return
 
         if parsed.path == "/api/wallet-balance":
-            if self.headers.get("Origin") != BYNEX_ORIGIN:
+            if not wallet_origin_allowed(self.headers.get("Origin"), parsed.path):
                 self.send_json(403, {"error": "Origin not allowed"})
                 return
 
@@ -2369,7 +2370,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             return
 
         if parsed.path == "/api/bynex-connection":
-            if self.headers.get("Origin") != BYNEX_ORIGIN:
+            if not wallet_origin_allowed(self.headers.get("Origin"), parsed.path):
                 self.send_json(403, {"error": "Origin not allowed"})
                 return
             try:
@@ -2406,7 +2407,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             return
 
         if parsed.path == "/api/wallet-assets":
-            if self.headers.get("Origin") != BYNEX_ORIGIN:
+            if not wallet_origin_allowed(self.headers.get("Origin"), parsed.path):
                 self.send_json(403, {"error": "Origin not allowed"})
                 return
 
@@ -2466,7 +2467,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             return
 
         if parsed.path == "/api/wallet-extended":
-            if self.headers.get("Origin") != BYNEX_ORIGIN:
+            if not wallet_origin_allowed(self.headers.get("Origin"), parsed.path):
                 self.send_json(403, {"error": "Origin not allowed"})
                 return
             try:
