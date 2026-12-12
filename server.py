@@ -11,6 +11,7 @@ import time
 from diagnostic_events import DiagnosticEventStore
 from diagnostic_journal import DiagnosticJournal
 from balance_history import BalanceHistory
+from admin_settings import DEFAULT_SETTINGS, load_settings, save_settings
 from collections import defaultdict, deque
 from contextlib import closing
 from datetime import datetime, timezone, timedelta
@@ -92,6 +93,7 @@ atomic_write_lock = threading.Lock()
 # Сериализует получение snapshot и запись состояния ордеров.
 orders_state_persist_lock = threading.Lock()
 config = None
+admin_settings = None
 fired_state = {}
 status_state = {}
 wallet_balance_state = {
@@ -1697,6 +1699,10 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 and path == "/api/diagnostics/events"
             )
             or wallet_origin_allowed(origin, path)
+            or (
+                origin == EXTENSION_ORIGIN
+                and path == "/api/bridge-config"
+            )
         )
         if origin_allowed:
             self.send_header("Access-Control-Allow-Origin", origin)
@@ -1735,6 +1741,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             "/api/arbitrage/history/export",
             "/api/arbitrage/calculate",
             "/api/diagnostics/events",
+            "/api/bridge-config",
         )
         if parsed.path not in allowed_paths:
             self.send_error(404, "Not found")
@@ -1747,6 +1754,10 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 and origin == "http://127.0.0.1:8000"
             )
             or wallet_origin_allowed(origin, parsed.path)
+            or (
+                parsed.path == "/api/bridge-config"
+                and origin == EXTENSION_ORIGIN
+            )
         )
         if not origin_allowed:
             self.send_error(403, "Origin not allowed")
@@ -2112,6 +2123,21 @@ class BynexHandler(SimpleHTTPRequestHandler):
             self.send_json(200, {
                 "events": events,
                 "count": len(events)
+            })
+            return
+
+        if parsed.path == "/api/bridge-config":
+            if self.headers.get("Origin") != EXTENSION_ORIGIN:
+                self.send_error(403, "Origin not allowed")
+                return
+            try:
+                current_settings, _ = load_settings()
+            except ValueError as error:
+                print("ADMIN SETTINGS: {}".format(error))
+                current_settings = DEFAULT_SETTINGS
+            self.send_json(200, {
+                "revision": current_settings["revision"],
+                "settings": current_settings["bridge"],
             })
             return
 
@@ -2526,11 +2552,18 @@ class BynexHandler(SimpleHTTPRequestHandler):
 
 
 def main():
-    global config, fired_state, monitor_thread
+    global config, fired_state, monitor_thread, admin_settings
 
     stop_event.clear()
     wake_event.clear()
     init_arbitrage_history_db()
+    try:
+        admin_settings, settings_file_exists = load_settings()
+        if not settings_file_exists:
+            admin_settings = save_settings(admin_settings)
+    except ValueError as error:
+        print("WARNING: {}. Используются безопасные значения по умолчанию.".format(error))
+        admin_settings = DEFAULT_SETTINGS
     config = validate_config(read_json(CONFIG_FILE, DEFAULT_CONFIG))
     if not os.path.exists(CONFIG_FILE):
         atomic_write_json(CONFIG_FILE, config)
@@ -2561,6 +2594,8 @@ def main():
     print("Open http://127.0.0.1:8000/bynex_monitor.html")
     print("GitHub Pages origin:", GITHUB_ORIGIN)
     print("API config: POST /api/config без пароля; revision conflict protection включена.")
+    print("Bridge config: GET /api/bridge-config (только для установленного расширения).")
+    print("Административные настройки: setup.py → меню администрирования.")
     print("Диагностика фонового цикла: GET /api/status")
     print("Press Ctrl+C to stop")
     try:
