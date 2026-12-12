@@ -73,7 +73,9 @@ async function refreshBridgeConfig() {
         const payload = validateBridgeConfig(await response.json());
         const latest = await getSettings();
         if (!latest.enabled || latest.apiUrl !== current.apiUrl) return false;
-        await chrome.storage.local.set({ bridgeConfig: payload });
+        if (latest.bridgeConfig?.revision !== payload.revision) {
+            await chrome.storage.local.set({ bridgeConfig: payload });
+        }
         await ensureReloadAlarm(payload.settings.reload_interval_minutes);
         await ensureConfigAlarm(payload.settings.config_poll_interval_ms);
         return true;
