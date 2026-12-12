@@ -8,11 +8,18 @@
         '[data-testid="wallets.page_app-drop_currencylabel_wallet_currency_id"] app-drop-label';
 
     const ALLOWED_CURRENCIES = new Set(["BYN", "USD", "BTC"]);
-    const MUTATION_DEBOUNCE_MS = 250;
-    const SESSION_ACTIVITY_BASE_MS = 45_000;
-    const SESSION_ACTIVITY_RANDOM_MS = 15_000;
-    const DOM_RETRY_MS = 1_000;
-    const DOM_RETRY_LIMIT = 60;
+    const DEFAULT_BRIDGE_CONFIG = {
+        mutation_debounce_ms: 250,
+        session_activity_base_ms: 45000,
+        session_activity_random_ms: 15000,
+        dom_retry_ms: 1000,
+        dom_retry_limit: 60,
+        connection_heartbeat_ms: 15000,
+        extended_balances_interval_ms: 60000,
+        orders_interval_ms: 12000,
+        reload_interval_minutes: 10,
+        config_poll_interval_ms: 60000
+    };
 
     let instance = null;
     let startRequestId = 0;
@@ -294,7 +301,7 @@
             if (!instance || instance.stopped) return;
             instance.debounceTimer = null;
             sendWalletBalance();
-        }, MUTATION_DEBOUNCE_MS);
+        }, instance.config.mutation_debounce_ms);
     }
 
     function dispatchSessionActivity() {
@@ -311,8 +318,8 @@
             log("Событие активности отправлено.");
         }
 
-        const delay = SESSION_ACTIVITY_BASE_MS +
-            Math.floor(Math.random() * SESSION_ACTIVITY_RANDOM_MS) + 1;
+        const delay = instance.config.session_activity_base_ms +
+            Math.floor(Math.random() * instance.config.session_activity_random_ms) + 1;
         instance.sessionActivityTimer = setTimeout(dispatchSessionActivity, delay);
     }
 
@@ -488,13 +495,13 @@
         const currencyElement = document.querySelector(CURRENCY_SELECTOR);
 
         if (!balanceElement || !currencyElement) {
-            if (attempt >= DOM_RETRY_LIMIT) {
-                console.error("[BYNEX Monitor] Не найдены элементы кошелька за 60 секунд.");
+            if (attempt >= instance.config.dom_retry_limit) {
+                console.error("[BYNEX Monitor] Не найдены элементы кошелька после " + instance.config.dom_retry_limit + " попыток.");
                 return;
             }
             instance.domRetryTimer = setTimeout(
                 () => startWhenDomReady(settings, attempt + 1),
-                DOM_RETRY_MS
+                instance.config.dom_retry_ms
             );
             return;
         }
@@ -514,20 +521,26 @@
         sendConnectionDiagnostic({ page_present: true, auth_state: "checking" });
         instance.connectionHeartbeatTimer = setInterval(() => {
             sendConnectionDiagnostic({ page_present: true });
-        }, 15_000);
+        }, instance.config.connection_heartbeat_ms);
         sendExtendedBalances();
-        instance.extendedBalancesTimer = setInterval(sendExtendedBalances, 60_000);
+        instance.extendedBalancesTimer = setInterval(
+            sendExtendedBalances, instance.config.extended_balances_interval_ms
+        );
         pollOrders();
-        instance.ordersTimer = setInterval(pollOrders, 12_000);
+        instance.ordersTimer = setInterval(
+            pollOrders, instance.config.orders_interval_ms
+        );
 
-        log("Bridge запущен. Перезагрузка страницы — каждые 10 минут.");
+        log("Bridge запущен. Перезагрузка страницы — каждые " +
+            instance.config.reload_interval_minutes + " минут.");
     }
 
     async function startBridge() {
         const requestId = ++startRequestId;
         const settings = await chrome.storage.local.get({
             enabled: false,
-            apiUrl: ""
+            apiUrl: "",
+            bridgeConfig: null
         });
         if (requestId !== startRequestId) return;
         if (!settings.enabled) {
@@ -536,8 +549,15 @@
         }
 
         stopBridge();
+        const suppliedConfig = settings.bridgeConfig?.settings || {};
+        const bridgeConfig = { ...DEFAULT_BRIDGE_CONFIG };
+        for (const key of Object.keys(DEFAULT_BRIDGE_CONFIG)) {
+            const value = suppliedConfig[key];
+            if (Number.isInteger(value)) bridgeConfig[key] = value;
+        }
         instance = {
             stopped: false,
+            config: bridgeConfig,
             apiUrl: settings.apiUrl || "",
             sending: false,
             lastSignature: null,
@@ -559,6 +579,7 @@
     chrome.runtime.onMessage.addListener(message => {
         if (message?.type === "BYNEX_START") startBridge();
         if (message?.type === "BYNEX_STOP") stopBridge();
+        if (message?.type === "BYNEX_CONFIG_UPDATED") startBridge();
     });
 
     // Защита от повторного исполнения скрипта в одном документе.
