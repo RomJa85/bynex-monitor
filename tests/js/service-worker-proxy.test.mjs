@@ -60,3 +60,12 @@ test('resolveApiUrl builds allowed routes only from stored apiUrl', () => {
     );
     assert.throws(() => resolveApiUrl('https://evil.example/steal', '/api/wallet-extended'));
 });
+
+test('service worker fetches, validates and caches server-managed Bridge settings', () => {
+    assert.match(sw, /\/api\/bridge-config/);
+    assert.match(sw, /validateBridgeConfig/);
+    assert.match(sw, /chrome\.storage\.local\.set\(\{ bridgeConfig: payload \}\)/);
+    assert.match(sw, /CONFIG_ALARM/);
+    assert.match(bridge, /BYNEX_CONFIG_UPDATED/);
+    assert.match(bridge, /instance\.config\.orders_interval_ms/);
+});
