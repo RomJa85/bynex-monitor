@@ -396,8 +396,11 @@ class BalanceHistory:
             self._mark_permanent_error(event["event_id"], exc)
             return False
         received = datetime.fromisoformat(event["received_at"])
+        # Persist the snapshot and consume its source event atomically. If the
+        # process stops or either write fails, SQLite rolls back both changes.
         with self._connect() as db:
             try:
+                db.execute("BEGIN IMMEDIATE")
                 db.execute(
                     """INSERT INTO balance_snapshots (
                         snapshot_date, scheduled_at, received_at, source_event_id,
@@ -417,10 +420,20 @@ class BalanceHistory:
                         json.dumps(event["assets"], ensure_ascii=False),
                     ),
                 )
+                updated = db.execute(
+                    """UPDATE events SET used=1
+                       WHERE event_id=? AND used=0 AND permanent_error IS NULL""",
+                    (event["event_id"],),
+                )
+                if updated.rowcount != 1:
+                    raise sqlite3.IntegrityError("Исходное событие уже использовано или отсутствует")
                 db.commit()
             except sqlite3.IntegrityError:
+                db.rollback()
                 return False
-        self._mark_event_used(event["event_id"])
+            except Exception:
+                db.rollback()
+                raise
         # Success notification (best-effort, with retry flag)
         self._send_success_notification(day, result, rate, rate_date, received, task)
         return True
