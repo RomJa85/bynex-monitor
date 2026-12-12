@@ -84,6 +84,14 @@ SETTING_DEFINITIONS = {
 def validate_settings(candidate):
     if not isinstance(candidate, dict):
         raise ValueError("Конфигурация должна быть объектом JSON.")
+    allowed_top_level = {"schema_version", "revision", "bridge"}
+    unknown_top_level = set(candidate) - allowed_top_level
+    if unknown_top_level:
+        raise ValueError("Неизвестные разделы конфигурации: " + ", ".join(sorted(unknown_top_level)))
+    schema_version = candidate.get("schema_version", 1)
+    if type(schema_version) is not int or schema_version != DEFAULT_SETTINGS["schema_version"]:
+        raise ValueError("Неподдерживаемая версия схемы административной конфигурации.")
+
     result = deepcopy(DEFAULT_SETTINGS)
     result["revision"] = candidate.get("revision", 0)
     if type(result["revision"]) is not int or result["revision"] < 0:
