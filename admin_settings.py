@@ -125,9 +125,17 @@ def load_settings():
         raise ValueError("Не удалось прочитать server_settings.json: {}".format(error)) from error
 
 
-def save_settings(candidate):
+def save_settings(candidate, allow_recovery=False):
     validated = validate_settings(candidate)
-    current, _ = load_settings() if os.path.exists(SETTINGS_FILE) else (deepcopy(DEFAULT_SETTINGS), False)
+    if os.path.exists(SETTINGS_FILE):
+        try:
+            current, _ = load_settings()
+        except ValueError:
+            if not allow_recovery:
+                raise
+            current = deepcopy(DEFAULT_SETTINGS)
+    else:
+        current = deepcopy(DEFAULT_SETTINGS)
     validated["revision"] = current["revision"] + 1
     temporary = SETTINGS_FILE + ".tmp"
     try:
