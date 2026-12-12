@@ -73,11 +73,14 @@ async function refreshBridgeConfig() {
         const payload = validateBridgeConfig(await response.json());
         const latest = await getSettings();
         if (!latest.enabled || latest.apiUrl !== current.apiUrl) return false;
-        if (latest.bridgeConfig?.revision !== payload.revision) {
+        // Never let a delayed response replace a newer configuration already cached.
+        let effectiveConfig = latest.bridgeConfig;
+        if (!effectiveConfig || payload.revision > effectiveConfig.revision) {
             await chrome.storage.local.set({ bridgeConfig: payload });
+            effectiveConfig = payload;
         }
-        await ensureReloadAlarm(payload.settings.reload_interval_minutes);
-        await ensureConfigAlarm(payload.settings.config_poll_interval_ms);
+        await ensureReloadAlarm(effectiveConfig.settings.reload_interval_minutes);
+        await ensureConfigAlarm(effectiveConfig.settings.config_poll_interval_ms);
         return true;
     } catch (error) {
         console.warn("[BYNEX Monitor Bridge] Не удалось обновить административную конфигурацию; используется последняя сохранённая:", error.message);
