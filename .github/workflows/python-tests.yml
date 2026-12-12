@@ -43,6 +43,7 @@ jobs:
           git diff --exit-code -- extension/history-journal-classic.js
           node --check extension/history-journal-classic.js
           node --check extension/wallet-bridge.js
+          node --check extension/service-worker.js
           node --test tests/js/classic-journal.test.mjs
           python3 - << 'PY'
           import json
