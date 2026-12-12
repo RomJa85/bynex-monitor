@@ -152,7 +152,7 @@ def reset_settings():
         print("Сброс отменён.")
         return
     try:
-        saved = save_settings(DEFAULT_SETTINGS)
+        saved = save_settings(DEFAULT_SETTINGS, allow_recovery=True)
         print("Настройки сброшены. Версия конфигурации: {}.".format(saved["revision"]))
     except (OSError, ValueError) as error:
         print("Ошибка сохранения: {}".format(error))
