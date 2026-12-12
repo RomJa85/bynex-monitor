@@ -101,6 +101,14 @@ class ExtensionOriginTests(unittest.TestCase):
         other_extension_status, _ = self._get("/api/bridge-config", OTHER_EXT)
         self.assertEqual(other_extension_status, 403)
 
+    def test_bridge_config_returns_503_when_admin_settings_are_invalid(self):
+        with unittest.mock.patch.object(
+            server, "load_settings", side_effect=ValueError("corrupt settings")
+        ):
+            status, body = self._get("/api/bridge-config", EXTENSION)
+        self.assertEqual(status, 503)
+        self.assertIn(b"configuration is unavailable", body.lower())
+
     def test_options_bridge_config_extension_origin(self):
         status, headers = self._options("/api/bridge-config", EXTENSION)
         self.assertEqual(status, 204)
