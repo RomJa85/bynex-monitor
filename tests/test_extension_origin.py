@@ -4,6 +4,7 @@ import unittest
 from http.server import ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from unittest.mock import patch
 
 import server
 
@@ -102,7 +103,7 @@ class ExtensionOriginTests(unittest.TestCase):
         self.assertEqual(other_extension_status, 403)
 
     def test_bridge_config_returns_503_when_admin_settings_are_invalid(self):
-        with unittest.mock.patch.object(
+        with patch.object(
             server, "load_settings", side_effect=ValueError("corrupt settings")
         ):
             status, body = self._get("/api/bridge-config", EXTENSION)
