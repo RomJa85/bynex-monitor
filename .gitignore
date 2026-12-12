@@ -9,3 +9,5 @@ arbitrage_history.db
 arbitrage_history.db-wal
 arbitrage_history.db-shm
 arbitrage_history.db-journal
+server_settings.json
+server_settings.json.tmp
