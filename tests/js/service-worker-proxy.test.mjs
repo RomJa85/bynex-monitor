@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 
 const sw = readFileSync(new URL('../../extension/service-worker.js', import.meta.url), 'utf8');
 const bridge = readFileSync(new URL('../../extension/wallet-bridge.js', import.meta.url), 'utf8');
@@ -68,4 +69,113 @@ test('service worker fetches, validates and caches server-managed Bridge setting
     assert.match(sw, /CONFIG_ALARM/);
     assert.match(bridge, /BYNEX_CONFIG_UPDATED/);
     assert.match(bridge, /instance\.config\.orders_interval_ms/);
+});
+
+
+function createServiceWorkerHarness({ storedConfig, fetchResponse }) {
+    const stored = {
+        enabled: true,
+        apiUrl: 'https://monitor.example/api/wallet-balance',
+        bridgeConfig: storedConfig,
+    };
+    const listeners = {};
+    const chrome = {
+        storage: {
+            local: {
+                async get(defaults) { return { ...defaults, ...stored }; },
+                async set(values) { Object.assign(stored, values); },
+            },
+            onChanged: { addListener() {} },
+        },
+        runtime: {
+            onInstalled: { addListener() {} },
+            onStartup: { addListener() {} },
+            onMessage: { addListener() {} },
+        },
+        alarms: {
+            onAlarm: { addListener() {} },
+            async get() { return null; },
+            async clear() {},
+            create() {},
+        },
+        tabs: {
+            async query() { return []; },
+            async sendMessage() {},
+            async reload() {},
+        },
+    };
+    const context = {
+        chrome,
+        fetch: async () => fetchResponse,
+        URL,
+        Date,
+        Number,
+        Object,
+        Array,
+        Set,
+        Error,
+        Promise,
+        JSON,
+        console: { warn() {}, info() {}, error() {} },
+    };
+    runInNewContext(
+        sw + '\nglobalThis.__refreshBridgeConfig = refreshBridgeConfig;',
+        context
+    );
+    return { refresh: context.__refreshBridgeConfig, stored };
+}
+
+const validBridgeSettings = {
+    mutation_debounce_ms: 250,
+    session_activity_base_ms: 45000,
+    session_activity_random_ms: 15000,
+    dom_retry_ms: 1000,
+    dom_retry_limit: 60,
+    connection_heartbeat_ms: 15000,
+    extended_balances_interval_ms: 60000,
+    orders_interval_ms: 12000,
+    reload_interval_minutes: 10,
+    config_poll_interval_ms: 60000,
+};
+
+test('failed config request preserves the last known good Bridge settings', async () => {
+    const lastKnownGood = {
+        revision: 7,
+        settings: { ...validBridgeSettings, session_activity_base_ms: 50000 },
+        receivedAt: 123,
+    };
+    const harness = createServiceWorkerHarness({
+        storedConfig: lastKnownGood,
+        fetchResponse: { ok: false, status: 503 },
+    });
+
+    const refreshed = await harness.refresh();
+
+    assert.equal(refreshed, false);
+    assert.deepEqual(harness.stored.bridgeConfig, lastKnownGood);
+});
+
+test('older config response cannot overwrite a newer cached revision', async () => {
+    const lastKnownGood = {
+        revision: 9,
+        settings: { ...validBridgeSettings, session_activity_base_ms: 55000 },
+        receivedAt: 456,
+    };
+    const harness = createServiceWorkerHarness({
+        storedConfig: lastKnownGood,
+        fetchResponse: {
+            ok: true,
+            async json() {
+                return {
+                    revision: 8,
+                    settings: { ...validBridgeSettings, session_activity_base_ms: 45000 },
+                };
+            },
+        },
+    });
+
+    const refreshed = await harness.refresh();
+
+    assert.equal(refreshed, true);
+    assert.deepEqual(harness.stored.bridgeConfig, lastKnownGood);
 });
