@@ -7,6 +7,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from contextlib import closing
 from unittest.mock import MagicMock
 
 from balance_history import (
@@ -142,7 +143,7 @@ class BalanceHistorySchedulingTests(unittest.TestCase):
         snap = _load_snapshot(self.db, "2026-12-11")
         self.assertIsNotNone(snap)
         self.assertEqual(snap["source_event_id"], "e2")
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db:
             used = db.execute("SELECT used FROM events WHERE event_id='e2'").fetchone()[0]
         self.assertEqual(used, 1)
         # Notification is enqueued; process outbox to deliver
@@ -154,7 +155,7 @@ class BalanceHistorySchedulingTests(unittest.TestCase):
         self.mgr.submit_event("atomic-failure", [
             {"currency": "BYN", "balance": "200", "ordersAmount": "0"}
         ])
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db:
             db.execute("""
                 CREATE TRIGGER fail_event_consumption
                 BEFORE UPDATE OF used ON events
@@ -174,7 +175,7 @@ class BalanceHistorySchedulingTests(unittest.TestCase):
         self.assertFalse(saved)
 
         self.assertIsNone(_load_snapshot(self.db, "2026-12-11"))
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db:
             used = db.execute(
                 "SELECT used FROM events WHERE event_id='atomic-failure'"
             ).fetchone()[0]
@@ -210,7 +211,8 @@ class BalanceHistorySchedulingTests(unittest.TestCase):
         mgr2 = BalanceHistory(self.db, self.mock_notify, self.rate_provider, self.clock)
         mgr2.start()
         time.sleep(0.2)
-        snaps = list(sqlite3.connect(self.db).execute("SELECT COUNT(*) FROM balance_snapshots"))[0][0]
+        with closing(sqlite3.connect(self.db)) as db:
+            snaps = db.execute("SELECT COUNT(*) FROM balance_snapshots").fetchone()[0]
         self.assertEqual(snaps, 1)
         mgr2.stop()
 
@@ -253,7 +255,7 @@ class TelegramOutboxTests(unittest.TestCase):
         self.return_value = False
         self.mgr._enqueue_notification("snapshot", "test message", "2026-12-11")
         self.mgr._process_notification_outbox()
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db:
             row = db.execute("SELECT sent_at, attempts FROM notification_outbox").fetchone()
         self.assertIsNone(row[0])
         self.assertEqual(row[1], 1)
@@ -264,7 +266,7 @@ class TelegramOutboxTests(unittest.TestCase):
         self.mgr.notify = raising
         self.mgr._enqueue_notification("warning", "warn", "2026-12-11")
         self.mgr._process_notification_outbox()
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db:
             row = db.execute("SELECT sent_at FROM notification_outbox").fetchone()
         self.assertIsNone(row[0])
 
@@ -272,7 +274,7 @@ class TelegramOutboxTests(unittest.TestCase):
         self.return_value = True
         self.mgr._enqueue_notification("snapshot", "ok", "2026-12-11")
         self.mgr._process_notification_outbox()
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db:
             row = db.execute("SELECT sent_at FROM notification_outbox").fetchone()
         self.assertIsNotNone(row[0])
 
@@ -358,7 +360,7 @@ class TelegramOutboxRetryTests(unittest.TestCase):
         self.return_value = True
         self.mgr._process_notification_outbox()
         self.assertEqual(len(self.calls), 1)
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db:
             row = db.execute("SELECT sent_at FROM notification_outbox").fetchone()
         self.assertIsNotNone(row[0])
 
@@ -404,7 +406,8 @@ class WalletExtendedHttpTests(unittest.TestCase):
             with urlopen(req, timeout=5) as resp:
                 return resp.status, dict(resp.headers), resp.read()
         except HTTPError as e:
-            return e.code, dict(e.headers), e.read()
+            with e:
+                return e.code, dict(e.headers), e.read()
 
     def test_options_bynex_origin(self):
         status, headers, _ = self._request(
@@ -430,7 +433,7 @@ class WalletExtendedHttpTests(unittest.TestCase):
         status, _, body = self._request("/api/wallet-extended", method="POST", origin="https://bynex.io", data=payload)
         self.assertEqual(status, 200)
         # Still only one row
-        with sqlite3.connect(self.server_mod.BALANCE_HISTORY_DB) as db:
+        with closing(sqlite3.connect(self.server_mod.BALANCE_HISTORY_DB)) as db:
             count = db.execute("SELECT COUNT(*) FROM events WHERE event_id=?", ("dup-1",)).fetchone()[0]
         self.assertEqual(count, 1)
 
@@ -445,7 +448,8 @@ class WalletExtendedHttpTests(unittest.TestCase):
         )
         with self.assertRaises(HTTPError) as cm:
             urlopen(req, timeout=5)
-        self.assertGreaterEqual(cm.exception.code, 400)
+        with cm.exception:
+            self.assertGreaterEqual(cm.exception.code, 400)
 
     def test_foreign_origin_rejected(self):
         status, _, _ = self._request(

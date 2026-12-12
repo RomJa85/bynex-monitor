@@ -14,6 +14,7 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime, date, time as dt_time, timedelta, timezone
+from contextlib import contextmanager, closing
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -145,11 +146,26 @@ class BalanceHistory:
         self._last_cleanup = None
         self._init_db()
 
+    @contextmanager
     def _connect(self):
+        """Yield a configured SQLite connection and always close it.
+
+        sqlite3.Connection's own context manager handles transactions but does
+        not close the connection. Explicit closure is required on Windows,
+        where an open handle prevents temporary database files from being
+        removed after tests or shutdown.
+        """
         connection = sqlite3.connect(self.db_path, timeout=30)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA busy_timeout = 30000")
-        return connection
+        try:
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA busy_timeout = 30000")
+            yield connection
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
 
     def _init_db(self):
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -521,7 +537,7 @@ class BalanceHistory:
 
 # Convenience for tests
 def _load_snapshot(db_path, day_iso):
-    with sqlite3.connect(db_path) as db:
+    with closing(sqlite3.connect(db_path)) as db:
         db.row_factory = sqlite3.Row
         row = db.execute(
             "SELECT * FROM balance_snapshots WHERE snapshot_date=?", (day_iso,)
