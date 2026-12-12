@@ -1,0 +1,149 @@
+"""Administrative server settings shared by setup.py and server.py.
+
+This file intentionally contains only non-secret operational settings.
+Secrets remain in secrets.json and are never exposed through the Bridge API.
+"""
+import json
+import os
+from copy import deepcopy
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+SETTINGS_FILE = os.path.join(BASE_DIR, "server_settings.json")
+
+DEFAULT_SETTINGS = {
+    "schema_version": 1,
+    "revision": 0,
+    "bridge": {
+        "mutation_debounce_ms": 250,
+        "session_activity_base_ms": 45000,
+        "session_activity_random_ms": 15000,
+        "dom_retry_ms": 1000,
+        "dom_retry_limit": 60,
+        "connection_heartbeat_ms": 15000,
+        "extended_balances_interval_ms": 60000,
+        "orders_interval_ms": 12000,
+        "reload_interval_minutes": 10,
+        "config_poll_interval_ms": 60000,
+    },
+}
+
+SETTING_DEFINITIONS = {
+    "mutation_debounce_ms": {
+        "title": "Задержка объединения DOM-событий",
+        "description": "Пауза перед отправкой изменившегося баланса.",
+        "min": 50, "max": 2000, "unit": "мс",
+    },
+    "session_activity_base_ms": {
+        "title": "Базовый интервал активности сессии",
+        "description": "Минимальная пауза между синтетическими событиями активности.",
+        "min": 10000, "max": 300000, "unit": "мс",
+    },
+    "session_activity_random_ms": {
+        "title": "Случайная добавка к активности сессии",
+        "description": "Случайная добавка к базовому интервалу; итоговый интервал не превышает сумму двух значений.",
+        "min": 0, "max": 60000, "unit": "мс",
+    },
+    "dom_retry_ms": {
+        "title": "Интервал поиска элементов кошелька",
+        "description": "Пауза между повторными попытками найти элементы баланса на странице BYNEX.",
+        "min": 250, "max": 5000, "unit": "мс",
+    },
+    "dom_retry_limit": {
+        "title": "Количество попыток поиска элементов",
+        "description": "Максимальное количество повторных попыток поиска DOM-элементов.",
+        "min": 5, "max": 180, "unit": "попыток",
+    },
+    "connection_heartbeat_ms": {
+        "title": "Интервал heartbeat Bridge",
+        "description": "Как часто Bridge сообщает серверу, что вкладка кошелька доступна.",
+        "min": 5000, "max": 120000, "unit": "мс",
+    },
+    "extended_balances_interval_ms": {
+        "title": "Интервал обновления остатков кошелька",
+        "description": "Период получения и передачи расширенных остатков BYNEX.",
+        "min": 15000, "max": 600000, "unit": "мс",
+    },
+    "orders_interval_ms": {
+        "title": "Интервал проверки ордеров",
+        "description": "Период получения списка открытых ордеров и передачи снимка серверу.",
+        "min": 5000, "max": 120000, "unit": "мс",
+    },
+    "reload_interval_minutes": {
+        "title": "Интервал перезагрузки вкладки BYNEX",
+        "description": "Периодическая перезагрузка вкладки кошелька для поддержания стабильной работы Bridge.",
+        "min": 1, "max": 120, "unit": "мин",
+    },
+    "config_poll_interval_ms": {
+        "title": "Интервал проверки административной конфигурации",
+        "description": "Как часто Bridge запрашивает у сервера обновлённые параметры.",
+        "min": 30000, "max": 600000, "unit": "мс",
+    },
+}
+
+
+def validate_settings(candidate):
+    if not isinstance(candidate, dict):
+        raise ValueError("Конфигурация должна быть объектом JSON.")
+    result = deepcopy(DEFAULT_SETTINGS)
+    result["revision"] = candidate.get("revision", 0)
+    if type(result["revision"]) is not int or result["revision"] < 0:
+        raise ValueError("Некорректная версия конфигурации.")
+
+    bridge = candidate.get("bridge", {})
+    if not isinstance(bridge, dict):
+        raise ValueError("Раздел bridge должен быть объектом.")
+    unknown = set(bridge) - set(SETTING_DEFINITIONS)
+    if unknown:
+        raise ValueError("Неизвестные параметры Bridge: " + ", ".join(sorted(unknown)))
+
+    for key, definition in SETTING_DEFINITIONS.items():
+        value = bridge.get(key, result["bridge"][key])
+        if type(value) is not int:
+            raise ValueError("{} должен быть целым числом.".format(key))
+        if not definition["min"] <= value <= definition["max"]:
+            raise ValueError(
+                "{} должен быть в диапазоне {}–{} {}.".format(
+                    definition["title"], definition["min"],
+                    definition["max"], definition["unit"]
+                )
+            )
+        result["bridge"][key] = value
+
+    if result["bridge"]["session_activity_base_ms"] + result["bridge"]["session_activity_random_ms"] > 360000:
+        raise ValueError("Суммарный интервал активности сессии не должен превышать 360000 мс.")
+    return result
+
+
+def load_settings():
+    if not os.path.exists(SETTINGS_FILE):
+        return deepcopy(DEFAULT_SETTINGS), False
+    try:
+        with open(SETTINGS_FILE, "r", encoding="utf-8") as file:
+            raw = json.load(file)
+        return validate_settings(raw), True
+    except (OSError, ValueError, TypeError, json.JSONDecodeError) as error:
+        raise ValueError("Не удалось прочитать server_settings.json: {}".format(error)) from error
+
+
+def save_settings(candidate):
+    validated = validate_settings(candidate)
+    current, _ = load_settings() if os.path.exists(SETTINGS_FILE) else (deepcopy(DEFAULT_SETTINGS), False)
+    validated["revision"] = current["revision"] + 1
+    temporary = SETTINGS_FILE + ".tmp"
+    try:
+        with open(temporary, "w", encoding="utf-8") as file:
+            json.dump(validated, file, ensure_ascii=False, indent=2)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, SETTINGS_FILE)
+        try:
+            os.chmod(SETTINGS_FILE, 0o600)
+        except OSError:
+            pass
+    finally:
+        if os.path.exists(temporary):
+            try:
+                os.remove(temporary)
+            except OSError:
+                pass
+    return validated
