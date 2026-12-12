@@ -2134,7 +2134,10 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 current_settings, _ = load_settings()
             except ValueError as error:
                 print("ADMIN SETTINGS: {}".format(error))
-                current_settings = DEFAULT_SETTINGS
+                self.send_json(503, {
+                    "error": "Administrative Bridge configuration is unavailable"
+                })
+                return
             self.send_json(200, {
                 "revision": current_settings["revision"],
                 "settings": current_settings["bridge"],
