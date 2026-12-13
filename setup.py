@@ -234,6 +234,48 @@ def edit_server_settings():
         print("Ошибка сохранения: {}".format(error))
 
 
+def reset_server_settings():
+    try:
+        settings, _ = load_settings()
+    except ValueError as error:
+        print(error)
+        return
+    candidate = json.loads(json.dumps(settings))
+    candidate["server"] = json.loads(json.dumps(DEFAULT_SETTINGS["server"]))
+    print("\nБудут восстановлены настройки производительности и диагностики сервера.")
+    for key, definition in SERVER_SETTING_DEFINITIONS.items():
+        print("  {}: {} {}".format(definition["title"], candidate["server"][key], definition["unit"]))
+    if input("Продолжить? [y/N]: ").strip().lower() != "y":
+        print("Сброс отменён.")
+        return
+    try:
+        saved = save_settings(candidate)
+        print("Настройки сервера сброшены. Версия конфигурации: {}.".format(saved["revision"]))
+        print("Для применения всех значений перезапусти сервер.")
+    except (OSError, ValueError) as error:
+        print("Ошибка сохранения: {}".format(error))
+
+
+def server_menu():
+    while True:
+        print("\nНастройки сервера\n1. Изменить параметр производительности или диагностики\n2. Просмотреть текущие настройки\n3. Сбросить настройки сервера по умолчанию\n0. Назад")
+        choice = input("Выбери пункт: ").strip()
+        if choice == "1":
+            edit_server_settings()
+        elif choice == "2":
+            try:
+                settings, _ = load_settings()
+                for key, definition in SERVER_SETTING_DEFINITIONS.items():
+                    print("  {}: {} {} (применение: {})".format(definition["title"], settings["server"][key], definition["unit"], definition["apply"]))
+            except ValueError as error:
+                print(error)
+        elif choice == "3":
+            reset_server_settings()
+        elif choice == "0":
+            return
+        else:
+            print("Неизвестный пункт меню.")
+
 def edit_archive_settings():
     try:
         settings, _ = load_settings()
@@ -533,7 +575,7 @@ def main():
         elif choice == "7":
             help_menu()
         elif choice == "8":
-            edit_server_settings()
+            server_menu()
         elif choice == "9":
             archive_menu()
         elif choice == "0":
