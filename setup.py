@@ -11,6 +11,7 @@ from contextlib import closing
 from admin_settings import (
     DEFAULT_SETTINGS,
     SETTING_DEFINITIONS,
+    SERVER_SETTING_DEFINITIONS,
     ARCHIVE_SETTING_DEFINITIONS,
     load_settings,
     save_settings,
@@ -88,6 +89,12 @@ def show_settings(settings):
         print("  {}. {}: {} {}".format(
             key, definition["title"], value, definition["unit"]
         ))
+    print("\nНастройки сервера")
+    for key, definition in SERVER_SETTING_DEFINITIONS.items():
+        value = settings["server"][key]
+        print("  {}: {} {} (применение: {})".format(
+            definition["title"], value, definition["unit"], definition["apply"]
+        ))
     print("\nНастройки архива арбитража")
     for key, definition in ARCHIVE_SETTING_DEFINITIONS.items():
         value = settings["arbitrage_archive"][key]
@@ -161,8 +168,9 @@ def reset_settings():
     reset_values["arbitrage_archive"] = current.get(
         "arbitrage_archive", DEFAULT_SETTINGS["arbitrage_archive"]
     )
+    reset_values["server"] = current.get("server", DEFAULT_SETTINGS["server"])
     print("\nБудут восстановлены значения Bridge по умолчанию.")
-    print("Настройки архива арбитража останутся без изменений.")
+    print("Настройки сервера и архива арбитража останутся без изменений.")
     show_settings(reset_values)
     if input("Продолжить? [y/N]: ").strip().lower() != "y":
         print("Сброс отменён.")
@@ -170,6 +178,58 @@ def reset_settings():
     try:
         saved = save_settings(reset_values, allow_recovery=True)
         print("Настройки сброшены. Версия конфигурации: {}.".format(saved["revision"]))
+    except (OSError, ValueError) as error:
+        print("Ошибка сохранения: {}".format(error))
+
+
+
+def edit_server_settings():
+    try:
+        settings, _ = load_settings()
+    except ValueError as error:
+        print(error)
+        return
+    original = json.loads(json.dumps(settings))
+    keys = list(SERVER_SETTING_DEFINITIONS)
+    print("\\nНастройки сервера")
+    for index, key in enumerate(keys, 1):
+        definition = SERVER_SETTING_DEFINITIONS[key]
+        print("{}. {}: {} {} (диапазон {}–{}; применение: {})".format(
+            index, definition["title"], settings["server"][key], definition["unit"],
+            definition["min"], definition["max"], definition["apply"]
+        ))
+    choice = input("Номер параметра (Enter — назад): ").strip()
+    if not choice:
+        return
+    if not choice.isdigit() or not 1 <= int(choice) <= len(keys):
+        print("Некорректный номер.")
+        return
+    key = keys[int(choice) - 1]
+    definition = SERVER_SETTING_DEFINITIONS[key]
+    raw = input("Новое значение: ").strip()
+    if not raw:
+        return
+    try:
+        settings["server"][key] = int(raw)
+        settings = validate_settings(settings)
+    except ValueError as error:
+        print("Изменение отклонено: {}".format(error))
+        return
+    print("\\nБудет изменено:")
+    print("  {}: {} → {} {}".format(
+        definition["title"], original["server"][key],
+        settings["server"][key], definition["unit"]
+    ))
+    if input("Сохранить? [y/N]: ").strip().lower() != "y":
+        print("Изменения отменены.")
+        return
+    try:
+        saved = save_settings(settings)
+        print("Сохранено. Версия конфигурации: {}.".format(saved["revision"]))
+        if definition["apply"] == "restart":
+            print("Параметр будет применён после перезапуска сервера.")
+        else:
+            print("Параметр применяется к следующим запросам.")
     except (OSError, ValueError) as error:
         print("Ошибка сохранения: {}".format(error))
 
@@ -451,7 +511,8 @@ def main():
 5. Вернуть настройки Bridge по умолчанию
 6. Первоначальная настройка / изменение секретов
 7. Справка
-8. Управление архивом арбитража
+8. Настройки сервера
+9. Управление архивом арбитража
 0. Выход
 """)
         choice = input("Выбери пункт: ").strip()
@@ -470,6 +531,8 @@ def main():
         elif choice == "7":
             help_menu()
         elif choice == "8":
+            edit_server_settings()
+        elif choice == "9":
             archive_menu()
         elif choice == "0":
             print("Выход.")
