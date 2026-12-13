@@ -72,6 +72,34 @@
         console.info("[BYNEX Monitor]", ...args);
     }
 
+    function formatBridgeConfig(config) {
+        const seconds = value => Number((value / 1000).toFixed(3));
+        const reloadSeconds = config.reload_interval_minutes * 60;
+        return {
+            "Задержка debounce": seconds(config.mutation_debounce_ms) + " сек",
+            "Активность сессии": seconds(config.session_activity_base_ms) +
+                " сек + случайно до " + seconds(config.session_activity_random_ms) + " сек",
+            "Повтор поиска DOM": seconds(config.dom_retry_ms) + " сек",
+            "Максимум попыток поиска DOM": config.dom_retry_limit,
+            "Heartbeat": seconds(config.connection_heartbeat_ms) + " сек",
+            "Обновление остатков": seconds(config.extended_balances_interval_ms) + " сек",
+            "Проверка ордеров": seconds(config.orders_interval_ms) + " сек",
+            "Перезагрузка страницы": reloadSeconds + " сек (" +
+                config.reload_interval_minutes + " мин)",
+            "Опрос конфигурации": seconds(config.config_poll_interval_ms) + " сек"
+        };
+    }
+
+    function logAppliedBridgeConfig(config, revision, changed) {
+        const revisionLabel = Number.isInteger(revision) ? revision : "неизвестна";
+        log(
+            changed
+                ? "Настройки Bridge изменены (revision " + revisionLabel + "):"
+                : "Применена конфигурация Bridge (revision " + revisionLabel + "):",
+            formatBridgeConfig(config)
+        );
+    }
+
     async function sendConnectionDiagnostic(details = {}) {
         const activeInstance = instance;
         if (!activeInstance || activeInstance.stopped || !activeInstance.apiUrl) return;
@@ -537,6 +565,7 @@
 
     async function startBridge() {
         const requestId = ++startRequestId;
+        const previousConfig = instance && !instance.stopped ? instance.config : null;
         const settings = await chrome.storage.local.get({
             enabled: false,
             apiUrl: "",
@@ -572,6 +601,16 @@
             lastOrdersPollAt: null,
             connectionHeartbeatTimer: null
         };
+
+        const configChanged = previousConfig !== null &&
+            JSON.stringify(previousConfig) !== JSON.stringify(bridgeConfig);
+        if (previousConfig === null || configChanged) {
+            logAppliedBridgeConfig(
+                bridgeConfig,
+                settings.bridgeConfig?.revision,
+                configChanged
+            );
+        }
 
         startWhenDomReady(settings);
     }
