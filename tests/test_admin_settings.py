@@ -24,6 +24,46 @@ class AdminSettingsTests(unittest.TestCase):
             admin_settings.DEFAULT_SETTINGS,
         )
 
+    def test_extension_origin_default_and_normalization(self):
+        expected = "chrome-extension://diggegcfchlaegeigkbhleklhhmgcmlh"
+        self.assertEqual(admin_settings.DEFAULT_SETTINGS["server"]["extension_origin"], expected)
+        self.assertEqual(admin_settings.normalize_extension_origin("diggegcfchlaegeigkbhleklhhmgcmlh"), expected)
+        self.assertEqual(admin_settings.normalize_extension_origin(expected), expected)
+
+    def test_rejects_invalid_extension_origins(self):
+        for value in (
+            "chrome-extension://not-an-extension-id",
+            "chrome-extension://diggegcfchlaegeigkbhleklhhmgcmlh/path",
+            "https://example.com",
+            "chrome-extension://abcdefghijklmnopqrstuvwxyzaaaaaaa",
+        ):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    admin_settings.normalize_extension_origin(value)
+
+    def test_saved_extension_origin_is_persisted_and_wins_over_environment(self):
+        candidate = json.loads(json.dumps(admin_settings.DEFAULT_SETTINGS))
+        candidate["server"]["extension_origin"] = "chrome-extension://diggegcfchlaegeigkbhleklhhmgcmlh"
+        saved = admin_settings.save_settings(candidate)
+        loaded, exists = admin_settings.load_settings()
+        self.assertTrue(exists)
+        self.assertEqual(loaded["server"]["extension_origin"], saved["server"]["extension_origin"])
+        self.assertEqual(
+            admin_settings.resolve_extension_origin(
+                loaded, exists, "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ),
+            saved["server"]["extension_origin"],
+        )
+
+    def test_environment_origin_is_used_only_before_settings_file_exists(self):
+        environment_origin = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        self.assertEqual(
+            admin_settings.resolve_extension_origin(
+                admin_settings.DEFAULT_SETTINGS, False, environment_origin
+            ),
+            environment_origin,
+        )
+
     def test_rejects_boolean_for_integer_setting(self):
         candidate = json.loads(json.dumps(admin_settings.DEFAULT_SETTINGS))
         candidate["bridge"]["orders_interval_ms"] = True
