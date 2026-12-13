@@ -251,7 +251,7 @@ def reset_server_settings():
     try:
         saved = save_settings(candidate)
         print("Настройки сервера сброшены. Версия конфигурации: {}.".format(saved["revision"]))
-        print("Для применения всех значений перезапусти сервер.")
+        print("Тайм-ауты применятся к следующим запросам; параметры параллельности и диагностики — после перезапуска сервера.")
     except (OSError, ValueError) as error:
         print("Ошибка сохранения: {}".format(error))
 
