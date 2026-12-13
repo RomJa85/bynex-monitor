@@ -91,5 +91,21 @@ class AdminSettingsTests(unittest.TestCase):
         self.assertEqual(loaded["arbitrage_archive"]["sqlite_timeout_seconds"], 45)
         self.assertEqual(loaded["arbitrage_archive"]["backup_count"], 7)
 
+    def test_server_settings_are_validated_and_persisted(self):
+        candidate = json.loads(json.dumps(admin_settings.DEFAULT_SETTINGS))
+        candidate["server"]["orderbook_max_concurrent"] = 5
+        candidate["server"]["diagnostic_journal_backup_count"] = 0
+        saved = admin_settings.save_settings(candidate)
+        loaded, exists = admin_settings.load_settings()
+        self.assertTrue(exists)
+        self.assertEqual(loaded["server"]["orderbook_max_concurrent"], 5)
+        self.assertEqual(loaded["server"]["diagnostic_journal_backup_count"], 0)
+
+    def test_rejects_out_of_range_server_settings(self):
+        candidate = json.loads(json.dumps(admin_settings.DEFAULT_SETTINGS))
+        candidate["server"]["orderbook_max_concurrent"] = 0
+        with self.assertRaises(ValueError):
+            admin_settings.validate_settings(candidate)
+
 if __name__ == "__main__":
     unittest.main()
