@@ -1704,6 +1704,8 @@ def monitor_loop():
 
 
 class BynexHandler(SimpleHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def handle(self):
         # Count the lifetime of the connection, not each request. With HTTP
         # keep-alive one handler can process several requests on one connection.
@@ -1827,6 +1829,9 @@ class BynexHandler(SimpleHTTPRequestHandler):
             return
         if self.headers.get("Upgrade", "").lower() != "websocket":
             self.send_error(400, "WebSocket upgrade required")
+            return
+        if "upgrade" not in self.headers.get("Connection", "").lower():
+            self.send_error(400, "Connection upgrade header required")
             return
         if self.headers.get("Sec-WebSocket-Version") != "13":
             self.send_error(426, "WebSocket version 13 required")
