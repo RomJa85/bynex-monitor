@@ -191,6 +191,16 @@ async function executeBridgeCommand(command) {
         command.command_type !== "diagnostics.ping" || !Number.isInteger(command.seq)) {
         return;
     }
+    if (!command.expires_at || Date.parse(command.expires_at) <= Date.now()) {
+        await sendCommandSocketMessage("ack", {
+            command_id: command.command_id, status: "rejected", reason: "expired"
+        });
+        return;
+    }
+    const cursor = await chrome.storage.local.get({ bridgeLastSeq: 0 });
+    await chrome.storage.local.set({
+        bridgeLastSeq: Math.max(cursor.bridgeLastSeq || 0, command.seq)
+    });
 
     const stored = await chrome.storage.local.get({ bridgeCommandResults: {} });
     const cached = stored.bridgeCommandResults?.[command.command_id]?.result;
@@ -268,8 +278,17 @@ async function handleCommandSocketMessage(event, generation) {
                 lastError: null
             }
         });
-        const state = await chrome.storage.local.get({ bridgeLastSeq: 0 });
-        await sendCommandSocketMessage("sync", { last_seq: state.bridgeLastSeq || 0 });
+        const state = await chrome.storage.local.get({
+            bridgeLastSeq: 0,
+            bridgeCommandResults: {}
+        });
+        const results = Object.values(state.bridgeCommandResults || {})
+            .map(item => item && item.result)
+            .filter(item => item && typeof item.command_id === "string");
+        await sendCommandSocketMessage("sync", {
+            last_seq: state.bridgeLastSeq || 0,
+            results: results.slice(0, 100)
+        });
         return;
     }
     if (message.type === "command") {
