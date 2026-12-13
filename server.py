@@ -400,8 +400,7 @@ def get_arbitrage_history(params):
     where_sql, values = history_filter_sql(params)
     try:
         page = max(1, int(params.get("page", ["1"])[0]))
-        default_page_size = str(get_arbitrage_archive_settings()["default_page_size"])
-        page_size = int(params.get("page_size", [default_page_size])[0])
+        page_size = int(params.get("page_size", ["25"])[0])
     except (TypeError, ValueError):
         raise ValueError("Некорректные параметры пагинации")
     if page_size not in (10, 25, 50, 100, 250):
