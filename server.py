@@ -8,6 +8,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+import uuid
 from diagnostic_events import DiagnosticEventStore
 from diagnostic_journal import DiagnosticJournal
 from balance_history import BalanceHistory
@@ -1875,12 +1876,11 @@ class BynexHandler(SimpleHTTPRequestHandler):
             current_settings, _ = load_settings()
             send_message({
                 "protocol": PROTOCOL_VERSION,
-                "message_id": str(__import__("uuid").uuid4()),
+                "message_id": str(uuid.uuid4()),
                 "type": "welcome",
                 "sent_at": utc_now(),
                 "payload": {
                     "connection_id": str(__import__("uuid").uuid4()),
-                    "bridge_channel": dict(bridge_connection_state),
                     "server_time": utc_now(),
                     "heartbeat_interval_sec": 20,
                     "config_revision": current_settings["revision"],
@@ -1938,6 +1938,27 @@ class BynexHandler(SimpleHTTPRequestHandler):
                             "payload": {"client_time": data.get("client_time")},
                         })
                     elif kind == "sync":
+                        completed_results = data.get("results", [])
+                        if not isinstance(completed_results, list) or len(completed_results) > 100:
+                            raise ValueError("Invalid sync results")
+                        for cached_result in completed_results:
+                            if not isinstance(cached_result, dict):
+                                continue
+                            cached_id = cached_result.get("command_id")
+                            cached_status = cached_result.get("status")
+                            if isinstance(cached_id, str) and cached_status in ("succeeded", "failed"):
+                                bridge_command_store.apply_result(
+                                    cached_id, cached_status,
+                                    result=cached_result.get("result"),
+                                    error=cached_result.get("error")
+                                )
+                                send_message({
+                                    "protocol": PROTOCOL_VERSION,
+                                    "message_id": str(uuid.uuid4()),
+                                    "type": "server_ack",
+                                    "sent_at": utc_now(),
+                                    "payload": {"command_id": cached_id, "stored": True},
+                                })
                         current_pending = bridge_command_store.pending(
                             after_seq=max(0, int(data.get("last_seq", 0))), limit=100
                         )
@@ -1960,7 +1981,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                     command_id = command["command_id"]
                     if command_id in sent_this_connection:
                         continue
-                    if command["expires_at"] <= time.time():
+                    if command["expires_at_epoch"] <= time.time():
                         continue
                     bridge_command_store.mark_sent(command_id)
                     send_message({
@@ -2419,6 +2440,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                     "http_diagnostics": http_metrics_snapshot(),
                     "timings": summarize_timings(),
                     "timings_capacity_per_metric": DIAGNOSTICS_ROLLING,
+                    "bridge_channel": dict(bridge_connection_state),
                     "server_time": utc_now(),
                 })
             return
