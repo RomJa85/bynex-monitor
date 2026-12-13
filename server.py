@@ -175,7 +175,7 @@ def record_http_request(route, duration, status):
         if (
             route != "other"
             and route not in routes
-            and len(routes) >= HTTP_DIAGNOSTICS_MAX_ROUTES - 1
+            and len(routes) >= get_server_settings()["http_diagnostics_max_routes"] - 1
         ):
             route = "other"
         routes[route] = routes.get(route, 0) + 1
@@ -244,6 +244,14 @@ monitor_metrics = {
 
 def utc_now():
     return datetime.now(timezone.utc).isoformat()
+
+
+def get_server_settings():
+    try:
+        settings, _ = load_settings()
+        return settings.get("server", DEFAULT_SETTINGS["server"])
+    except (ValueError, OSError):
+        return DEFAULT_SETTINGS["server"]
 
 
 def get_arbitrage_archive_settings():
@@ -1096,7 +1104,7 @@ def fetch_orderbook(pair):
             "Referer": "https://bynex.io/",
         },
     )
-    with urlopen(request, timeout=15) as response:
+    with urlopen(request, timeout=get_server_settings()["bynex_request_timeout_seconds"]) as response:
         data = json.loads(response.read().decode("utf-8"))
 
     bids = data.get("bids") or []
@@ -1137,7 +1145,7 @@ def send_telegram_message(message):
         method="POST",
     )
     try:
-        with urlopen(request, timeout=15) as response:
+        with urlopen(request, timeout=get_server_settings()["telegram_timeout_seconds"]) as response:
             result = json.loads(response.read().decode("utf-8"))
         if result.get("ok"):
             with lock:
@@ -1173,11 +1181,15 @@ def fetch_full_orderbook(pair):
     )
     total_started = time.perf_counter()
     wait_started = time.perf_counter()
-    orderbook_upstream_semaphore.acquire()
+    acquired = orderbook_upstream_semaphore.acquire(
+        timeout=get_server_settings()["orderbook_semaphore_wait_seconds"]
+    )
     record_timing("upstream_semaphore_wait", time.perf_counter() - wait_started, pair)
+    if not acquired:
+        raise TimeoutError("Timed out waiting for an upstream connection")
     try:
         http_started = time.perf_counter()
-        with urlopen(request, timeout=15) as response:
+        with urlopen(request, timeout=get_server_settings()["bynex_request_timeout_seconds"]) as response:
             record_timing("upstream_http_headers", time.perf_counter() - http_started, pair)
             read_started = time.perf_counter()
             raw_data = response.read()
@@ -1850,7 +1862,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 semaphore_wait_started = time.perf_counter()
 
                 semaphore_acquired = orderbook_upstream_semaphore.acquire(
-                    timeout=15
+                    timeout=get_server_settings()["orderbook_semaphore_wait_seconds"]
                 )
 
                 semaphore_wait_duration = (
@@ -1886,7 +1898,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 stage_started = time.perf_counter()
 
                 try:
-                    response = urlopen(request, timeout=15)
+                    response = urlopen(request, timeout=get_server_settings()["bynex_request_timeout_seconds"])
                 finally:
                     record_timing(
                         "http_orderbook_upstream_http",
@@ -2124,9 +2136,10 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 })
                 return
 
-            if limit < 1 or limit > 200:
+            max_events = diagnostic_event_store.max_events
+            if limit < 1 or limit > max_events:
                 self.send_json(400, {
-                    "error": "Лимит должен быть от 1 до 200"
+                    "error": "Лимит должен быть от 1 до {}".format(max_events)
                 })
                 return
 
@@ -2579,6 +2592,8 @@ class BynexHandler(SimpleHTTPRequestHandler):
 
 def main():
     global config, fired_state, monitor_thread, admin_settings
+    global orderbook_upstream_semaphore, diagnostic_journal, diagnostic_event_store
+    global DIAGNOSTICS_ROLLING, timing_samples, HTTP_DIAGNOSTICS_MAX_ROUTES
 
     stop_event.clear()
     wake_event.clear()
@@ -2587,6 +2602,22 @@ def main():
         admin_settings, settings_file_exists = load_settings()
         if not settings_file_exists:
             admin_settings = save_settings(admin_settings)
+        server_settings = admin_settings["server"]
+        orderbook_upstream_semaphore = threading.BoundedSemaphore(
+            server_settings["orderbook_max_concurrent"]
+        )
+        DIAGNOSTICS_ROLLING = server_settings["diagnostics_rolling_samples"]
+        timing_samples = defaultdict(lambda: deque(maxlen=DIAGNOSTICS_ROLLING))
+        HTTP_DIAGNOSTICS_MAX_ROUTES = server_settings["http_diagnostics_max_routes"]
+        diagnostic_journal = DiagnosticJournal(
+            os.path.join(BASE_DIR, "diagnostics"),
+            max_bytes=server_settings["diagnostic_journal_max_mb"] * 1024 * 1024,
+            backup_count=server_settings["diagnostic_journal_backup_count"],
+        )
+        diagnostic_event_store = DiagnosticEventStore(
+            journal=diagnostic_journal,
+            max_events=server_settings["diagnostic_events_max_count"],
+        )
     except ValueError as error:
         print("WARNING: {}. Используются безопасные значения по умолчанию.".format(error))
         admin_settings = DEFAULT_SETTINGS
