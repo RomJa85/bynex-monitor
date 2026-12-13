@@ -1880,7 +1880,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 "type": "welcome",
                 "sent_at": utc_now(),
                 "payload": {
-                    "connection_id": str(__import__("uuid").uuid4()),
+                    "connection_id": str(uuid.uuid4()),
                     "server_time": utc_now(),
                     "heartbeat_interval_sec": 20,
                     "config_revision": current_settings["revision"],
@@ -1899,8 +1899,13 @@ class BynexHandler(SimpleHTTPRequestHandler):
             })
 
             sent_this_connection = set()
+            last_message_at = time.monotonic()
             while not stop_event.is_set():
                 incoming = receive_websocket_message(self.connection, timeout=0.25)
+                if time.monotonic() - last_message_at > 65:
+                    raise TimeoutError("Bridge heartbeat timeout")
+                if incoming is not None:
+                    last_message_at = time.monotonic()
                 if isinstance(incoming, dict) and incoming.get("_control") == "ping":
                     self.connection.sendall(encode_websocket_control(0xA, incoming.get("_data", b"")))
                 elif isinstance(incoming, dict) and incoming.get("_control") == "pong":
