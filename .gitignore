@@ -11,3 +11,7 @@ arbitrage_history.db-shm
 arbitrage_history.db-journal
 server_settings.json
 server_settings.json.tmp
+
+/arbitrage_history_backups/
+/arbitrage_history_export_*.csv
+/arbitrage_history_export_*.json
