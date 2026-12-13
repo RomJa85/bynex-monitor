@@ -191,7 +191,7 @@ def edit_server_settings():
         return
     original = json.loads(json.dumps(settings))
     keys = list(SERVER_SETTING_DEFINITIONS)
-    print("\\nНастройки сервера")
+    print("\nНастройки сервера")
     for index, key in enumerate(keys, 1):
         definition = SERVER_SETTING_DEFINITIONS[key]
         print("{}. {}: {} {} (диапазон {}–{}; применение: {})".format(
@@ -215,7 +215,7 @@ def edit_server_settings():
     except ValueError as error:
         print("Изменение отклонено: {}".format(error))
         return
-    print("\\nБудет изменено:")
+    print("\nБудет изменено:")
     print("  {}: {} → {} {}".format(
         definition["title"], original["server"][key],
         settings["server"][key], definition["unit"]
@@ -495,6 +495,8 @@ def help_menu():
 - Bridge получает только раздел bridge через локальный API сервера.
 - Секреты хранятся отдельно в secrets.json и не передаются Bridge.
 - Изменения интервалов применяются Bridge после получения новой конфигурации.
+- Настройки сервера с пометкой «next» применяются к следующим запросам.
+- Параметры диагностики и максимальная параллельность применяются после перезапуска сервера.
 - Для перезагрузки вкладки используется Chrome alarm; минимальная точность
   интервала ограничивается возможностями Chrome.
 """)
