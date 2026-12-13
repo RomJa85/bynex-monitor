@@ -217,5 +217,12 @@ class DiagnosticEventStoreTests(unittest.TestCase):
             )
         )
 
+    def test_custom_event_capacity_is_respected(self):
+        store = DiagnosticEventStore(max_events=2)
+        for _ in range(3):
+            self.assertTrue(store.add_event(make_event()))
+        self.assertEqual(store.max_events, 2)
+        self.assertEqual(len(store.get_events()), 2)
+
 if __name__ == "__main__":
     unittest.main()

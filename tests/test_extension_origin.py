@@ -4,6 +4,7 @@ import unittest
 from http.server import ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from unittest.mock import patch
 
 import server
 
@@ -61,6 +62,14 @@ class ExtensionOriginTests(unittest.TestCase):
         except HTTPError as exc:
             return exc.code, exc.read()
 
+    def _get(self, path, origin):
+        req = Request(self.base + path, headers={"Origin": origin}, method="GET")
+        try:
+            with urlopen(req, timeout=5) as resp:
+                return resp.status, resp.read()
+        except HTTPError as exc:
+            return exc.code, exc.read()
+
     def _options(self, path, origin):
         req = Request(self.base + path, headers={"Origin": origin}, method="OPTIONS")
         try:
@@ -79,6 +88,32 @@ class ExtensionOriginTests(unittest.TestCase):
             self.assertEqual(other[0], 403, path)
             foreign = self._post(path, FOREIGN)
             self.assertEqual(foreign[0], 403, path)
+
+    def test_bridge_config_is_readable_only_by_installed_extension(self):
+        status, body = self._get("/api/bridge-config", EXTENSION)
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertIn("revision", payload)
+        self.assertIn("settings", payload)
+        self.assertIn("session_activity_base_ms", payload["settings"])
+
+        foreign_status, _ = self._get("/api/bridge-config", FOREIGN)
+        self.assertEqual(foreign_status, 403)
+        other_extension_status, _ = self._get("/api/bridge-config", OTHER_EXT)
+        self.assertEqual(other_extension_status, 403)
+
+    def test_bridge_config_returns_503_when_admin_settings_are_invalid(self):
+        with patch.object(
+            server, "load_settings", side_effect=ValueError("corrupt settings")
+        ):
+            status, body = self._get("/api/bridge-config", EXTENSION)
+        self.assertEqual(status, 503)
+        self.assertIn(b"configuration is unavailable", body.lower())
+
+    def test_options_bridge_config_extension_origin(self):
+        status, headers = self._options("/api/bridge-config", EXTENSION)
+        self.assertEqual(status, 204)
+        self.assertEqual(headers.get("Access-Control-Allow-Origin"), EXTENSION)
 
     def test_options_extension_origin(self):
         status, headers = self._options("/api/wallet-extended", EXTENSION)

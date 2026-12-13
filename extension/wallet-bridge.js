@@ -8,14 +8,34 @@
         '[data-testid="wallets.page_app-drop_currencylabel_wallet_currency_id"] app-drop-label';
 
     const ALLOWED_CURRENCIES = new Set(["BYN", "USD", "BTC"]);
-    const MUTATION_DEBOUNCE_MS = 250;
-    const SESSION_ACTIVITY_BASE_MS = 45_000;
-    const SESSION_ACTIVITY_RANDOM_MS = 15_000;
-    const DOM_RETRY_MS = 1_000;
-    const DOM_RETRY_LIMIT = 60;
+    const DEFAULT_BRIDGE_CONFIG = {
+        mutation_debounce_ms: 250,
+        session_activity_base_ms: 45000,
+        session_activity_random_ms: 15000,
+        dom_retry_ms: 1000,
+        dom_retry_limit: 60,
+        connection_heartbeat_ms: 15000,
+        extended_balances_interval_ms: 60000,
+        orders_interval_ms: 12000,
+        reload_interval_minutes: 10,
+        config_poll_interval_ms: 60000
+    };
 
     let instance = null;
     let startRequestId = 0;
+
+    function timestampedConsole(method, ...args) {
+        const now = new Date();
+        const time = now.toLocaleTimeString("ru-RU", { hour12: false }) +
+            "." + String(now.getMilliseconds()).padStart(3, "0");
+        console[method]("[BYNEX Monitor] [" + time + "]", ...args);
+    }
+
+    const bridgeLogger = {
+        info: (...args) => timestampedConsole("info", ...args),
+        warn: (...args) => timestampedConsole("warn", ...args),
+        error: (...args) => timestampedConsole("error", ...args)
+    };
 
 
     const historyJournal = globalThis.BynexHistoryJournal.createHistoryJournal({
@@ -30,7 +50,7 @@
                 json: async () => result.body
             };
         },
-        log: console
+        log: bridgeLogger
     });
     const enqueueHistoryEvent = historyJournal.enqueueHistoryEvent;
     const flushHistoryQueue = historyJournal.flushHistoryQueue;
@@ -62,7 +82,35 @@
 
 
     function log(...args) {
-        console.info("[BYNEX Monitor]", ...args);
+        bridgeLogger.info(...args);
+    }
+
+    function formatBridgeConfig(config) {
+        const seconds = value => Number((value / 1000).toFixed(3));
+        const reloadSeconds = config.reload_interval_minutes * 60;
+        return {
+            "Задержка debounce": seconds(config.mutation_debounce_ms) + " сек",
+            "Активность сессии": seconds(config.session_activity_base_ms) +
+                " сек + случайно до " + seconds(config.session_activity_random_ms) + " сек",
+            "Повтор поиска DOM": seconds(config.dom_retry_ms) + " сек",
+            "Максимум попыток поиска DOM": config.dom_retry_limit,
+            "Heartbeat": seconds(config.connection_heartbeat_ms) + " сек",
+            "Обновление остатков": seconds(config.extended_balances_interval_ms) + " сек",
+            "Проверка ордеров": seconds(config.orders_interval_ms) + " сек",
+            "Перезагрузка страницы": reloadSeconds + " сек (" +
+                config.reload_interval_minutes + " мин)",
+            "Опрос конфигурации": seconds(config.config_poll_interval_ms) + " сек"
+        };
+    }
+
+    function logAppliedBridgeConfig(config, revision, changed) {
+        const revisionLabel = Number.isInteger(revision) ? revision : "неизвестна";
+        log(
+            changed
+                ? "Настройки Bridge изменены (revision " + revisionLabel + "):"
+                : "Применена конфигурация Bridge (revision " + revisionLabel + "):",
+            formatBridgeConfig(config)
+        );
     }
 
     async function sendConnectionDiagnostic(details = {}) {
@@ -73,7 +121,7 @@
             if (!endpoint.pathname.endsWith("/api/wallet-balance")) return;
             await localApi("/api/bynex-connection", details);
         } catch (error) {
-            console.warn("[BYNEX Monitor] Не удалось передать диагностику связи:", error.message);
+            bridgeLogger.warn("Не удалось передать диагностику связи:", error.message);
         }
     }
 
@@ -221,7 +269,7 @@
 
             // Reliable history delivery with queue + retries (does not block assets upload)
             enqueueHistoryEvent(eventId, fullAssets).then(() => flushHistoryQueue(historyEndpoint)).catch(err => {
-                console.warn("[BYNEX Monitor] История: ошибка постановки в очередь:", err.message);
+                bridgeLogger.warn("История: ошибка постановки в очередь:", err.message);
             });
 
             // Continue with existing nonzero assets upload
@@ -238,7 +286,7 @@
             log("Переданы ненулевые остатки валют:", result.wallet_assets.assets.length);
         } catch (error) {
             await sendConnectionDiagnostic({ page_present: true, api_check: true, auth_state: "api_unreachable", api_ok: false, api_status: null });
-            console.error("[BYNEX Monitor] Ошибка обновления расширенных балансов:", error.message);
+            bridgeLogger.error("Ошибка обновления расширенных балансов:", error.message);
         }
     }
 
@@ -248,7 +296,7 @@
 
         const current = readWalletBalance();
         if (!current) {
-            console.warn("[BYNEX Monitor] Баланс или валюта пока не доступны.");
+            bridgeLogger.warn("Баланс или валюта пока не доступны.");
             return;
         }
 
@@ -277,7 +325,7 @@
             log("Баланс передан:", result.wallet_balance.currency,
                 result.wallet_balance.balance);
         } catch (error) {
-            console.error("[BYNEX Monitor] Ошибка передачи баланса:", error);
+            bridgeLogger.error("Ошибка передачи баланса:", error);
         } finally {
             activeInstance.sending = false;
             if (activeInstance.sendPending) {
@@ -294,7 +342,7 @@
             if (!instance || instance.stopped) return;
             instance.debounceTimer = null;
             sendWalletBalance();
-        }, MUTATION_DEBOUNCE_MS);
+        }, instance.config.mutation_debounce_ms);
     }
 
     function dispatchSessionActivity() {
@@ -311,8 +359,8 @@
             log("Событие активности отправлено.");
         }
 
-        const delay = SESSION_ACTIVITY_BASE_MS +
-            Math.floor(Math.random() * SESSION_ACTIVITY_RANDOM_MS) + 1;
+        const delay = instance.config.session_activity_base_ms +
+            Math.floor(Math.random() * instance.config.session_activity_random_ms) + 1;
         instance.sessionActivityTimer = setTimeout(dispatchSessionActivity, delay);
     }
 
@@ -402,6 +450,10 @@
     async function pollOrders() {
         const activeInstance = instance;
         if (!activeInstance || activeInstance.stopped || !activeInstance.apiUrl || activeInstance.ordersPolling) return;
+        const pollStartedAt = Date.now();
+        const previousPollAt = activeInstance.lastOrdersPollAt;
+        const actualIntervalMs = previousPollAt === null ? null : pollStartedAt - previousPollAt;
+        activeInstance.lastOrdersPollAt = pollStartedAt;
         activeInstance.ordersPolling = true;
         try {
             const rawAuthData = localStorage.getItem("bynex_token");
@@ -470,12 +522,26 @@
                 try {
                     await sendOrderTransactions(orderId, token, transactionEndpoint.toString());
                 } catch (error) {
-                    console.warn("[BYNEX Monitor] Итоговая проверка ордера " + orderId + " отложена:", error.message);
+                    bridgeLogger.warn("Итоговая проверка ордера " + orderId + " отложена:", error.message);
                 }
             }
-            activeInstance.lastOrdersPollAt = Date.now();
+            const durationMs = Date.now() - pollStartedAt;
+            log(
+                "Мониторинг ордеров: проверка завершена;",
+                "ордеров:", orders.length + ";",
+                "ожидают итоговой проверки:", pendingIds.length + ";",
+                "фактический интервал:", actualIntervalMs === null
+                    ? "первый запуск"
+                    : (actualIntervalMs / 1000).toFixed(1) + " сек;",
+                "длительность:", durationMs + " мс"
+            );
         } catch (error) {
-            console.warn("[BYNEX Monitor] Мониторинг ордеров:", error.message);
+            const durationMs = Date.now() - pollStartedAt;
+            bridgeLogger.warn(
+                "Мониторинг ордеров: ошибка;",
+                error.message,
+                "длительность:", durationMs + " мс"
+            );
         } finally {
             activeInstance.ordersPolling = false;
         }
@@ -488,13 +554,13 @@
         const currencyElement = document.querySelector(CURRENCY_SELECTOR);
 
         if (!balanceElement || !currencyElement) {
-            if (attempt >= DOM_RETRY_LIMIT) {
-                console.error("[BYNEX Monitor] Не найдены элементы кошелька за 60 секунд.");
+            if (attempt >= instance.config.dom_retry_limit) {
+                bridgeLogger.error("Не найдены элементы кошелька после " + instance.config.dom_retry_limit + " попыток.");
                 return;
             }
             instance.domRetryTimer = setTimeout(
                 () => startWhenDomReady(settings, attempt + 1),
-                DOM_RETRY_MS
+                instance.config.dom_retry_ms
             );
             return;
         }
@@ -514,20 +580,27 @@
         sendConnectionDiagnostic({ page_present: true, auth_state: "checking" });
         instance.connectionHeartbeatTimer = setInterval(() => {
             sendConnectionDiagnostic({ page_present: true });
-        }, 15_000);
+        }, instance.config.connection_heartbeat_ms);
         sendExtendedBalances();
-        instance.extendedBalancesTimer = setInterval(sendExtendedBalances, 60_000);
+        instance.extendedBalancesTimer = setInterval(
+            sendExtendedBalances, instance.config.extended_balances_interval_ms
+        );
         pollOrders();
-        instance.ordersTimer = setInterval(pollOrders, 12_000);
+        instance.ordersTimer = setInterval(
+            pollOrders, instance.config.orders_interval_ms
+        );
 
-        log("Bridge запущен. Перезагрузка страницы — каждые 10 минут.");
+        log("Bridge запущен. Перезагрузка страницы — каждые " +
+            instance.config.reload_interval_minutes + " минут.");
     }
 
     async function startBridge() {
         const requestId = ++startRequestId;
+        const previousConfig = instance && !instance.stopped ? instance.config : null;
         const settings = await chrome.storage.local.get({
             enabled: false,
-            apiUrl: ""
+            apiUrl: "",
+            bridgeConfig: null
         });
         if (requestId !== startRequestId) return;
         if (!settings.enabled) {
@@ -536,8 +609,15 @@
         }
 
         stopBridge();
+        const suppliedConfig = settings.bridgeConfig?.settings || {};
+        const bridgeConfig = { ...DEFAULT_BRIDGE_CONFIG };
+        for (const key of Object.keys(DEFAULT_BRIDGE_CONFIG)) {
+            const value = suppliedConfig[key];
+            if (Number.isInteger(value)) bridgeConfig[key] = value;
+        }
         instance = {
             stopped: false,
+            config: bridgeConfig,
             apiUrl: settings.apiUrl || "",
             sending: false,
             lastSignature: null,
@@ -553,12 +633,23 @@
             connectionHeartbeatTimer: null
         };
 
+        const configChanged = previousConfig !== null &&
+            JSON.stringify(previousConfig) !== JSON.stringify(bridgeConfig);
+        if (previousConfig === null || configChanged) {
+            logAppliedBridgeConfig(
+                bridgeConfig,
+                settings.bridgeConfig?.revision,
+                configChanged
+            );
+        }
+
         startWhenDomReady(settings);
     }
 
     chrome.runtime.onMessage.addListener(message => {
         if (message?.type === "BYNEX_START") startBridge();
         if (message?.type === "BYNEX_STOP") stopBridge();
+        if (message?.type === "BYNEX_CONFIG_UPDATED") startBridge();
     });
 
     // Защита от повторного исполнения скрипта в одном документе.

@@ -11,6 +11,12 @@ import time
 from diagnostic_events import DiagnosticEventStore
 from diagnostic_journal import DiagnosticJournal
 from balance_history import BalanceHistory
+from admin_settings import (
+    DEFAULT_SETTINGS,
+    load_settings,
+    save_settings,
+    resolve_extension_origin,
+)
 from collections import defaultdict, deque
 from contextlib import closing
 from datetime import datetime, timezone, timedelta
@@ -23,12 +29,9 @@ from urllib.request import Request, urlopen
 API_BASE = "https://bynex.io/trading/ru/api/symbolOrderBook/pair/"
 GITHUB_ORIGIN = "https://romja85.github.io"
 BYNEX_ORIGIN = "https://bynex.io"
-# Exact Chrome Extension origin. Override with BYNEX_EXTENSION_ORIGIN if the
-# unpacked extension id changes. Never accept arbitrary chrome-extension://.
-EXTENSION_ORIGIN = os.environ.get(
-    "BYNEX_EXTENSION_ORIGIN",
-    "chrome-extension://ednebdllceoienjfpljalcaehhlhnhii",
-)
+# Set from the validated administrative configuration during server startup.
+# Never accept arbitrary chrome-extension:// origins.
+EXTENSION_ORIGIN = DEFAULT_SETTINGS["server"]["extension_origin"]
 WALLET_API_PATHS = (
     "/api/wallet-balance",
     "/api/wallet-assets",
@@ -92,6 +95,7 @@ atomic_write_lock = threading.Lock()
 # Сериализует получение snapshot и запись состояния ордеров.
 orders_state_persist_lock = threading.Lock()
 config = None
+admin_settings = None
 fired_state = {}
 status_state = {}
 wallet_balance_state = {
@@ -244,10 +248,27 @@ def utc_now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def get_server_settings():
+    try:
+        settings, _ = load_settings()
+        return settings.get("server", DEFAULT_SETTINGS["server"])
+    except (ValueError, OSError):
+        return DEFAULT_SETTINGS["server"]
+
+
+def get_arbitrage_archive_settings():
+    try:
+        settings, _ = load_settings()
+        return settings.get("arbitrage_archive", DEFAULT_SETTINGS["arbitrage_archive"])
+    except (ValueError, OSError):
+        return DEFAULT_SETTINGS["arbitrage_archive"]
+
+
 def get_history_connection():
-    connection = sqlite3.connect(ARBITRAGE_HISTORY_DB, timeout=30)
+    timeout = get_arbitrage_archive_settings()["sqlite_timeout_seconds"]
+    connection = sqlite3.connect(ARBITRAGE_HISTORY_DB, timeout=timeout)
     connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA busy_timeout = 30000")
+    connection.execute("PRAGMA busy_timeout = {}".format(timeout * 1000))
     return connection
 
 
@@ -274,6 +295,12 @@ def init_arbitrage_history_db():
         connection.execute("CREATE INDEX IF NOT EXISTS idx_arb_history_currency ON arbitrage_history(start_currency)")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_arb_history_margin ON arbitrage_history(margin)")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_arb_history_threshold ON arbitrage_history(meets_threshold)")
+        archive_settings = get_arbitrage_archive_settings()
+        if archive_settings["auto_cleanup"] and archive_settings["retention_days"] > 0:
+            connection.execute(
+                "DELETE FROM arbitrage_history WHERE datetime(calculated_at) < datetime('now', ?)",
+                ("-{} days".format(archive_settings["retention_days"]),),
+            )
         connection.commit()
 
 
@@ -288,8 +315,11 @@ def aggregate_route_fees(route):
 
 
 def save_arbitrage_routes(routes, min_margin, config_revision):
+    if not get_arbitrage_archive_settings()["enabled"]:
+        return 0
     if not routes:
         return 0
+    archive_settings = get_arbitrage_archive_settings()
     timestamp = utc_now()
     rows = []
     for route in routes:
@@ -312,6 +342,11 @@ def save_arbitrage_routes(routes, min_margin, config_revision):
             int(config_revision),
         ))
     with closing(get_history_connection()) as connection:
+        if archive_settings["auto_cleanup"] and archive_settings["retention_days"] > 0:
+            connection.execute(
+                "DELETE FROM arbitrage_history WHERE datetime(calculated_at) < datetime('now', ?)",
+                ("-{} days".format(archive_settings["retention_days"]),),
+            )
         connection.executemany("""
             INSERT INTO arbitrage_history (
                 calculated_at, start_currency, start_amount, final_amount,
@@ -1071,7 +1106,7 @@ def fetch_orderbook(pair):
             "Referer": "https://bynex.io/",
         },
     )
-    with urlopen(request, timeout=15) as response:
+    with urlopen(request, timeout=get_server_settings()["bynex_request_timeout_seconds"]) as response:
         data = json.loads(response.read().decode("utf-8"))
 
     bids = data.get("bids") or []
@@ -1112,7 +1147,7 @@ def send_telegram_message(message):
         method="POST",
     )
     try:
-        with urlopen(request, timeout=15) as response:
+        with urlopen(request, timeout=get_server_settings()["telegram_timeout_seconds"]) as response:
             result = json.loads(response.read().decode("utf-8"))
         if result.get("ok"):
             with lock:
@@ -1148,11 +1183,15 @@ def fetch_full_orderbook(pair):
     )
     total_started = time.perf_counter()
     wait_started = time.perf_counter()
-    orderbook_upstream_semaphore.acquire()
+    acquired = orderbook_upstream_semaphore.acquire(
+        timeout=get_server_settings()["orderbook_semaphore_wait_seconds"]
+    )
     record_timing("upstream_semaphore_wait", time.perf_counter() - wait_started, pair)
+    if not acquired:
+        raise TimeoutError("Timed out waiting for an upstream connection")
     try:
         http_started = time.perf_counter()
-        with urlopen(request, timeout=15) as response:
+        with urlopen(request, timeout=get_server_settings()["bynex_request_timeout_seconds"]) as response:
             record_timing("upstream_http_headers", time.perf_counter() - http_started, pair)
             read_started = time.perf_counter()
             raw_data = response.read()
@@ -1697,6 +1736,10 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 and path == "/api/diagnostics/events"
             )
             or wallet_origin_allowed(origin, path)
+            or (
+                origin == EXTENSION_ORIGIN
+                and path == "/api/bridge-config"
+            )
         )
         if origin_allowed:
             self.send_header("Access-Control-Allow-Origin", origin)
@@ -1735,6 +1778,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             "/api/arbitrage/history/export",
             "/api/arbitrage/calculate",
             "/api/diagnostics/events",
+            "/api/bridge-config",
         )
         if parsed.path not in allowed_paths:
             self.send_error(404, "Not found")
@@ -1747,6 +1791,10 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 and origin == "http://127.0.0.1:8000"
             )
             or wallet_origin_allowed(origin, parsed.path)
+            or (
+                parsed.path == "/api/bridge-config"
+                and origin == EXTENSION_ORIGIN
+            )
         )
         if not origin_allowed:
             self.send_error(403, "Origin not allowed")
@@ -1816,7 +1864,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 semaphore_wait_started = time.perf_counter()
 
                 semaphore_acquired = orderbook_upstream_semaphore.acquire(
-                    timeout=15
+                    timeout=get_server_settings()["orderbook_semaphore_wait_seconds"]
                 )
 
                 semaphore_wait_duration = (
@@ -1852,7 +1900,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 stage_started = time.perf_counter()
 
                 try:
-                    response = urlopen(request, timeout=15)
+                    response = urlopen(request, timeout=get_server_settings()["bynex_request_timeout_seconds"])
                 finally:
                     record_timing(
                         "http_orderbook_upstream_http",
@@ -2090,9 +2138,10 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 })
                 return
 
-            if limit < 1 or limit > 200:
+            max_events = diagnostic_event_store.max_events
+            if limit < 1 or limit > max_events:
                 self.send_json(400, {
-                    "error": "Лимит должен быть от 1 до 200"
+                    "error": "Лимит должен быть от 1 до {}".format(max_events)
                 })
                 return
 
@@ -2112,6 +2161,24 @@ class BynexHandler(SimpleHTTPRequestHandler):
             self.send_json(200, {
                 "events": events,
                 "count": len(events)
+            })
+            return
+
+        if parsed.path == "/api/bridge-config":
+            if self.headers.get("Origin") != EXTENSION_ORIGIN:
+                self.send_error(403, "Origin not allowed")
+                return
+            try:
+                current_settings, _ = load_settings()
+            except ValueError as error:
+                print("ADMIN SETTINGS: {}".format(error))
+                self.send_json(503, {
+                    "error": "Administrative Bridge configuration is unavailable"
+                })
+                return
+            self.send_json(200, {
+                "revision": current_settings["revision"],
+                "settings": current_settings["bridge"],
             })
             return
 
@@ -2526,11 +2593,42 @@ class BynexHandler(SimpleHTTPRequestHandler):
 
 
 def main():
-    global config, fired_state, monitor_thread
+    global config, fired_state, monitor_thread, admin_settings
+    global orderbook_upstream_semaphore, diagnostic_journal, diagnostic_event_store
+    global DIAGNOSTICS_ROLLING, timing_samples, HTTP_DIAGNOSTICS_MAX_ROUTES
+    global EXTENSION_ORIGIN
 
     stop_event.clear()
     wake_event.clear()
     init_arbitrage_history_db()
+    try:
+        admin_settings, settings_file_exists = load_settings()
+        EXTENSION_ORIGIN = resolve_extension_origin(
+            admin_settings,
+            settings_file_exists,
+            os.environ.get("BYNEX_EXTENSION_ORIGIN"),
+        )
+        if not settings_file_exists:
+            admin_settings = save_settings(admin_settings)
+        server_settings = admin_settings["server"]
+        orderbook_upstream_semaphore = threading.BoundedSemaphore(
+            server_settings["orderbook_max_concurrent"]
+        )
+        DIAGNOSTICS_ROLLING = server_settings["diagnostics_rolling_samples"]
+        timing_samples = defaultdict(lambda: deque(maxlen=DIAGNOSTICS_ROLLING))
+        HTTP_DIAGNOSTICS_MAX_ROUTES = server_settings["http_diagnostics_max_routes"]
+        diagnostic_journal = DiagnosticJournal(
+            os.path.join(BASE_DIR, "diagnostics"),
+            max_bytes=server_settings["diagnostic_journal_max_mb"] * 1024 * 1024,
+            backup_count=server_settings["diagnostic_journal_backup_count"],
+        )
+        diagnostic_event_store = DiagnosticEventStore(
+            journal=diagnostic_journal,
+            max_events=server_settings["diagnostic_events_max_count"],
+        )
+    except ValueError as error:
+        print("WARNING: {}. Используются безопасные значения по умолчанию.".format(error))
+        admin_settings = DEFAULT_SETTINGS
     config = validate_config(read_json(CONFIG_FILE, DEFAULT_CONFIG))
     if not os.path.exists(CONFIG_FILE):
         atomic_write_json(CONFIG_FILE, config)
@@ -2560,7 +2658,10 @@ def main():
     print("BYNEX Monitor server started")
     print("Open http://127.0.0.1:8000/bynex_monitor.html")
     print("GitHub Pages origin:", GITHUB_ORIGIN)
+    print("Chrome Extension origin:", EXTENSION_ORIGIN)
     print("API config: POST /api/config без пароля; revision conflict protection включена.")
+    print("Bridge config: GET /api/bridge-config (только для установленного расширения).")
+    print("Административные настройки: setup.py → меню администрирования.")
     print("Диагностика фонового цикла: GET /api/status")
     print("Press Ctrl+C to stop")
     try:
