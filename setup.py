@@ -4,7 +4,6 @@ import json
 import os
 import secrets
 import sqlite3
-import shutil
 import csv
 from datetime import datetime, timezone
 
@@ -232,7 +231,12 @@ def edit_archive_settings():
 
 
 def archive_connection():
-    return sqlite3.connect(ARBITRAGE_HISTORY_DB, timeout=30)
+    try:
+        settings, _ = load_settings()
+    except ValueError:
+        settings = DEFAULT_SETTINGS
+    timeout = settings["arbitrage_archive"]["sqlite_timeout_seconds"]
+    return sqlite3.connect(ARBITRAGE_HISTORY_DB, timeout=timeout)
 
 
 def show_archive_status(settings):
@@ -240,7 +244,13 @@ def show_archive_status(settings):
     if not os.path.exists(ARBITRAGE_HISTORY_DB):
         print("База данных ещё не создана.")
         return
-    size = os.path.getsize(ARBITRAGE_HISTORY_DB)
+    size = sum(
+        os.path.getsize(path) for path in (
+            ARBITRAGE_HISTORY_DB,
+            ARBITRAGE_HISTORY_DB + "-wal",
+            ARBITRAGE_HISTORY_DB + "-shm",
+        ) if os.path.exists(path)
+    )
     try:
         with archive_connection() as connection:
             count = connection.execute("SELECT COUNT(*) FROM arbitrage_history").fetchone()[0]
