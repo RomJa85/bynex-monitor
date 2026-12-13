@@ -9,6 +9,7 @@ on:
       - main
       - "diagnostics/**"
       - "issue-*"
+      - "feature/**"
 
 permissions:
   contents: read
