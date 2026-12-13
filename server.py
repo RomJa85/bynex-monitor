@@ -11,7 +11,12 @@ import time
 from diagnostic_events import DiagnosticEventStore
 from diagnostic_journal import DiagnosticJournal
 from balance_history import BalanceHistory
-from admin_settings import DEFAULT_SETTINGS, load_settings, save_settings
+from admin_settings import (
+    DEFAULT_SETTINGS,
+    load_settings,
+    save_settings,
+    resolve_extension_origin,
+)
 from collections import defaultdict, deque
 from contextlib import closing
 from datetime import datetime, timezone, timedelta
@@ -24,12 +29,9 @@ from urllib.request import Request, urlopen
 API_BASE = "https://bynex.io/trading/ru/api/symbolOrderBook/pair/"
 GITHUB_ORIGIN = "https://romja85.github.io"
 BYNEX_ORIGIN = "https://bynex.io"
-# Exact Chrome Extension origin. Override with BYNEX_EXTENSION_ORIGIN if the
-# unpacked extension id changes. Never accept arbitrary chrome-extension://.
-EXTENSION_ORIGIN = os.environ.get(
-    "BYNEX_EXTENSION_ORIGIN",
-    "chrome-extension://ednebdllceoienjfpljalcaehhlhnhii",
-)
+# Set from the validated administrative configuration during server startup.
+# Never accept arbitrary chrome-extension:// origins.
+EXTENSION_ORIGIN = DEFAULT_SETTINGS["server"]["extension_origin"]
 WALLET_API_PATHS = (
     "/api/wallet-balance",
     "/api/wallet-assets",
@@ -2594,12 +2596,18 @@ def main():
     global config, fired_state, monitor_thread, admin_settings
     global orderbook_upstream_semaphore, diagnostic_journal, diagnostic_event_store
     global DIAGNOSTICS_ROLLING, timing_samples, HTTP_DIAGNOSTICS_MAX_ROUTES
+    global EXTENSION_ORIGIN
 
     stop_event.clear()
     wake_event.clear()
     init_arbitrage_history_db()
     try:
         admin_settings, settings_file_exists = load_settings()
+        EXTENSION_ORIGIN = resolve_extension_origin(
+            admin_settings,
+            settings_file_exists,
+            os.environ.get("BYNEX_EXTENSION_ORIGIN"),
+        )
         if not settings_file_exists:
             admin_settings = save_settings(admin_settings)
         server_settings = admin_settings["server"]
@@ -2650,6 +2658,7 @@ def main():
     print("BYNEX Monitor server started")
     print("Open http://127.0.0.1:8000/bynex_monitor.html")
     print("GitHub Pages origin:", GITHUB_ORIGIN)
+    print("Chrome Extension origin:", EXTENSION_ORIGIN)
     print("API config: POST /api/config без пароля; revision conflict protection включена.")
     print("Bridge config: GET /api/bridge-config (только для установленного расширения).")
     print("Административные настройки: setup.py → меню администрирования.")
