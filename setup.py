@@ -60,7 +60,7 @@ def test_bridge_channel():
         with urlopen(request, timeout=5) as response:
             command = json.loads(response.read().decode("utf-8"))
         command_id = command["command_id"]
-        print("\\nКоманда диагностики поставлена в очередь: {}".format(command_id))
+        print("\nКоманда диагностики поставлена в очередь: {}".format(command_id))
         print("Ожидание ответа Bridge (до 15 секунд)...")
         deadline = time.monotonic() + 15
         latest = command
