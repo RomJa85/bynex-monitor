@@ -15,3 +15,9 @@ server_settings.json.tmp
 /arbitrage_history_backups/
 /arbitrage_history_export_*.csv
 /arbitrage_history_export_*.json
+
+# Durable Bridge command queue
+/bridge_commands.db
+/bridge_commands.db-wal
+/bridge_commands.db-shm
+/bridge_commands.db-journal
