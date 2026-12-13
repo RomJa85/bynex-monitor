@@ -107,6 +107,12 @@ function createServiceWorkerHarness({ storedConfig, fetchResponse }) {
     const context = {
         chrome,
         fetch: async () => fetchResponse,
+        setTimeout: () => 1,
+        clearTimeout() {},
+        setInterval: () => 1,
+        clearInterval() {},
+        crypto: { randomUUID: () => "test-uuid" },
+        WebSocket: { OPEN: 1, CONNECTING: 0 },
         URL,
         Date,
         Number,
