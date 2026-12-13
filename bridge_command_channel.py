@@ -85,7 +85,7 @@ class BridgeCommandStore:
             raise ValueError("ttl_seconds must be between 5 and 300")
         now = utc_now()
         command_id = str(uuid.uuid4())
-        with self._lock, self._connect() as connection:
+        with self._lock, closing(self._connect()) as connection:
             cursor = connection.execute("""
                 INSERT INTO bridge_commands (
                     command_id, command_type, params_json, status,
@@ -129,7 +129,7 @@ class BridgeCommandStore:
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("Invalid pending command limit")
         now = time.time()
-        with self._lock, self._connect() as connection:
+        with self._lock, closing(self._connect()) as connection:
             connection.execute("""
                 UPDATE bridge_commands
                 SET status = 'expired', updated_at = ?
@@ -145,7 +145,7 @@ class BridgeCommandStore:
 
     def mark_sent(self, command_id):
         now = utc_now()
-        with self._lock, self._connect() as connection:
+        with self._lock, closing(self._connect()) as connection:
             connection.execute("""
                 UPDATE bridge_commands
                 SET status = CASE WHEN status = 'queued' THEN 'sent' ELSE status END,
@@ -158,7 +158,7 @@ class BridgeCommandStore:
         if status not in ("received", "rejected"):
             raise ValueError("Invalid ACK status")
         now = utc_now()
-        with self._lock, self._connect() as connection:
+        with self._lock, closing(self._connect()) as connection:
             if status == "received":
                 connection.execute("""
                     UPDATE bridge_commands SET status = 'received',
@@ -177,7 +177,7 @@ class BridgeCommandStore:
         if status != "running":
             raise ValueError("Unsupported command status")
         now = utc_now()
-        with self._lock, self._connect() as connection:
+        with self._lock, closing(self._connect()) as connection:
             connection.execute("""
                 UPDATE bridge_commands SET status = 'running',
                     started_at = COALESCE(started_at, ?), updated_at = ?
@@ -190,7 +190,7 @@ class BridgeCommandStore:
             raise ValueError("Invalid result status")
         now = utc_now()
         result_json = json.dumps(result, ensure_ascii=False, separators=(",", ":")) if result is not None else None
-        with self._lock, self._connect() as connection:
+        with self._lock, closing(self._connect()) as connection:
             connection.execute("""
                 UPDATE bridge_commands SET status = ?, result_json = ?,
                     error = ?, completed_at = ?, updated_at = ?
@@ -200,7 +200,7 @@ class BridgeCommandStore:
             connection.commit()
 
     def get(self, command_id):
-        with self._lock, self._connect() as connection:
+        with self._lock, closing(self._connect()) as connection:
             row = connection.execute(
                 "SELECT * FROM bridge_commands WHERE command_id = ?", (command_id,)
             ).fetchone()
