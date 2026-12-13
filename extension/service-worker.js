@@ -302,7 +302,10 @@ async function handleCommandSocketMessage(event, generation) {
     if (message.type === "sync_result") {
         const seq = Number(message.payload.last_seq);
         if (Number.isInteger(seq) && seq >= 0) {
-            await chrome.storage.local.set({ bridgeLastSeq: seq });
+            const state = await chrome.storage.local.get({ bridgeLastSeq: 0 });
+            await chrome.storage.local.set({
+                bridgeLastSeq: Math.max(state.bridgeLastSeq || 0, seq)
+            });
         }
     }
 }
