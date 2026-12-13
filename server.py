@@ -309,6 +309,7 @@ def save_arbitrage_routes(routes, min_margin, config_revision):
         return 0
     if not routes:
         return 0
+    archive_settings = get_arbitrage_archive_settings()
     timestamp = utc_now()
     rows = []
     for route in routes:
@@ -331,6 +332,11 @@ def save_arbitrage_routes(routes, min_margin, config_revision):
             int(config_revision),
         ))
     with closing(get_history_connection()) as connection:
+        if archive_settings["auto_cleanup"] and archive_settings["retention_days"] > 0:
+            connection.execute(
+                "DELETE FROM arbitrage_history WHERE datetime(calculated_at) < datetime('now', ?)",
+                ("-{} days".format(archive_settings["retention_days"]),),
+            )
         connection.executemany("""
             INSERT INTO arbitrage_history (
                 calculated_at, start_currency, start_amount, final_amount,
