@@ -295,6 +295,14 @@ async function handleCommandSocketMessage(event, generation) {
         executeBridgeCommand(message.payload);
         return;
     }
+    if (message.type === "server_ack" && message.payload.stored === true &&
+        typeof message.payload.command_id === "string") {
+        const stored = await chrome.storage.local.get({ bridgeCommandResults: {} });
+        const cache = stored.bridgeCommandResults || {};
+        delete cache[message.payload.command_id];
+        await chrome.storage.local.set({ bridgeCommandResults: cache });
+        return;
+    }
     if (message.type === "ping") {
         sendCommandSocketMessage("pong", { server_time: message.sent_at });
         return;
