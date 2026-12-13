@@ -16,6 +16,7 @@ from admin_settings import (
     load_settings,
     save_settings,
     validate_settings,
+    normalize_extension_origin,
 )
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -90,6 +91,7 @@ def show_settings(settings):
             key, definition["title"], value, definition["unit"]
         ))
     print("\nНастройки сервера")
+    print("  Origin Chrome Extension: {}".format(settings["server"]["extension_origin"]))
     for key, definition in SERVER_SETTING_DEFINITIONS.items():
         value = settings["server"][key]
         print("  {}: {} {} (применение: {})".format(
@@ -241,7 +243,9 @@ def reset_server_settings():
         print(error)
         return
     candidate = json.loads(json.dumps(settings))
+    current_extension_origin = settings["server"]["extension_origin"]
     candidate["server"] = json.loads(json.dumps(DEFAULT_SETTINGS["server"]))
+    candidate["server"]["extension_origin"] = current_extension_origin
     print("\nБудут восстановлены настройки производительности и диагностики сервера.")
     for key, definition in SERVER_SETTING_DEFINITIONS.items():
         print("  {}: {} {}".format(definition["title"], candidate["server"][key], definition["unit"]))
@@ -256,21 +260,59 @@ def reset_server_settings():
         print("Ошибка сохранения: {}".format(error))
 
 
+def edit_extension_origin():
+    try:
+        settings, _ = load_settings()
+    except ValueError as error:
+        print(error)
+        return
+    current = settings["server"]["extension_origin"]
+    print("\nНастройка Origin Chrome Extension")
+    print("Текущее значение: {}".format(current))
+    print("Можно ввести ID расширения (32 символа a–p) или полный Origin.")
+    raw = input("Новый Origin (Enter — без изменений): ").strip()
+    if not raw:
+        return
+    try:
+        normalized = normalize_extension_origin(raw)
+        settings["server"]["extension_origin"] = normalized
+        settings = validate_settings(settings)
+    except ValueError as error:
+        print("Изменение отклонено: {}".format(error))
+        return
+    print("\nБудет изменено:")
+    print("  Origin Chrome Extension: {} → {}".format(current, normalized))
+    if input("Сохранить? [y/N]: ").strip().lower() != "y":
+        print("Изменения отменены.")
+        return
+    try:
+        saved = save_settings(settings)
+        print("Сохранено. Версия конфигурации: {}.".format(saved["revision"]))
+        print("Новый Origin будет применён после перезапуска сервера.")
+        if os.environ.get("BYNEX_EXTENSION_ORIGIN"):
+            print("Примечание: переменная BYNEX_EXTENSION_ORIGIN задана, но сохранённая настройка имеет приоритет.")
+    except (OSError, ValueError) as error:
+        print("Ошибка сохранения: {}".format(error))
+
+
 def server_menu():
     while True:
-        print("\nНастройки сервера\n1. Изменить параметр производительности или диагностики\n2. Просмотреть текущие настройки\n3. Сбросить настройки сервера по умолчанию\n0. Назад")
+        print("\nНастройки сервера\n1. Изменить параметр производительности или диагностики\n2. Просмотреть текущие настройки\n3. Сбросить настройки сервера по умолчанию\n4. Настроить Origin Chrome Extension\n0. Назад")
         choice = input("Выбери пункт: ").strip()
         if choice == "1":
             edit_server_settings()
         elif choice == "2":
             try:
                 settings, _ = load_settings()
+                print("  Origin Chrome Extension: {}".format(settings["server"]["extension_origin"]))
                 for key, definition in SERVER_SETTING_DEFINITIONS.items():
                     print("  {}: {} {} (применение: {})".format(definition["title"], settings["server"][key], definition["unit"], definition["apply"]))
             except ValueError as error:
                 print(error)
         elif choice == "3":
             reset_server_settings()
+        elif choice == "4":
+            edit_extension_origin()
         elif choice == "0":
             return
         else:
@@ -538,7 +580,8 @@ def help_menu():
 - Секреты хранятся отдельно в secrets.json и не передаются Bridge.
 - Изменения интервалов применяются Bridge после получения новой конфигурации.
 - Настройки сервера с пометкой «next» применяются к следующим запросам.
-- Параметры диагностики и максимальная параллельность применяются после перезапуска сервера.
+- Параметры диагностики, максимальная параллельность и Origin расширения применяются после перезапуска сервера.
+- Сохранённый Origin Chrome Extension имеет приоритет над BYNEX_EXTENSION_ORIGIN.
 - Для перезагрузки вкладки используется Chrome alarm; минимальная точность
   интервала ограничивается возможностями Chrome.
 """)
