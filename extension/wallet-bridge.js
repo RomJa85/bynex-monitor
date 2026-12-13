@@ -690,11 +690,6 @@
         if (message?.type === "BYNEX_CONFIG_UPDATED") startBridge();
     });
 
-    //        if (message?.type === "BYNEX_START") startBridge();
-        if (message?.type === "BYNEX_STOP") stopBridge();
-        if (message?.type === "BYNEX_CONFIG_UPDATED") startBridge();
-    });
-
     // Защита от повторного исполнения скрипта в одном документе.
     if (window[INSTANCE_KEY]?.stop) {
         window[INSTANCE_KEY].stop();
