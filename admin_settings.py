@@ -25,6 +25,17 @@ DEFAULT_SETTINGS = {
         "reload_interval_minutes": 10,
         "config_poll_interval_ms": 60000,
     },
+    "server": {
+        "orderbook_max_concurrent": 3,
+        "bynex_request_timeout_seconds": 15,
+        "orderbook_semaphore_wait_seconds": 15,
+        "telegram_timeout_seconds": 15,
+        "diagnostics_rolling_samples": 300,
+        "http_diagnostics_max_routes": 100,
+        "diagnostic_events_max_count": 200,
+        "diagnostic_journal_max_mb": 5,
+        "diagnostic_journal_backup_count": 5,
+    },
     "arbitrage_archive": {
         "enabled": True,
         "sqlite_timeout_seconds": 30,
@@ -89,6 +100,18 @@ SETTING_DEFINITIONS = {
     },
 }
 
+SERVER_SETTING_DEFINITIONS = {
+    "orderbook_max_concurrent": {"title": "Максимум одновременных запросов к BYNEX", "min": 1, "max": 10, "unit": "соединений", "apply": "restart"},
+    "bynex_request_timeout_seconds": {"title": "Тайм-аут запроса к BYNEX", "min": 5, "max": 60, "unit": "сек.", "apply": "next"},
+    "orderbook_semaphore_wait_seconds": {"title": "Ожидание свободного соединения BYNEX", "min": 5, "max": 60, "unit": "сек.", "apply": "next"},
+    "telegram_timeout_seconds": {"title": "Тайм-аут Telegram", "min": 5, "max": 60, "unit": "сек.", "apply": "next"},
+    "diagnostics_rolling_samples": {"title": "Размер окна метрик", "min": 50, "max": 2000, "unit": "замеров на показатель", "apply": "restart"},
+    "http_diagnostics_max_routes": {"title": "Максимум HTTP-маршрутов в диагностике", "min": 20, "max": 500, "unit": "маршрутов", "apply": "restart"},
+    "diagnostic_events_max_count": {"title": "Максимум событий диагностики в памяти", "min": 50, "max": 2000, "unit": "событий", "apply": "restart"},
+    "diagnostic_journal_max_mb": {"title": "Максимальный размер одного журнала диагностики", "min": 1, "max": 100, "unit": "МБ", "apply": "restart"},
+    "diagnostic_journal_backup_count": {"title": "Количество архивов журнала диагностики", "min": 0, "max": 20, "unit": "файлов", "apply": "restart"},
+}
+
 ARCHIVE_SETTING_DEFINITIONS = {
     "enabled": {"title": "Запись расчётов в архив", "type": "bool"},
     "sqlite_timeout_seconds": {"title": "Ожидание SQLite", "type": "int", "min": 5, "max": 120, "unit": "сек."},
@@ -103,7 +126,7 @@ ARCHIVE_SETTING_DEFINITIONS = {
 def validate_settings(candidate):
     if not isinstance(candidate, dict):
         raise ValueError("Конфигурация должна быть объектом JSON.")
-    allowed_top_level = {"schema_version", "revision", "bridge", "arbitrage_archive"}
+    allowed_top_level = {"schema_version", "revision", "bridge", "server", "arbitrage_archive"}
     unknown_top_level = set(candidate) - allowed_top_level
     if unknown_top_level:
         raise ValueError("Неизвестные разделы конфигурации: " + ", ".join(sorted(unknown_top_level)))
@@ -138,6 +161,20 @@ def validate_settings(candidate):
 
     if result["bridge"]["session_activity_base_ms"] + result["bridge"]["session_activity_random_ms"] > 360000:
         raise ValueError("Суммарный интервал активности сессии не должен превышать 360000 мс.")
+
+    server = candidate.get("server", {})
+    if not isinstance(server, dict):
+        raise ValueError("Раздел server должен быть объектом.")
+    unknown_server = set(server) - set(SERVER_SETTING_DEFINITIONS)
+    if unknown_server:
+        raise ValueError("Неизвестные параметры сервера: " + ", ".join(sorted(unknown_server)))
+    for key, definition in SERVER_SETTING_DEFINITIONS.items():
+        value = server.get(key, result["server"][key])
+        if type(value) is not int or not definition["min"] <= value <= definition["max"]:
+            raise ValueError("{} должен быть целым числом в диапазоне {}–{} {}.".format(
+                definition["title"], definition["min"], definition["max"], definition["unit"]
+            ))
+        result["server"][key] = value
 
     archive = candidate.get("arbitrage_archive", {})
     if not isinstance(archive, dict):
