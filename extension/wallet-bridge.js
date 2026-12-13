@@ -646,8 +646,51 @@
         startWhenDomReady(settings);
     }
 
-    chrome.runtime.onMessage.addListener(message => {
+    async function executeBridgeCommand(command) {
+        const startedAt = new Date().toISOString();
+        const started = performance.now();
+        if (!command || command.command_type !== "diagnostics.ping" ||
+            command.params && Object.keys(command.params).length !== 0) {
+            return { ok: false, error: "command_not_allowed" };
+        }
+        if (command.expires_at && Date.parse(command.expires_at) <= Date.now()) {
+            return { ok: false, error: "command_expired" };
+        }
+        return {
+            ok: true,
+            started_at: startedAt,
+            duration_ms: Math.max(0, Math.round(performance.now() - started)),
+            result: {
+                page_present: true,
+                bridge_running: !!instance && !instance.stopped,
+                document_ready_state: document.readyState,
+                wallet_balance_element_present: !!document.querySelector(BALANCE_SELECTOR),
+                wallet_currency_element_present: !!document.querySelector(CURRENCY_SELECTOR),
+                checked_at: new Date().toISOString()
+            }
+        };
+    }
+
+    chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+        if (message?.type === "BYNEX_COMMAND") {
+            if (sender?.id !== chrome.runtime.id) {
+                sendResponse({ ok: false, error: "sender_not_allowed" });
+                return;
+            }
+            executeBridgeCommand(message.command)
+                .then(sendResponse)
+                .catch(error => sendResponse({
+                    ok: false,
+                    error: String(error?.message || error).slice(0, 300)
+                }));
+            return true;
+        }
         if (message?.type === "BYNEX_START") startBridge();
+        if (message?.type === "BYNEX_STOP") stopBridge();
+        if (message?.type === "BYNEX_CONFIG_UPDATED") startBridge();
+    });
+
+    //        if (message?.type === "BYNEX_START") startBridge();
         if (message?.type === "BYNEX_STOP") stopBridge();
         if (message?.type === "BYNEX_CONFIG_UPDATED") startBridge();
     });
