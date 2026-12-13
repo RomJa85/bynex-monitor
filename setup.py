@@ -6,6 +6,7 @@ import secrets
 import sqlite3
 import csv
 from datetime import datetime, timezone
+from contextlib import closing
 
 from admin_settings import (
     DEFAULT_SETTINGS,
@@ -252,7 +253,7 @@ def show_archive_status(settings):
         ) if os.path.exists(path)
     )
     try:
-        with archive_connection() as connection:
+        with closing(archive_connection()) as connection:
             count = connection.execute("SELECT COUNT(*) FROM arbitrage_history").fetchone()[0]
             oldest, newest = connection.execute(
                 "SELECT MIN(calculated_at), MAX(calculated_at) FROM arbitrage_history"
@@ -285,8 +286,8 @@ def create_archive_backup(settings):
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     destination = os.path.join(ARBITRAGE_BACKUP_DIR, "arbitrage_history_{}.db".format(stamp))
     try:
-        with sqlite3.connect(ARBITRAGE_HISTORY_DB, timeout=archive["sqlite_timeout_seconds"]) as source:
-            with sqlite3.connect(destination) as backup:
+        with closing(sqlite3.connect(ARBITRAGE_HISTORY_DB, timeout=archive["sqlite_timeout_seconds"])) as source:
+            with closing(sqlite3.connect(destination)) as backup:
                 source.backup(backup)
         backups = sorted(
             [os.path.join(ARBITRAGE_BACKUP_DIR, name) for name in os.listdir(ARBITRAGE_BACKUP_DIR) if name.endswith(".db")],
