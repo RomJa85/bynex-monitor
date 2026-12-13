@@ -31,6 +31,7 @@ DEFAULT_SETTINGS = {
         "sqlite_timeout_seconds": 30,
         "warning_size_mb": 500,
         "retention_days": 0,
+        "auto_cleanup": False,
         "backup_enabled": True,
         "backup_count": 5,
     },
@@ -95,6 +96,7 @@ ARCHIVE_SETTING_DEFINITIONS = {
     "sqlite_timeout_seconds": {"title": "Ожидание SQLite", "type": "int", "min": 5, "max": 120, "unit": "сек."},
     "warning_size_mb": {"title": "Порог предупреждения о размере БД", "type": "int", "min": 50, "max": 10000, "unit": "МБ"},
     "retention_days": {"title": "Срок хранения расчётов", "type": "int", "min": 0, "max": 36500, "unit": "дней (0 — бессрочно)"},
+    "auto_cleanup": {"title": "Автоматическая очистка по сроку хранения", "type": "bool"},
     "backup_enabled": {"title": "Разрешить создание резервных копий", "type": "bool"},
     "backup_count": {"title": "Количество хранимых резервных копий", "type": "int", "min": 1, "max": 30, "unit": "копий"},
 }
