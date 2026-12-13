@@ -27,7 +27,6 @@ DEFAULT_SETTINGS = {
     },
     "arbitrage_archive": {
         "enabled": True,
-        "default_page_size": 25,
         "sqlite_timeout_seconds": 30,
         "warning_size_mb": 500,
         "retention_days": 0,
@@ -92,7 +91,6 @@ SETTING_DEFINITIONS = {
 
 ARCHIVE_SETTING_DEFINITIONS = {
     "enabled": {"title": "Запись расчётов в архив", "type": "bool"},
-    "default_page_size": {"title": "Размер страницы по умолчанию", "type": "choice", "choices": (10, 25, 50, 100, 250)},
     "sqlite_timeout_seconds": {"title": "Ожидание SQLite", "type": "int", "min": 5, "max": 120, "unit": "сек."},
     "warning_size_mb": {"title": "Порог предупреждения о размере БД", "type": "int", "min": 50, "max": 10000, "unit": "МБ"},
     "retention_days": {"title": "Срок хранения расчётов", "type": "int", "min": 0, "max": 36500, "unit": "дней (0 — бессрочно)"},
