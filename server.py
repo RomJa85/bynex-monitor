@@ -246,10 +246,19 @@ def utc_now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def get_arbitrage_archive_settings():
+    try:
+        settings, _ = load_settings()
+        return settings.get("arbitrage_archive", DEFAULT_SETTINGS["arbitrage_archive"])
+    except (ValueError, OSError):
+        return DEFAULT_SETTINGS["arbitrage_archive"]
+
+
 def get_history_connection():
-    connection = sqlite3.connect(ARBITRAGE_HISTORY_DB, timeout=30)
+    timeout = get_arbitrage_archive_settings()["sqlite_timeout_seconds"]
+    connection = sqlite3.connect(ARBITRAGE_HISTORY_DB, timeout=timeout)
     connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA busy_timeout = 30000")
+    connection.execute("PRAGMA busy_timeout = {}".format(timeout * 1000))
     return connection
 
 
@@ -276,6 +285,12 @@ def init_arbitrage_history_db():
         connection.execute("CREATE INDEX IF NOT EXISTS idx_arb_history_currency ON arbitrage_history(start_currency)")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_arb_history_margin ON arbitrage_history(margin)")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_arb_history_threshold ON arbitrage_history(meets_threshold)")
+        archive_settings = get_arbitrage_archive_settings()
+        if archive_settings["auto_cleanup"] and archive_settings["retention_days"] > 0:
+            connection.execute(
+                "DELETE FROM arbitrage_history WHERE datetime(calculated_at) < datetime('now', ?)",
+                ("-{} days".format(archive_settings["retention_days"]),),
+            )
         connection.commit()
 
 
@@ -290,6 +305,8 @@ def aggregate_route_fees(route):
 
 
 def save_arbitrage_routes(routes, min_margin, config_revision):
+    if not get_arbitrage_archive_settings()["enabled"]:
+        return 0
     if not routes:
         return 0
     timestamp = utc_now()
@@ -377,7 +394,8 @@ def get_arbitrage_history(params):
     where_sql, values = history_filter_sql(params)
     try:
         page = max(1, int(params.get("page", ["1"])[0]))
-        page_size = int(params.get("page_size", ["25"])[0])
+        default_page_size = str(get_arbitrage_archive_settings()["default_page_size"])
+        page_size = int(params.get("page_size", [default_page_size])[0])
     except (TypeError, ValueError):
         raise ValueError("Некорректные параметры пагинации")
     if page_size not in (10, 25, 50, 100, 250):
