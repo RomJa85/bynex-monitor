@@ -25,6 +25,15 @@ DEFAULT_SETTINGS = {
         "reload_interval_minutes": 10,
         "config_poll_interval_ms": 60000,
     },
+    "arbitrage_archive": {
+        "enabled": True,
+        "default_page_size": 25,
+        "sqlite_timeout_seconds": 30,
+        "warning_size_mb": 500,
+        "retention_days": 0,
+        "backup_enabled": True,
+        "backup_count": 5,
+    },
 }
 
 SETTING_DEFINITIONS = {
@@ -80,11 +89,21 @@ SETTING_DEFINITIONS = {
     },
 }
 
+ARCHIVE_SETTING_DEFINITIONS = {
+    "enabled": {"title": "Запись расчётов в архив", "type": "bool"},
+    "default_page_size": {"title": "Размер страницы по умолчанию", "type": "choice", "choices": (10, 25, 50, 100, 250)},
+    "sqlite_timeout_seconds": {"title": "Ожидание SQLite", "type": "int", "min": 5, "max": 120, "unit": "сек."},
+    "warning_size_mb": {"title": "Порог предупреждения о размере БД", "type": "int", "min": 50, "max": 10000, "unit": "МБ"},
+    "retention_days": {"title": "Срок хранения расчётов", "type": "int", "min": 0, "max": 36500, "unit": "дней (0 — бессрочно)"},
+    "backup_enabled": {"title": "Разрешить создание резервных копий", "type": "bool"},
+    "backup_count": {"title": "Количество хранимых резервных копий", "type": "int", "min": 1, "max": 30, "unit": "копий"},
+}
+
 
 def validate_settings(candidate):
     if not isinstance(candidate, dict):
         raise ValueError("Конфигурация должна быть объектом JSON.")
-    allowed_top_level = {"schema_version", "revision", "bridge"}
+    allowed_top_level = {"schema_version", "revision", "bridge", "arbitrage_archive"}
     unknown_top_level = set(candidate) - allowed_top_level
     if unknown_top_level:
         raise ValueError("Неизвестные разделы конфигурации: " + ", ".join(sorted(unknown_top_level)))
@@ -119,6 +138,28 @@ def validate_settings(candidate):
 
     if result["bridge"]["session_activity_base_ms"] + result["bridge"]["session_activity_random_ms"] > 360000:
         raise ValueError("Суммарный интервал активности сессии не должен превышать 360000 мс.")
+
+    archive = candidate.get("arbitrage_archive", {})
+    if not isinstance(archive, dict):
+        raise ValueError("Раздел arbitrage_archive должен быть объектом.")
+    unknown_archive = set(archive) - set(ARCHIVE_SETTING_DEFINITIONS)
+    if unknown_archive:
+        raise ValueError("Неизвестные параметры архива арбитража: " + ", ".join(sorted(unknown_archive)))
+    for key, definition in ARCHIVE_SETTING_DEFINITIONS.items():
+        value = archive.get(key, result["arbitrage_archive"][key])
+        if definition["type"] == "bool":
+            if type(value) is not bool:
+                raise ValueError("{} должен быть логическим значением.".format(key))
+        elif type(value) is not int:
+            raise ValueError("{} должен быть целым числом.".format(key))
+        elif definition["type"] == "choice":
+            if value not in definition["choices"]:
+                raise ValueError("{}: допустимые значения {}.".format(key, definition["choices"]))
+        elif not definition["min"] <= value <= definition["max"]:
+            raise ValueError("{} должен быть в диапазоне {}–{} {}.".format(
+                definition["title"], definition["min"], definition["max"], definition["unit"]
+            ))
+        result["arbitrage_archive"][key] = value
     return result
 
 
