@@ -5,6 +5,7 @@ Secrets remain in secrets.json and are never exposed through the Bridge API.
 """
 import json
 import os
+import re
 from copy import deepcopy
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -26,6 +27,7 @@ DEFAULT_SETTINGS = {
         "config_poll_interval_ms": 60000,
     },
     "server": {
+        "extension_origin": "chrome-extension://diggegcfchlaegeigkbhleklhhmgcmlh",
         "orderbook_max_concurrent": 3,
         "bynex_request_timeout_seconds": 15,
         "orderbook_semaphore_wait_seconds": 15,
@@ -123,6 +125,37 @@ ARCHIVE_SETTING_DEFINITIONS = {
 }
 
 
+_EXTENSION_ID_RE = re.compile(r"^[a-p]{32}$")
+_EXTENSION_ORIGIN_PREFIX = "chrome-extension://"
+
+
+def normalize_extension_origin(value):
+    """Validate and normalize a Chrome extension ID or exact origin."""
+    if not isinstance(value, str):
+        raise ValueError("Origin расширения должен быть строкой.")
+    value = value.strip()
+    extension_id = (
+        value[len(_EXTENSION_ORIGIN_PREFIX):]
+        if value.startswith(_EXTENSION_ORIGIN_PREFIX)
+        else value
+    )
+    if not _EXTENSION_ID_RE.fullmatch(extension_id):
+        raise ValueError(
+            "Ожидается ID Chrome Extension из 32 символов a–p "
+            "или полный Origin chrome-extension://<ID>."
+        )
+    return _EXTENSION_ORIGIN_PREFIX + extension_id
+
+
+def resolve_extension_origin(settings, settings_file_exists, environment_value=None):
+    """Persisted Setup value wins; environment is a first-run fallback only."""
+    if settings_file_exists:
+        return normalize_extension_origin(settings["server"]["extension_origin"])
+    if environment_value:
+        return normalize_extension_origin(environment_value)
+    return normalize_extension_origin(DEFAULT_SETTINGS["server"]["extension_origin"])
+
+
 def validate_settings(candidate):
     if not isinstance(candidate, dict):
         raise ValueError("Конфигурация должна быть объектом JSON.")
@@ -165,9 +198,13 @@ def validate_settings(candidate):
     server = candidate.get("server", {})
     if not isinstance(server, dict):
         raise ValueError("Раздел server должен быть объектом.")
-    unknown_server = set(server) - set(SERVER_SETTING_DEFINITIONS)
+    allowed_server = set(SERVER_SETTING_DEFINITIONS) | {"extension_origin"}
+    unknown_server = set(server) - allowed_server
     if unknown_server:
         raise ValueError("Неизвестные параметры сервера: " + ", ".join(sorted(unknown_server)))
+    result["server"]["extension_origin"] = normalize_extension_origin(
+        server.get("extension_origin", result["server"]["extension_origin"])
+    )
     for key, definition in SERVER_SETTING_DEFINITIONS.items():
         value = server.get(key, result["server"][key])
         if type(value) is not int or not definition["min"] <= value <= definition["max"]:
