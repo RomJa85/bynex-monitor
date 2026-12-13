@@ -1843,6 +1843,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
         self.send_header("Sec-WebSocket-Accept", websocket_accept_value(client_key))
         self.end_headers()
         self.wfile.flush()
+        self.connection.settimeout(10)
 
         def send_message(payload):
             self.connection.sendall(encode_websocket_text(payload))
@@ -2466,6 +2467,10 @@ class BynexHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/bridge-commands":
             if self.client_address[0] not in ("127.0.0.1", "::1"):
                 self.send_json(403, {"error": "Loopback access required"})
+                return
+            origin = self.headers.get("Origin")
+            if origin not in (None, "http://127.0.0.1:8000", "http://localhost:8000"):
+                self.send_json(403, {"error": "Origin not allowed"})
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
