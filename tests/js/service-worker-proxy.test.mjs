@@ -185,3 +185,12 @@ test('older config response cannot overwrite a newer cached revision', async () 
     assert.equal(refreshed, true);
     assert.deepEqual(harness.stored.bridgeConfig, lastKnownGood);
 });
+
+test('Bridge command channel uses WebSocket push and a fixed diagnostic allowlist', () => {
+    assert.match(sw, /new WebSocket\(/);
+    assert.match(sw, /\/api\/bridge-session/);
+    assert.match(sw, /\/api\/bridge-ws/);
+    assert.match(sw, /diagnostics\.ping/);
+    assert.match(bridge, /BYNEX_COMMAND/);
+    assert.match(bridge, /command_not_allowed/);
+});
