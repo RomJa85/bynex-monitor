@@ -65,5 +65,31 @@ class AdminSettingsTests(unittest.TestCase):
         self.assertEqual(loaded, recovered)
 
 
+    def test_archive_defaults_keep_history_indefinitely(self):
+        settings = admin_settings.validate_settings(admin_settings.DEFAULT_SETTINGS)
+        self.assertTrue(settings["arbitrage_archive"]["enabled"])
+        self.assertFalse(settings["arbitrage_archive"]["auto_cleanup"])
+        self.assertEqual(settings["arbitrage_archive"]["retention_days"], 0)
+
+    def test_rejects_invalid_archive_retention_and_cleanup_settings(self):
+        candidate = json.loads(json.dumps(admin_settings.DEFAULT_SETTINGS))
+        candidate["arbitrage_archive"]["retention_days"] = -1
+        with self.assertRaises(ValueError):
+            admin_settings.validate_settings(candidate)
+        candidate = json.loads(json.dumps(admin_settings.DEFAULT_SETTINGS))
+        candidate["arbitrage_archive"]["auto_cleanup"] = 1
+        with self.assertRaises(ValueError):
+            admin_settings.validate_settings(candidate)
+
+    def test_archive_settings_survive_save_and_load(self):
+        candidate = json.loads(json.dumps(admin_settings.DEFAULT_SETTINGS))
+        candidate["arbitrage_archive"]["sqlite_timeout_seconds"] = 45
+        candidate["arbitrage_archive"]["backup_count"] = 7
+        admin_settings.save_settings(candidate)
+        loaded, exists = admin_settings.load_settings()
+        self.assertTrue(exists)
+        self.assertEqual(loaded["arbitrage_archive"]["sqlite_timeout_seconds"], 45)
+        self.assertEqual(loaded["arbitrage_archive"]["backup_count"], 7)
+
 if __name__ == "__main__":
     unittest.main()
