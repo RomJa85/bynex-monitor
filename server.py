@@ -175,7 +175,7 @@ def record_http_request(route, duration, status):
         if (
             route != "other"
             and route not in routes
-            and len(routes) >= get_server_settings()["http_diagnostics_max_routes"] - 1
+            and len(routes) >= HTTP_DIAGNOSTICS_MAX_ROUTES - 1
         ):
             route = "other"
         routes[route] = routes.get(route, 0) + 1
