@@ -11,6 +11,11 @@ import time
 from diagnostic_events import DiagnosticEventStore
 from diagnostic_journal import DiagnosticJournal
 from balance_history import BalanceHistory
+from bridge_command_channel import (
+    BridgeCommandStore, BridgeTicketStore, PROTOCOL_VERSION,
+    encode_websocket_text, encode_websocket_control, receive_websocket_message,
+    websocket_accept_value,
+)
 from admin_settings import (
     DEFAULT_SETTINGS,
     load_settings,
@@ -134,6 +139,15 @@ wake_event = threading.Event()
 orderbook_upstream_semaphore = threading.BoundedSemaphore(3)
 diagnostic_journal = DiagnosticJournal(os.path.join(BASE_DIR, "diagnostics"))
 diagnostic_event_store = DiagnosticEventStore(journal=diagnostic_journal)
+bridge_command_store = None
+bridge_ticket_store = BridgeTicketStore()
+bridge_connection_state = {
+    "status": "disconnected",
+    "bridge_id": None,
+    "connected_at": None,
+    "last_contact_at": None,
+    "last_error": None,
+}
 
 
 # Ограниченная история замеров: не пишется на диск и не растёт бесконечно.
@@ -1738,7 +1752,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             or wallet_origin_allowed(origin, path)
             or (
                 origin == EXTENSION_ORIGIN
-                and path == "/api/bridge-config"
+                and path in ("/api/bridge-config", "/api/bridge-session")
             )
         )
         if origin_allowed:
@@ -1779,6 +1793,9 @@ class BynexHandler(SimpleHTTPRequestHandler):
             "/api/arbitrage/calculate",
             "/api/diagnostics/events",
             "/api/bridge-config",
+            "/api/bridge-session",
+            "/api/bridge-commands",
+            "/api/bridge-command-status",
         )
         if parsed.path not in allowed_paths:
             self.send_error(404, "Not found")
@@ -1792,7 +1809,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             )
             or wallet_origin_allowed(origin, parsed.path)
             or (
-                parsed.path == "/api/bridge-config"
+                parsed.path in ("/api/bridge-config", "/api/bridge-session")
                 and origin == EXTENSION_ORIGIN
             )
         )
@@ -1802,8 +1819,183 @@ class BynexHandler(SimpleHTTPRequestHandler):
         self.send_response(204)
         self.end_headers()
 
+    def handle_bridge_websocket(self):
+        origin = self.headers.get("Origin")
+        if origin != EXTENSION_ORIGIN:
+            self.send_error(403, "Origin not allowed")
+            return
+        if self.headers.get("Upgrade", "").lower() != "websocket":
+            self.send_error(400, "WebSocket upgrade required")
+            return
+        if self.headers.get("Sec-WebSocket-Version") != "13":
+            self.send_error(426, "WebSocket version 13 required")
+            return
+        client_key = self.headers.get("Sec-WebSocket-Key", "")
+        if not client_key:
+            self.send_error(400, "Missing WebSocket key")
+            return
+
+        self.close_connection = True
+        self.send_response(101, "Switching Protocols")
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", websocket_accept_value(client_key))
+        self.end_headers()
+        self.wfile.flush()
+
+        def send_message(payload):
+            self.connection.sendall(encode_websocket_text(payload))
+
+        bridge_id = None
+        try:
+            hello = receive_websocket_message(self.connection, timeout=5)
+            if not isinstance(hello, dict) or hello.get("type") != "hello":
+                raise ValueError("Expected hello as the first WebSocket message")
+            payload = hello.get("payload")
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid hello payload")
+            if hello.get("protocol") != PROTOCOL_VERSION:
+                raise ValueError("Unsupported Bridge protocol version")
+            ticket = payload.get("ticket")
+            bridge_id = payload.get("bridge_id")
+            if not bridge_ticket_store.consume(ticket):
+                raise ValueError("Invalid or expired Bridge ticket")
+            if not isinstance(bridge_id, str) or not 8 <= len(bridge_id) <= 128:
+                raise ValueError("Invalid bridge_id")
+
+            now = utc_now()
+            with lock:
+                bridge_connection_state.update({
+                    "status": "connected",
+                    "bridge_id": bridge_id,
+                    "connected_at": now,
+                    "last_contact_at": now,
+                    "last_error": None,
+                })
+            current_settings, _ = load_settings()
+            send_message({
+                "protocol": PROTOCOL_VERSION,
+                "message_id": str(__import__("uuid").uuid4()),
+                "type": "welcome",
+                "sent_at": utc_now(),
+                "payload": {
+                    "connection_id": str(__import__("uuid").uuid4()),
+                    "bridge_channel": dict(bridge_connection_state),
+                    "server_time": utc_now(),
+                    "heartbeat_interval_sec": 20,
+                    "config_revision": current_settings["revision"],
+                },
+            })
+            pending = bridge_command_store.pending(after_seq=0, limit=100)
+            send_message({
+                "protocol": PROTOCOL_VERSION,
+                "message_id": str(__import__("uuid").uuid4()),
+                "type": "sync_result",
+                "sent_at": utc_now(),
+                "payload": {
+                    "pending_command_ids": [item["command_id"] for item in pending],
+                    "last_seq": max([item["seq"] for item in pending], default=0),
+                },
+            })
+
+            sent_this_connection = set()
+            while not stop_event.is_set():
+                incoming = receive_websocket_message(self.connection, timeout=0.25)
+                if isinstance(incoming, dict) and incoming.get("_control") == "ping":
+                    self.connection.sendall(encode_websocket_control(0xA, incoming.get("_data", b"")))
+                elif isinstance(incoming, dict) and incoming.get("_control") == "pong":
+                    pass
+                elif incoming is not None:
+                    if not isinstance(incoming, dict) or incoming.get("protocol") != PROTOCOL_VERSION:
+                        raise ValueError("Invalid Bridge message envelope")
+                    kind = incoming.get("type")
+                    data = incoming.get("payload")
+                    if not isinstance(data, dict):
+                        raise ValueError("Invalid Bridge message payload")
+                    command_id = data.get("command_id")
+                    if kind == "ack" and isinstance(command_id, str):
+                        bridge_command_store.apply_ack(command_id, data.get("status"), data.get("reason"))
+                    elif kind == "command_status" and isinstance(command_id, str):
+                        bridge_command_store.apply_status(command_id, data.get("status"))
+                    elif kind == "result" and isinstance(command_id, str):
+                        bridge_command_store.apply_result(
+                            command_id, data.get("status"),
+                            result=data.get("result"), error=data.get("error")
+                        )
+                        send_message({
+                            "protocol": PROTOCOL_VERSION,
+                            "message_id": str(__import__("uuid").uuid4()),
+                            "type": "server_ack",
+                            "sent_at": utc_now(),
+                            "payload": {"command_id": command_id, "stored": True},
+                        })
+                    elif kind == "ping":
+                        send_message({
+                            "protocol": PROTOCOL_VERSION,
+                            "message_id": str(__import__("uuid").uuid4()),
+                            "type": "pong",
+                            "sent_at": utc_now(),
+                            "payload": {"client_time": data.get("client_time")},
+                        })
+                    elif kind == "sync":
+                        current_pending = bridge_command_store.pending(
+                            after_seq=max(0, int(data.get("last_seq", 0))), limit=100
+                        )
+                        send_message({
+                            "protocol": PROTOCOL_VERSION,
+                            "message_id": str(__import__("uuid").uuid4()),
+                            "type": "sync_result",
+                            "sent_at": utc_now(),
+                            "payload": {
+                                "pending_command_ids": [item["command_id"] for item in current_pending],
+                                "last_seq": max([item["seq"] for item in current_pending], default=0),
+                            },
+                        })
+                    else:
+                        raise ValueError("Unsupported Bridge message type")
+                    with lock:
+                        bridge_connection_state["last_contact_at"] = utc_now()
+
+                for command in bridge_command_store.pending(after_seq=0, limit=100):
+                    command_id = command["command_id"]
+                    if command_id in sent_this_connection:
+                        continue
+                    if command["expires_at"] <= time.time():
+                        continue
+                    bridge_command_store.mark_sent(command_id)
+                    send_message({
+                        "protocol": PROTOCOL_VERSION,
+                        "message_id": str(__import__("uuid").uuid4()),
+                        "type": "command",
+                        "sent_at": utc_now(),
+                        "payload": {
+                            "command_id": command_id,
+                            "seq": command["seq"],
+                            "command_type": command["command_type"],
+                            "params": command["params"],
+                            "created_at": command["created_at"],
+                            "expires_at": command["expires_at"],
+                            "attempt": command["attempt"],
+                        },
+                    })
+                    sent_this_connection.add(command_id)
+        except (ConnectionError, OSError, ValueError, KeyError, TypeError) as error:
+            with lock:
+                bridge_connection_state["last_error"] = str(error)[:500]
+        finally:
+            with lock:
+                bridge_connection_state["status"] = "disconnected"
+                bridge_connection_state["last_contact_at"] = utc_now()
+            try:
+                self.connection.sendall(encode_websocket_control(0x8))
+            except OSError:
+                pass
+
     def do_GET(self):
         parsed = urlparse(self.path)
+        if parsed.path == "/api/bridge-ws":
+            self.handle_bridge_websocket()
+            return
 
         # SQLite-файл истории и его служебные файлы не должны раздаваться
         # как статические ресурсы SimpleHTTPRequestHandler.
@@ -1819,6 +2011,10 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 "/balance_history.db-wal",
                 "/balance_history.db-shm",
                 "/balance_history.db-journal",
+                "/bridge_commands.db",
+                "/bridge_commands.db-wal",
+                "/bridge_commands.db-shm",
+                "/bridge_commands.db-journal",
             )
         ):
             self.send_error(404, "Not found")
@@ -2164,6 +2360,19 @@ class BynexHandler(SimpleHTTPRequestHandler):
             })
             return
 
+        if parsed.path == "/api/bridge-command-status":
+            if self.client_address[0] not in ("127.0.0.1", "::1"):
+                self.send_json(403, {"error": "Loopback access required"})
+                return
+            params = parse_qs(parsed.query)
+            command_id = params.get("command_id", [""])[0]
+            item = bridge_command_store.get(command_id)
+            if item is None:
+                self.send_json(404, {"error": "Command not found"})
+            else:
+                self.send_json(200, item)
+            return
+
         if parsed.path == "/api/bridge-config":
             if self.headers.get("Origin") != EXTENSION_ORIGIN:
                 self.send_error(403, "Origin not allowed")
@@ -2218,6 +2427,36 @@ class BynexHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
+
+        if parsed.path == "/api/bridge-session":
+            if self.headers.get("Origin") != EXTENSION_ORIGIN:
+                self.send_json(403, {"error": "Origin not allowed"})
+                return
+            ticket = bridge_ticket_store.issue()
+            self.send_json(200, {"ticket": ticket, "expires_in_sec": 30})
+            return
+
+        if parsed.path == "/api/bridge-commands":
+            if self.client_address[0] not in ("127.0.0.1", "::1"):
+                self.send_json(403, {"error": "Loopback access required"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 4096:
+                    raise ValueError("Invalid request size")
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("Expected JSON object")
+                command = bridge_command_store.enqueue(
+                    payload.get("command_type", "diagnostics.ping"),
+                    payload.get("params", {}),
+                    payload.get("ttl_seconds", 60),
+                )
+                self.send_json(202, command)
+            except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
+                self.send_json(400, {"error": str(error)})
+            return
+
 
         if parsed.path == "/api/diagnostics/events":
             if self.headers.get("Origin") not in (
@@ -2601,6 +2840,9 @@ def main():
     stop_event.clear()
     wake_event.clear()
     init_arbitrage_history_db()
+    global bridge_command_store, bridge_ticket_store
+    bridge_command_store = BridgeCommandStore(os.path.join(BASE_DIR, "bridge_commands.db"))
+    bridge_ticket_store = BridgeTicketStore()
     try:
         admin_settings, settings_file_exists = load_settings()
         EXTENSION_ORIGIN = resolve_extension_origin(
@@ -2661,6 +2903,7 @@ def main():
     print("Chrome Extension origin:", EXTENSION_ORIGIN)
     print("API config: POST /api/config без пароля; revision conflict protection включена.")
     print("Bridge config: GET /api/bridge-config (только для установленного расширения).")
+    print("Bridge command channel: WebSocket /api/bridge-ws; queue: /api/bridge-commands (loopback only).")
     print("Административные настройки: setup.py → меню администрирования.")
     print("Диагностика фонового цикла: GET /api/status")
     print("Press Ctrl+C to stop")
