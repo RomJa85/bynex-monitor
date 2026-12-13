@@ -5,6 +5,9 @@ import os
 import secrets
 import sqlite3
 import csv
+import time
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
 from datetime import datetime, timezone
 from contextlib import closing
 
@@ -37,6 +40,57 @@ SECTIONS = {
         "reload_interval_minutes", "config_poll_interval_ms",
     ]),
 }
+
+
+def test_bridge_channel():
+    """Queue one safe diagnostics.ping command and wait briefly for its result."""
+    base_url = "http://127.0.0.1:8000"
+    payload = json.dumps({
+        "command_type": "diagnostics.ping",
+        "params": {},
+        "ttl_seconds": 30,
+    }).encode("utf-8")
+    request = Request(
+        base_url + "/api/bridge-commands",
+        data=payload,
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=5) as response:
+            command = json.loads(response.read().decode("utf-8"))
+        command_id = command["command_id"]
+        print("\\nКоманда диагностики поставлена в очередь: {}".format(command_id))
+        print("Ожидание ответа Bridge (до 15 секунд)...")
+        deadline = time.monotonic() + 15
+        latest = command
+        while time.monotonic() < deadline:
+            status_request = Request(
+                base_url + "/api/bridge-command-status?command_id=" + command_id,
+                headers={"Accept": "application/json"},
+            )
+            with urlopen(status_request, timeout=5) as response:
+                latest = json.loads(response.read().decode("utf-8"))
+            if latest.get("status") in ("succeeded", "failed", "expired"):
+                break
+            time.sleep(0.5)
+
+        print("Статус команды: {}".format(latest.get("status", "unknown")))
+        if latest.get("result") is not None:
+            print("Результат:")
+            print(json.dumps(latest["result"], ensure_ascii=False, indent=2))
+        if latest.get("error"):
+            print("Ошибка: {}".format(latest["error"]))
+        if latest.get("status") not in ("succeeded", "failed", "expired"):
+            print("Команда пока не завершена. Повтори просмотр статуса позже.")
+    except HTTPError as error:
+        try:
+            details = error.read().decode("utf-8")
+        except Exception:
+            details = str(error)
+        print("HTTP ошибка при проверке Bridge: {}".format(details))
+    except (URLError, OSError, ValueError, KeyError) as error:
+        print("Не удалось проверить канал Bridge: {}".format(error))
 
 
 def configure_secrets():
@@ -600,6 +654,7 @@ def main():
 7. Справка
 8. Настройки сервера
 9. Управление архивом арбитража
+10. Проверить канал Bridge (diagnostics.ping)
 0. Выход
 """)
         choice = input("Выбери пункт: ").strip()
@@ -621,6 +676,8 @@ def main():
             server_menu()
         elif choice == "9":
             archive_menu()
+        elif choice == "10":
+            test_bridge_channel()
         elif choice == "0":
             print("Выход.")
             return
