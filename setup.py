@@ -182,7 +182,7 @@ def edit_archive_settings():
         return
     original = json.loads(json.dumps(settings))
     keys = list(ARCHIVE_SETTING_DEFINITIONS)
-    print("\\nНастройки архива арбитража")
+    print("\nНастройки архива арбитража")
     for index, key in enumerate(keys, 1):
         definition = ARCHIVE_SETTING_DEFINITIONS[key]
         value = settings["arbitrage_archive"][key]
@@ -216,7 +216,7 @@ def edit_archive_settings():
     except ValueError as error:
         print("Изменение отклонено: {}".format(error))
         return
-    print("\\nБудет изменено:")
+    print("\nБудет изменено:")
     print("  {}: {} → {}".format(
         definition["title"], original["arbitrage_archive"][key],
         settings["arbitrage_archive"][key]
@@ -241,7 +241,7 @@ def archive_connection():
 
 
 def show_archive_status(settings):
-    print("\\nСостояние архива арбитража")
+    print("\nСостояние архива арбитража")
     if not os.path.exists(ARBITRAGE_HISTORY_DB):
         print("База данных ещё не создана.")
         return
@@ -308,7 +308,7 @@ def export_archive(export_format, settings):
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     path = os.path.join(BASE_DIR, "arbitrage_history_export_{}.{}".format(stamp, export_format))
     try:
-        with archive_connection() as connection:
+        with closing(archive_connection()) as connection:
             rows = connection.execute(
                 "SELECT id, calculated_at, start_currency, start_amount, final_amount, "
                 "profit, margin, min_margin, meets_threshold, total_fees_json, route_json "
@@ -358,7 +358,7 @@ def clear_archive():
         print("Очистка отменена.")
         return
     try:
-        with archive_connection() as connection:
+        with closing(archive_connection()) as connection:
             connection.execute("DELETE FROM arbitrage_history")
             connection.commit()
             connection.execute("VACUUM")
