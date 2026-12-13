@@ -12,6 +12,7 @@ import select
 import socket
 import sqlite3
 import threading
+from contextlib import closing
 import time
 import uuid
 from datetime import datetime, timezone
@@ -51,7 +52,7 @@ class BridgeCommandStore:
     def _initialize(self):
         directory = os.path.dirname(os.path.abspath(self.database_path))
         os.makedirs(directory, exist_ok=True)
-        with self._lock, self._connect() as connection:
+        with self._lock, closing(self._connect()) as connection:
             connection.execute("PRAGMA journal_mode = WAL")
             connection.execute("""
                 CREATE TABLE IF NOT EXISTS bridge_commands (
@@ -112,7 +113,8 @@ class BridgeCommandStore:
             "params": json.loads(row["params_json"]),
             "status": row["status"],
             "created_at": row["created_at"],
-            "expires_at": row["expires_at"],
+            "expires_at": datetime.fromtimestamp(row["expires_at"], timezone.utc).isoformat(),
+            "expires_at_epoch": row["expires_at"],
             "attempt": row["attempts"] + 1,
             "received_at": row["received_at"],
             "started_at": row["started_at"],
