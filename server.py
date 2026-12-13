@@ -1889,7 +1889,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             pending = bridge_command_store.pending(after_seq=0, limit=100)
             send_message({
                 "protocol": PROTOCOL_VERSION,
-                "message_id": str(__import__("uuid").uuid4()),
+                "message_id": str(uuid.uuid4()),
                 "type": "sync_result",
                 "sent_at": utc_now(),
                 "payload": {
@@ -1929,7 +1929,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                         )
                         send_message({
                             "protocol": PROTOCOL_VERSION,
-                            "message_id": str(__import__("uuid").uuid4()),
+                            "message_id": str(uuid.uuid4()),
                             "type": "server_ack",
                             "sent_at": utc_now(),
                             "payload": {"command_id": command_id, "stored": True},
@@ -1937,7 +1937,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                     elif kind == "ping":
                         send_message({
                             "protocol": PROTOCOL_VERSION,
-                            "message_id": str(__import__("uuid").uuid4()),
+                            "message_id": str(uuid.uuid4()),
                             "type": "pong",
                             "sent_at": utc_now(),
                             "payload": {"client_time": data.get("client_time")},
@@ -1969,7 +1969,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                         )
                         send_message({
                             "protocol": PROTOCOL_VERSION,
-                            "message_id": str(__import__("uuid").uuid4()),
+                            "message_id": str(uuid.uuid4()),
                             "type": "sync_result",
                             "sent_at": utc_now(),
                             "payload": {
@@ -1991,7 +1991,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                     bridge_command_store.mark_sent(command_id)
                     send_message({
                         "protocol": PROTOCOL_VERSION,
-                        "message_id": str(__import__("uuid").uuid4()),
+                        "message_id": str(uuid.uuid4()),
                         "type": "command",
                         "sent_at": utc_now(),
                         "payload": {
