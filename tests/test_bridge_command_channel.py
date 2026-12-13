@@ -66,6 +66,14 @@ class BridgeCommandChannelTests(unittest.TestCase):
         self.assertFalse(tickets.consume(ticket))
         self.assertFalse(tickets.consume("not-a-ticket"))
 
+    def test_server_and_admin_entrypoints_compile(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for relative_path in ("server.py", "setup.py"):
+            path = os.path.join(root, relative_path)
+            with open(path, "r", encoding="utf-8") as source_file:
+                source = source_file.read()
+            compile(source, path, "exec")
+
     def test_rfc6455_accept_value(self):
         self.assertEqual(
             websocket_accept_value("dGhlIHNhbXBsZSBub25jZQ=="),
