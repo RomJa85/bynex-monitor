@@ -173,8 +173,12 @@ function scheduleCommandReconnect() {
 
 async function sendCommandSocketMessage(type, payload = {}) {
     if (!commandSocket || commandSocket.readyState !== WebSocket.OPEN) return false;
-    commandSocket.send(JSON.stringify(socketEnvelope(type, payload)));
-    return true;
+    try {
+        commandSocket.send(JSON.stringify(socketEnvelope(type, payload)));
+        return true;
+    } catch {
+        return false;
+    }
 }
 
 async function cacheCommandResult(commandId, result) {
