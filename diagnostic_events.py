@@ -55,16 +55,19 @@ SECRET_PATTERNS = [
 
 
 class DiagnosticEventStore:
-    def __init__(self, journal=None):
+    def __init__(self, journal=None, max_events=MAX_EVENTS):
+        if not isinstance(max_events, int) or isinstance(max_events, bool) or not 1 <= max_events <= 2000:
+            raise ValueError("max_events must be an integer from 1 to 2000")
+        self.max_events = max_events
         self._journal = journal
         restored = []
         if journal is not None:
             try:
-                restored = journal.load_recent(MAX_EVENTS)
+                restored = journal.load_recent(self.max_events)
             except Exception:
                 # Восстановление истории не должно мешать запуску монитора.
                 restored = []
-        self._events = deque(restored, maxlen=MAX_EVENTS)
+        self._events = deque(restored, maxlen=self.max_events)
         self._rate_limits = {}
         self._lock = Lock()
 
@@ -190,8 +193,8 @@ class DiagnosticEventStore:
 
 
     def get_events(self, pair=None, limit=MAX_EVENTS):
-        if not self._valid_integer(limit, 1, MAX_EVENTS):
-            limit = MAX_EVENTS
+        if not self._valid_integer(limit, 1, self.max_events):
+            limit = self.max_events
 
         with self._lock:
             events = list(self._events)
