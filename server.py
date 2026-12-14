@@ -7,6 +7,7 @@ import io
 import sqlite3
 import tempfile
 import threading
+import queue
 import time
 import uuid
 from diagnostic_events import DiagnosticEventStore
@@ -142,6 +143,7 @@ diagnostic_journal = DiagnosticJournal(os.path.join(BASE_DIR, "diagnostics"))
 diagnostic_event_store = DiagnosticEventStore(journal=diagnostic_journal)
 bridge_command_store = None
 bridge_ticket_store = BridgeTicketStore()
+bridge_config_updates = queue.Queue(maxsize=1)
 bridge_connection_state = {
     "status": "disconnected",
     "bridge_id": None,
@@ -1755,7 +1757,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             or wallet_origin_allowed(origin, path)
             or (
                 origin == EXTENSION_ORIGIN
-                and path in ("/api/bridge-config", "/api/bridge-session")
+                and path == "/api/bridge-session"
             )
         )
         if origin_allowed:
@@ -1795,7 +1797,6 @@ class BynexHandler(SimpleHTTPRequestHandler):
             "/api/arbitrage/history/export",
             "/api/arbitrage/calculate",
             "/api/diagnostics/events",
-            "/api/bridge-config",
             "/api/bridge-session",
             "/api/bridge-commands",
             "/api/bridge-command-status",
@@ -1812,7 +1813,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             )
             or wallet_origin_allowed(origin, parsed.path)
             or (
-                parsed.path in ("/api/bridge-config", "/api/bridge-session")
+                parsed.path == "/api/bridge-session"
                 and origin == EXTENSION_ORIGIN
             )
         )
@@ -1890,6 +1891,16 @@ class BynexHandler(SimpleHTTPRequestHandler):
                     "server_time": utc_now(),
                     "heartbeat_interval_sec": 20,
                     "config_revision": current_settings["revision"],
+                },
+            })
+            send_message({
+                "protocol": PROTOCOL_VERSION,
+                "message_id": str(uuid.uuid4()),
+                "type": "bridge_config",
+                "sent_at": utc_now(),
+                "payload": {
+                    "revision": current_settings["revision"],
+                    "settings": current_settings["bridge"],
                 },
             })
             pending = bridge_command_store.pending(after_seq=0, limit=100)
@@ -1987,6 +1998,19 @@ class BynexHandler(SimpleHTTPRequestHandler):
                         raise ValueError("Unsupported Bridge message type")
                     with lock:
                         bridge_connection_state["last_contact_at"] = utc_now()
+
+                try:
+                    updated_config = bridge_config_updates.get_nowait()
+                except queue.Empty:
+                    updated_config = None
+                if updated_config is not None:
+                    send_message({
+                        "protocol": PROTOCOL_VERSION,
+                        "message_id": str(uuid.uuid4()),
+                        "type": "bridge_config",
+                        "sent_at": utc_now(),
+                        "payload": updated_config,
+                    })
 
                 for command in bridge_command_store.pending(after_seq=0, limit=100):
                     command_id = command["command_id"]
@@ -2405,24 +2429,6 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 self.send_json(200, item)
             return
 
-        if parsed.path == "/api/bridge-config":
-            if self.headers.get("Origin") != EXTENSION_ORIGIN:
-                self.send_error(403, "Origin not allowed")
-                return
-            try:
-                current_settings, _ = load_settings()
-            except ValueError as error:
-                print("ADMIN SETTINGS: {}".format(error))
-                self.send_json(503, {
-                    "error": "Administrative Bridge configuration is unavailable"
-                })
-                return
-            self.send_json(200, {
-                "revision": current_settings["revision"],
-                "settings": current_settings["bridge"],
-            })
-            return
-
         if parsed.path == "/api/config":
             with lock:
                 self.send_json(200, config)
@@ -2467,6 +2473,38 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 return
             ticket = bridge_ticket_store.issue()
             self.send_json(200, {"ticket": ticket, "expires_in_sec": 30})
+            return
+
+        if parsed.path == "/api/bridge-config-publish":
+            if self.client_address[0] not in ("127.0.0.1", "::1"):
+                self.send_json(403, {"error": "Loopback access required"})
+                return
+            origin = self.headers.get("Origin")
+            if origin not in (None, "http://127.0.0.1:8000", "http://localhost:8000"):
+                self.send_json(403, {"error": "Origin not allowed"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 1024:
+                    raise ValueError("Invalid request size")
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(payload, dict) or type(payload.get("revision")) is not int:
+                    raise ValueError("Invalid configuration revision")
+                current_settings, _ = load_settings()
+                if payload["revision"] != current_settings["revision"]:
+                    raise ValueError("Configuration revision does not match saved settings")
+                update = {
+                    "revision": current_settings["revision"],
+                    "settings": current_settings["bridge"],
+                }
+                try:
+                    bridge_config_updates.get_nowait()
+                except queue.Empty:
+                    pass
+                bridge_config_updates.put_nowait(update)
+                self.send_json(202, {"accepted": True, "revision": current_settings["revision"]})
+            except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
+                self.send_json(400, {"error": str(error)})
             return
 
         if parsed.path == "/api/bridge-commands":
@@ -2939,7 +2977,7 @@ def main():
     print("GitHub Pages origin:", GITHUB_ORIGIN)
     print("Chrome Extension origin:", EXTENSION_ORIGIN)
     print("API config: POST /api/config без пароля; revision conflict protection включена.")
-    print("Bridge config: GET /api/bridge-config (только для установленного расширения).")
+    print("Bridge config: push по WebSocket; публикация изменений — локальный endpoint setup.py.")
     print("Bridge command channel: WebSocket /api/bridge-ws; queue: /api/bridge-commands (loopback only).")
     print("Административные настройки: setup.py → меню администрирования.")
     print("Диагностика фонового цикла: GET /api/status")
