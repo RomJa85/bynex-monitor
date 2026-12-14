@@ -24,7 +24,6 @@ DEFAULT_SETTINGS = {
         "extended_balances_interval_ms": 60000,
         "orders_interval_ms": 12000,
         "reload_interval_minutes": 10,
-        "config_poll_interval_ms": 60000,
     },
     "server": {
         "extension_origin": "chrome-extension://diggegcfchlaegeigkbhleklhhmgcmlh",
@@ -94,11 +93,6 @@ SETTING_DEFINITIONS = {
         "title": "Интервал перезагрузки вкладки BYNEX",
         "description": "Периодическая перезагрузка вкладки кошелька для поддержания стабильной работы Bridge.",
         "min": 1, "max": 120, "unit": "мин",
-    },
-    "config_poll_interval_ms": {
-        "title": "Интервал проверки административной конфигурации",
-        "description": "Как часто Bridge запрашивает у сервера обновлённые параметры.",
-        "min": 30000, "max": 600000, "unit": "мс",
     },
 }
 
@@ -175,7 +169,8 @@ def validate_settings(candidate):
     bridge = candidate.get("bridge", {})
     if not isinstance(bridge, dict):
         raise ValueError("Раздел bridge должен быть объектом.")
-    unknown = set(bridge) - set(SETTING_DEFINITIONS)
+    # Accept and ignore the retired polling interval in existing settings files.
+    unknown = set(bridge) - (set(SETTING_DEFINITIONS) | {"config_poll_interval_ms"})
     if unknown:
         raise ValueError("Неизвестные параметры Bridge: " + ", ".join(sorted(unknown)))
 
