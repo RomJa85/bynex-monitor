@@ -25,7 +25,7 @@ from admin_settings import (
 
 def save_and_notify_settings(candidate, **kwargs):
     """Save settings and notify the local server to push the Bridge configuration."""
-    saved = save_and_notify_settings(candidate, **kwargs)
+    saved = save_settings(candidate, **kwargs)
     payload = json.dumps({"revision": saved["revision"]}).encode("utf-8")
     request = Request(
         "http://127.0.0.1:8000/api/bridge-config-publish",
