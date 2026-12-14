@@ -25,7 +25,7 @@ from admin_settings import (
 
 def save_and_notify_settings(candidate, **kwargs):
     """Save settings and notify the local server to push the Bridge configuration."""
-    saved = save_settings(candidate, **kwargs)
+    saved = save_and_notify_settings(candidate, **kwargs)
     payload = json.dumps({"revision": saved["revision"]}).encode("utf-8")
     request = Request(
         "http://127.0.0.1:8000/api/bridge-config-publish",
@@ -250,7 +250,7 @@ def reset_settings():
         print("Сброс отменён.")
         return
     try:
-        saved = save_settings(reset_values, allow_recovery=True)
+        saved = save_and_notify_settings(reset_values, allow_recovery=True)
         print("Настройки сброшены. Версия конфигурации: {}.".format(saved["revision"]))
     except (OSError, ValueError) as error:
         print("Ошибка сохранения: {}".format(error))
@@ -298,7 +298,7 @@ def edit_server_settings():
         print("Изменения отменены.")
         return
     try:
-        saved = save_settings(settings)
+        saved = save_and_notify_settings(settings)
         print("Сохранено. Версия конфигурации: {}.".format(saved["revision"]))
         if definition["apply"] == "restart":
             print("Параметр будет применён после перезапуска сервера.")
@@ -325,7 +325,7 @@ def reset_server_settings():
         print("Сброс отменён.")
         return
     try:
-        saved = save_settings(candidate)
+        saved = save_and_notify_settings(candidate)
         print("Настройки сервера сброшены. Версия конфигурации: {}.".format(saved["revision"]))
         print("Тайм-ауты применятся к следующим запросам; параметры параллельности и диагностики — после перезапуска сервера.")
     except (OSError, ValueError) as error:
@@ -358,7 +358,7 @@ def edit_extension_origin():
         print("Изменения отменены.")
         return
     try:
-        saved = save_settings(settings)
+        saved = save_and_notify_settings(settings)
         print("Сохранено. Версия конфигурации: {}.".format(saved["revision"]))
         print("Новый Origin будет применён после перезапуска сервера.")
         if os.environ.get("BYNEX_EXTENSION_ORIGIN"):
@@ -441,7 +441,7 @@ def edit_archive_settings():
         print("Изменения отменены.")
         return
     try:
-        saved = save_settings(settings)
+        saved = save_and_notify_settings(settings)
         print("Сохранено. Версия конфигурации: {}.".format(saved["revision"]))
     except (OSError, ValueError) as error:
         print("Ошибка сохранения: {}".format(error))
