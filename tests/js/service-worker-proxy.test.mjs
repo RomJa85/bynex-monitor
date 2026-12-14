@@ -104,7 +104,7 @@ function createServiceWorkerHarness({ storedConfig, enabled = true }) {
         URL, Date, Number, Object, Array, Set, Error, Promise, JSON,
         console: { warn() {}, info() {}, error() {} },
     };
-    runInNewContext(sw + '\\nglobalThis.__applyBridgeConfig = applyBridgeConfig;', context);
+    runInNewContext(sw + '\nglobalThis.__applyBridgeConfig = applyBridgeConfig;', context);
     return { apply: context.__applyBridgeConfig, stored };
 }
 
