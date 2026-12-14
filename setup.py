@@ -12,9 +12,20 @@ from datetime import datetime, timezone
 from contextlib import closing
 
 
+from admin_settings import (
+    DEFAULT_SETTINGS,
+    SETTING_DEFINITIONS,
+    SERVER_SETTING_DEFINITIONS,
+    ARCHIVE_SETTING_DEFINITIONS,
+    load_settings,
+    save_settings,
+    validate_settings,
+    normalize_extension_origin,
+)
+
 def save_and_notify_settings(candidate, **kwargs):
     """Save settings and notify the local server to push the Bridge configuration."""
-    saved = save_and_notify_settings(candidate, **kwargs)
+    saved = save_settings(candidate, **kwargs)
     payload = json.dumps({"revision": saved["revision"]}).encode("utf-8")
     request = Request(
         "http://127.0.0.1:8000/api/bridge-config-publish",
@@ -29,17 +40,6 @@ def save_and_notify_settings(candidate, **kwargs):
     except (HTTPError, URLError, OSError, TimeoutError):
         print("Сервер сейчас недоступен. Bridge получит конфигурацию при следующем подключении.")
     return saved
-
-from admin_settings import (
-    DEFAULT_SETTINGS,
-    SETTING_DEFINITIONS,
-    SERVER_SETTING_DEFINITIONS,
-    ARCHIVE_SETTING_DEFINITIONS,
-    load_settings,
-    save_settings,
-    validate_settings,
-    normalize_extension_origin,
-)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SECRETS_FILE = os.path.join(BASE_DIR, "secrets.json")
@@ -226,7 +226,7 @@ def edit_section(section_key):
         print("Изменения отменены.")
         return
     try:
-        saved = save_settings(settings)
+        saved = save_and_notify_settings(settings)
         print("Сохранено. Версия конфигурации: {}.".format(saved["revision"]))
     except (OSError, ValueError) as error:
         print("Ошибка сохранения: {}".format(error))
