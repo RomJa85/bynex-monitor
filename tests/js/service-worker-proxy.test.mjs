@@ -62,23 +62,18 @@ test('resolveApiUrl builds allowed routes only from stored apiUrl', () => {
     assert.throws(() => resolveApiUrl('https://evil.example/steal', '/api/wallet-extended'));
 });
 
-test('service worker fetches, validates and caches server-managed Bridge settings', () => {
-    assert.match(sw, /\/api\/bridge-config/);
+test('service worker receives and caches server-managed Bridge settings over WebSocket', () => {
+    assert.doesNotMatch(sw, /\/api\/bridge-config|CONFIG_ALARM|config_poll_interval_ms|refreshBridgeConfig/);
     assert.match(sw, /validateBridgeConfig/);
-    assert.match(sw, /chrome\.storage\.local\.set\(\{ bridgeConfig: payload \}\)/);
-    assert.match(sw, /CONFIG_ALARM/);
+    assert.match(sw, /type === "bridge_config"/);
+    assert.match(sw, /chrome\.storage\.local\.set\(\{ bridgeConfig: validated \}\)/);
     assert.match(bridge, /BYNEX_CONFIG_UPDATED/);
     assert.match(bridge, /instance\.config\.orders_interval_ms/);
 });
 
 
-function createServiceWorkerHarness({ storedConfig, fetchResponse }) {
-    const stored = {
-        enabled: true,
-        apiUrl: 'https://monitor.example/api/wallet-balance',
-        bridgeConfig: storedConfig,
-    };
-    const listeners = {};
+function createServiceWorkerHarness({ storedConfig, enabled = true }) {
+    const stored = { enabled, apiUrl: 'https://monitor.example/api/wallet-balance', bridgeConfig: storedConfig };
     const chrome = {
         storage: {
             local: {
@@ -98,37 +93,19 @@ function createServiceWorkerHarness({ storedConfig, fetchResponse }) {
             async clear() {},
             create() {},
         },
-        tabs: {
-            async query() { return []; },
-            async sendMessage() {},
-            async reload() {},
-        },
+        tabs: { async query() { return []; }, async sendMessage() {}, async reload() {} },
     };
     const context = {
         chrome,
-        fetch: async () => fetchResponse,
-        setTimeout: () => 1,
-        clearTimeout() {},
-        setInterval: () => 1,
-        clearInterval() {},
+        fetch: async () => { throw new Error("Unexpected HTTP config polling"); },
+        setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
         crypto: { randomUUID: () => "test-uuid" },
         WebSocket: { OPEN: 1, CONNECTING: 0 },
-        URL,
-        Date,
-        Number,
-        Object,
-        Array,
-        Set,
-        Error,
-        Promise,
-        JSON,
+        URL, Date, Number, Object, Array, Set, Error, Promise, JSON,
         console: { warn() {}, info() {}, error() {} },
     };
-    runInNewContext(
-        sw + '\nglobalThis.__refreshBridgeConfig = refreshBridgeConfig;',
-        context
-    );
-    return { refresh: context.__refreshBridgeConfig, stored };
+    runInNewContext(sw + '\\nglobalThis.__applyBridgeConfig = applyBridgeConfig;', context);
+    return { apply: context.__applyBridgeConfig, stored };
 }
 
 const validBridgeSettings = {
@@ -141,49 +118,29 @@ const validBridgeSettings = {
     extended_balances_interval_ms: 60000,
     orders_interval_ms: 12000,
     reload_interval_minutes: 10,
-    config_poll_interval_ms: 60000,
 };
 
-test('failed config request preserves the last known good Bridge settings', async () => {
-    const lastKnownGood = {
-        revision: 7,
-        settings: { ...validBridgeSettings, session_activity_base_ms: 50000 },
-        receivedAt: 123,
-    };
-    const harness = createServiceWorkerHarness({
-        storedConfig: lastKnownGood,
-        fetchResponse: { ok: false, status: 503 },
-    });
-
-    const refreshed = await harness.refresh();
-
-    assert.equal(refreshed, false);
-    assert.deepEqual(harness.stored.bridgeConfig, lastKnownGood);
+test('new WebSocket config revision is applied without an HTTP request', async () => {
+    const harness = createServiceWorkerHarness({ storedConfig: { revision: 7, settings: validBridgeSettings } });
+    const applied = await harness.apply({ revision: 8, settings: { ...validBridgeSettings, session_activity_base_ms: 65000 } });
+    assert.equal(applied, true);
+    assert.equal(harness.stored.bridgeConfig.revision, 8);
+    assert.equal(harness.stored.bridgeConfig.settings.session_activity_base_ms, 65000);
 });
 
-test('older config response cannot overwrite a newer cached revision', async () => {
-    const lastKnownGood = {
-        revision: 9,
-        settings: { ...validBridgeSettings, session_activity_base_ms: 55000 },
-        receivedAt: 456,
-    };
-    const harness = createServiceWorkerHarness({
-        storedConfig: lastKnownGood,
-        fetchResponse: {
-            ok: true,
-            async json() {
-                return {
-                    revision: 8,
-                    settings: { ...validBridgeSettings, session_activity_base_ms: 45000 },
-                };
-            },
-        },
-    });
+test('older WebSocket config revision cannot overwrite cached settings', async () => {
+    const current = { revision: 9, settings: validBridgeSettings, receivedAt: 456 };
+    const harness = createServiceWorkerHarness({ storedConfig: current });
+    const applied = await harness.apply({ revision: 8, settings: validBridgeSettings });
+    assert.equal(applied, false);
+    assert.equal(harness.stored.bridgeConfig, current);
+});
 
-    const refreshed = await harness.refresh();
-
-    assert.equal(refreshed, true);
-    assert.deepEqual(harness.stored.bridgeConfig, lastKnownGood);
+test('WebSocket config push is ignored while Bridge is disabled', async () => {
+    const harness = createServiceWorkerHarness({ storedConfig: null, enabled: false });
+    const applied = await harness.apply({ revision: 10, settings: validBridgeSettings });
+    assert.equal(applied, false);
+    assert.equal(harness.stored.bridgeConfig, null);
 });
 
 test('Bridge command channel uses WebSocket push and a fixed diagnostic allowlist', () => {
