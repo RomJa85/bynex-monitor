@@ -11,6 +11,25 @@ from urllib.error import HTTPError, URLError
 from datetime import datetime, timezone
 from contextlib import closing
 
+
+def save_and_notify_settings(candidate, **kwargs):
+    """Save settings and notify the local server to push the Bridge configuration."""
+    saved = save_and_notify_settings(candidate, **kwargs)
+    payload = json.dumps({"revision": saved["revision"]}).encode("utf-8")
+    request = Request(
+        "http://127.0.0.1:8000/api/bridge-config-publish",
+        data=payload,
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=2) as response:
+            response.read()
+        print("Сервер уведомлён; Bridge получит конфигурацию по WebSocket.")
+    except (HTTPError, URLError, OSError, TimeoutError):
+        print("Сервер сейчас недоступен. Bridge получит конфигурацию при следующем подключении.")
+    return saved
+
 from admin_settings import (
     DEFAULT_SETTINGS,
     SETTING_DEFINITIONS,
@@ -37,7 +56,7 @@ SECTIONS = {
         "orders_interval_ms",
     ]),
     "3": ("Перезагрузка и синхронизация", [
-        "reload_interval_minutes", "config_poll_interval_ms",
+        "reload_interval_minutes",
     ]),
 }
 
@@ -209,7 +228,6 @@ def edit_section(section_key):
     try:
         saved = save_settings(settings)
         print("Сохранено. Версия конфигурации: {}.".format(saved["revision"]))
-        print("Bridge получит изменения при следующей проверке конфигурации.")
     except (OSError, ValueError) as error:
         print("Ошибка сохранения: {}".format(error))
 
@@ -630,9 +648,9 @@ def help_menu():
 - Enter без значения отменяет изменение.
 - Перед записью показывается изменение и запрашивается подтверждение.
 - Диапазоны и взаимозависимости проверяются до сохранения.
-- Bridge получает только раздел bridge через локальный API сервера.
+- Bridge получает раздел bridge по защищённому WebSocket-каналу.
 - Секреты хранятся отдельно в secrets.json и не передаются Bridge.
-- Изменения интервалов применяются Bridge после получения новой конфигурации.
+- Изменения интервалов применяются Bridge после push-обновления по WebSocket.
 - Настройки сервера с пометкой «next» применяются к следующим запросам.
 - Параметры диагностики, максимальная параллельность и Origin расширения применяются после перезапуска сервера.
 - Сохранённый Origin Chrome Extension имеет приоритет над BYNEX_EXTENSION_ORIGIN.
