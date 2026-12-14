@@ -89,31 +89,45 @@ class ExtensionOriginTests(unittest.TestCase):
             foreign = self._post(path, FOREIGN)
             self.assertEqual(foreign[0], 403, path)
 
-    def test_bridge_config_is_readable_only_by_installed_extension(self):
-        status, body = self._get("/api/bridge-config", EXTENSION)
-        self.assertEqual(status, 200)
-        payload = json.loads(body)
-        self.assertIn("revision", payload)
-        self.assertIn("settings", payload)
-        self.assertIn("session_activity_base_ms", payload["settings"])
+    def test_bridge_config_is_not_available_over_http(self):
+        status, _ = self._get("/api/bridge-config", EXTENSION)
+        self.assertEqual(status, 404)
 
-        foreign_status, _ = self._get("/api/bridge-config", FOREIGN)
-        self.assertEqual(foreign_status, 403)
-        other_extension_status, _ = self._get("/api/bridge-config", OTHER_EXT)
-        self.assertEqual(other_extension_status, 403)
+    def test_bridge_config_publish_is_loopback_only_and_revision_checked(self):
+        saved = {
+            "revision": 42,
+            "bridge": {"session_activity_base_ms": 50000},
+        }
+        body = json.dumps({"revision": 42}).encode()
+        request = Request(
+            self.base + "/api/bridge-config-publish",
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with patch.object(server, "load_settings", return_value=(saved, True)):
+            with urlopen(request, timeout=5) as response:
+                self.assertEqual(response.status, 202)
+                self.assertEqual(json.loads(response.read())["revision"], 42)
+        queued = server.bridge_config_updates.get_nowait()
+        self.assertEqual(queued["revision"], 42)
+        self.assertEqual(queued["settings"], saved["bridge"])
 
-    def test_bridge_config_returns_503_when_admin_settings_are_invalid(self):
-        with patch.object(
-            server, "load_settings", side_effect=ValueError("corrupt settings")
-        ):
-            status, body = self._get("/api/bridge-config", EXTENSION)
-        self.assertEqual(status, 503)
-        self.assertIn(b"configuration is unavailable", body.lower())
+        mismatch = json.dumps({"revision": 41}).encode()
+        bad_request = Request(
+            self.base + "/api/bridge-config-publish",
+            data=mismatch,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with patch.object(server, "load_settings", return_value=(saved, True)):
+            with self.assertRaises(HTTPError) as error:
+                urlopen(bad_request, timeout=5)
+        self.assertEqual(error.exception.code, 400)
 
-    def test_options_bridge_config_extension_origin(self):
-        status, headers = self._options("/api/bridge-config", EXTENSION)
-        self.assertEqual(status, 204)
-        self.assertEqual(headers.get("Access-Control-Allow-Origin"), EXTENSION)
+    def test_options_bridge_config_http_route_is_removed(self):
+        status, _ = self._options("/api/bridge-config", EXTENSION)
+        self.assertEqual(status, 404)
 
     def test_options_extension_origin(self):
         status, headers = self._options("/api/wallet-extended", EXTENSION)
