@@ -1,10 +1,8 @@
 "use strict";
 
 const RELOAD_ALARM = "bynex-wallet-reload";
-const CONFIG_ALARM = "bynex-bridge-config-refresh";
 const COMMAND_ALARM = "bynex-bridge-command-channel";
 const DEFAULT_RELOAD_INTERVAL_MINUTES = 10;
-const DEFAULT_CONFIG_POLL_INTERVAL_MS = 60000;
 const WALLET_URL_PATTERN = "https://bynex.io/trading/ru/wallets*";
 
 const BRIDGE_SETTING_RANGES = {
@@ -16,8 +14,7 @@ const BRIDGE_SETTING_RANGES = {
     connection_heartbeat_ms: [5000, 120000],
     extended_balances_interval_ms: [15000, 600000],
     orders_interval_ms: [5000, 120000],
-    reload_interval_minutes: [1, 120],
-    config_poll_interval_ms: [30000, 600000]
+    reload_interval_minutes: [1, 120]
 };
 
 async function getSettings() {
@@ -58,37 +55,15 @@ function validateBridgeConfig(payload) {
     return { revision: payload.revision, settings: result, receivedAt: Date.now() };
 }
 
-async function refreshBridgeConfig() {
+async function applyBridgeConfig(payload) {
+    const validated = validateBridgeConfig(payload);
     const current = await getSettings();
-    if (!current.enabled || !current.apiUrl) return false;
-
-    try {
-        const url = resolveApiUrl(current.apiUrl, "/api/bridge-config");
-        const response = await fetch(url, {
-            method: "GET",
-            headers: { "Accept": "application/json" },
-            cache: "no-store",
-            credentials: "omit"
-        });
-        if (!response.ok) throw new Error("HTTP " + response.status);
-        const payload = validateBridgeConfig(await response.json());
-        const latest = await getSettings();
-        if (!latest.enabled || latest.apiUrl !== current.apiUrl) return false;
-        // Never let a delayed response replace a newer configuration already cached.
-        let effectiveConfig = latest.bridgeConfig;
-        if (!effectiveConfig || payload.revision > effectiveConfig.revision) {
-            await chrome.storage.local.set({ bridgeConfig: payload });
-            effectiveConfig = payload;
-        }
-        await ensureReloadAlarm(effectiveConfig.settings.reload_interval_minutes);
-        await ensureConfigAlarm(effectiveConfig.settings.config_poll_interval_ms);
-        await ensureCommandSocket();
+    if (!current.enabled) return false;
+    if (!current.bridgeConfig || validated.revision > current.bridgeConfig.revision) {
+        await chrome.storage.local.set({ bridgeConfig: validated });
         return true;
-    } catch (error) {
-        console.warn("[BYNEX Monitor Bridge] Не удалось обновить административную конфигурацию; используется последняя сохранённая:", error.message);
-        await ensureCommandSocket();
-        return false;
     }
+    return false;
 }
 
 async function ensureReloadAlarm(configuredMinutes) {
@@ -105,27 +80,6 @@ async function ensureReloadAlarm(configuredMinutes) {
     if (!existing || existing.periodInMinutes !== minutes) {
         await chrome.alarms.clear(RELOAD_ALARM);
         chrome.alarms.create(RELOAD_ALARM, {
-            delayInMinutes: minutes,
-            periodInMinutes: minutes
-        });
-    }
-}
-
-async function ensureConfigAlarm(configuredIntervalMs) {
-    const settings = await getSettings();
-    if (!settings.enabled || !settings.apiUrl) {
-        await chrome.alarms.clear(CONFIG_ALARM);
-        return;
-    }
-    const intervalMs = Number.isInteger(configuredIntervalMs)
-        ? configuredIntervalMs
-        : settings.bridgeConfig?.settings?.config_poll_interval_ms ?? DEFAULT_CONFIG_POLL_INTERVAL_MS;
-    // Chrome alarms support a minimum period of 0.5 minutes.
-    const minutes = Math.max(0.5, intervalMs / 60000);
-    const existing = await chrome.alarms.get(CONFIG_ALARM);
-    if (!existing || existing.periodInMinutes !== minutes) {
-        await chrome.alarms.clear(CONFIG_ALARM);
-        chrome.alarms.create(CONFIG_ALARM, {
             delayInMinutes: minutes,
             periodInMinutes: minutes
         });
@@ -295,6 +249,14 @@ async function handleCommandSocketMessage(event, generation) {
         });
         return;
     }
+    if (message.type === "bridge_config") {
+        try {
+            await applyBridgeConfig(message.payload);
+        } catch (error) {
+            console.warn("[BYNEX Monitor Bridge] Не удалось применить конфигурацию, полученную по WebSocket:", error.message);
+        }
+        return;
+    }
     if (message.type === "command") {
         executeBridgeCommand(message.payload);
         return;
@@ -419,15 +381,11 @@ chrome.runtime.onInstalled.addListener(async () => {
         }
     });
     await ensureReloadAlarm();
-    await ensureConfigAlarm();
-    await refreshBridgeConfig();
     await ensureCommandSocket();
 });
 
 chrome.runtime.onStartup.addListener(async () => {
     await ensureReloadAlarm();
-    await ensureConfigAlarm();
-    await refreshBridgeConfig();
     await ensureCommandSocket();
 });
 
@@ -437,10 +395,8 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 
     if (changes.enabled || changes.apiUrl) {
         ensureReloadAlarm();
-        ensureConfigAlarm();
         getSettings().then(settings => {
-            if (settings.enabled) refreshBridgeConfig();
-            else {
+            if (!settings.enabled) {
                 closeCommandSocket();
                 chrome.alarms.clear(COMMAND_ALARM);
                 chrome.storage.local.set({ bridgeConfig: null });
@@ -453,16 +409,11 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 
     if (changes.bridgeConfig) {
         ensureReloadAlarm();
-        ensureConfigAlarm();
         notifyWalletTabs("BYNEX_CONFIG_UPDATED");
     }
 });
 
 chrome.alarms.onAlarm.addListener(async alarm => {
-    if (alarm.name === CONFIG_ALARM) {
-        await refreshBridgeConfig();
-        return;
-    }
     if (alarm.name === COMMAND_ALARM) {
         await ensureCommandSocket();
         return;
