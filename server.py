@@ -1940,7 +1940,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                     elif kind == "command_status" and isinstance(command_id, str):
                         bridge_command_store.apply_status(command_id, data.get("status"))
                     elif kind == "result" and isinstance(command_id, str):
-                        bridge_command_store.apply_result(
+                        stored = bridge_command_store.apply_result(
                             command_id, data.get("status"),
                             result=data.get("result"), error=data.get("error")
                         )
@@ -1949,7 +1949,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                             "message_id": str(uuid.uuid4()),
                             "type": "server_ack",
                             "sent_at": utc_now(),
-                            "payload": {"command_id": command_id, "stored": True},
+                            "payload": {"command_id": command_id, "stored": bool(stored)},
                         })
                     elif kind == "ping":
                         send_message({
@@ -1969,7 +1969,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                             cached_id = cached_result.get("command_id")
                             cached_status = cached_result.get("status")
                             if isinstance(cached_id, str) and cached_status in ("succeeded", "failed"):
-                                bridge_command_store.apply_result(
+                                stored = bridge_command_store.apply_result(
                                     cached_id, cached_status,
                                     result=cached_result.get("result"),
                                     error=cached_result.get("error")
@@ -1979,7 +1979,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                                     "message_id": str(uuid.uuid4()),
                                     "type": "server_ack",
                                     "sent_at": utc_now(),
-                                    "payload": {"command_id": cached_id, "stored": True},
+                                    "payload": {"command_id": cached_id, "stored": bool(stored)},
                                 })
                         current_pending = bridge_command_store.pending(
                             after_seq=max(0, int(data.get("last_seq", 0))), limit=100

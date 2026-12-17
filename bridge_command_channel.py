@@ -133,7 +133,7 @@ class BridgeCommandStore:
             connection.execute("""
                 UPDATE bridge_commands
                 SET status = 'expired', updated_at = ?
-                WHERE expires_at <= ? AND status IN ('queued', 'sent', 'received')
+                WHERE expires_at <= ? AND status IN ('queued', 'sent', 'received', 'running')
             """, (utc_now(), now))
             rows = connection.execute("""
                 SELECT * FROM bridge_commands
@@ -188,16 +188,48 @@ class BridgeCommandStore:
     def apply_result(self, command_id, status, result=None, error=None):
         if status not in ("succeeded", "failed"):
             raise ValueError("Invalid result status")
+
         now = utc_now()
-        result_json = json.dumps(result, ensure_ascii=False, separators=(",", ":")) if result is not None else None
+        result_json = (
+            json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+            if result is not None else None
+        )
+        error_value = str(error)[:1000] if error else None
+
         with self._lock, closing(self._connect()) as connection:
-            connection.execute("""
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT status, result_json, error FROM bridge_commands WHERE command_id = ?",
+                (command_id,),
+            ).fetchone()
+
+            if row is None:
+                connection.commit()
+                return False
+
+            if row["status"] in ("succeeded", "failed", "expired"):
+                saved_result = (
+                    json.loads(row["result_json"])
+                    if row["result_json"] is not None else None
+                )
+                identical = (
+                    row["status"] == status
+                    and saved_result == result
+                    and row["error"] == error_value
+                )
+                connection.commit()
+                return identical
+
+            cursor = connection.execute("""
                 UPDATE bridge_commands SET status = ?, result_json = ?,
                     error = ?, completed_at = ?, updated_at = ?
-                WHERE command_id = ? AND status NOT IN ('succeeded', 'failed', 'expired')
-            """, (status, result_json, str(error)[:1000] if error else None,
-                  now, now, command_id))
+                WHERE command_id = ?
+                  AND status NOT IN ('succeeded', 'failed', 'expired')
+            """, (
+                status, result_json, error_value, now, now, command_id
+            ))
             connection.commit()
+            return cursor.rowcount == 1
 
     def get(self, command_id):
         with self._lock, closing(self._connect()) as connection:

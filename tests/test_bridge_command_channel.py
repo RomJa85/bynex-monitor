@@ -51,11 +51,15 @@ class BridgeCommandChannelTests(unittest.TestCase):
 
     def test_expired_commands_are_not_pending(self):
         command = self.store.enqueue(ttl_seconds=5)
-        with sqlite3.connect(self.database) as connection:
+        connection = sqlite3.connect(self.database)
+        try:
             connection.execute(
                 "UPDATE bridge_commands SET expires_at = 0 WHERE command_id = ?",
                 (command["command_id"],),
             )
+            connection.commit()
+        finally:
+            connection.close()
         self.assertEqual(self.store.pending(), [])
         self.assertEqual(self.store.get(command["command_id"])["status"], "expired")
 
@@ -86,6 +90,49 @@ class BridgeCommandChannelTests(unittest.TestCase):
         self.assertEqual(frame[1] & 0x80, 0)
         self.assertIn(b'"type":"ping"', frame)
 
+    def test_expired_running_command_is_not_pending(self):
+        command = self.store.enqueue(ttl_seconds=5)
+        command_id = command["command_id"]
+
+        self.store.mark_sent(command_id)
+        self.store.apply_ack(command_id, "received")
+        self.store.apply_status(command_id, "running")
+
+        connection = sqlite3.connect(self.database)
+        try:
+            connection.execute(
+                "UPDATE bridge_commands SET expires_at = 0 WHERE command_id = ?",
+                (command_id,),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        self.assertEqual(self.store.pending(), [])
+        self.assertEqual(self.store.get(command_id)["status"], "expired")
+    def test_apply_result_reports_successful_persistence(self):
+        command = self.store.enqueue()
+        result = {"page_present": True}
+        saved = self.store.apply_result(command["command_id"], "succeeded", result=result)
+        self.assertIs(saved, True)
+
+    def test_apply_result_confirms_identical_terminal_result(self):
+        command = self.store.enqueue()
+        result = {"page_present": True}
+        self.store.apply_result(command["command_id"], "succeeded", result=result)
+        saved = self.store.apply_result(command["command_id"], "succeeded", result=result)
+        self.assertIs(saved, True)
+
+    def test_apply_result_rejects_conflicting_terminal_result(self):
+        command = self.store.enqueue()
+        self.store.apply_result(command["command_id"], "succeeded", result={"ok": True})
+        saved = self.store.apply_result(command["command_id"], "failed", error="conflict")
+        self.assertIs(saved, False)
+        self.assertEqual(self.store.get(command["command_id"])["status"], "succeeded")
+
+    def test_apply_result_rejects_unknown_command(self):
+        saved = self.store.apply_result("unknown-command-id", "succeeded", result={"ok": True})
+        self.assertIs(saved, False)
 
 if __name__ == "__main__":
     unittest.main()

@@ -24,6 +24,11 @@
     let instance = null;
     let startRequestId = 0;
 
+    // Защита от повторной доставки команды в рамках одного документа.
+    const commandExecutions = new Map();
+    const commandResults = new Map();
+    const MAX_COMMAND_RESULTS = 100;
+
     function timestampedConsole(method, ...args) {
         const now = new Date();
         const time = now.toLocaleTimeString("ru-RU", { hour12: false }) +
@@ -646,7 +651,7 @@
         startWhenDomReady(settings);
     }
 
-    async function executeBridgeCommand(command) {
+    async function executeBridgeCommandOnce(command) {
         const startedAt = new Date().toISOString();
         const started = performance.now();
         if (!command || command.command_type !== "diagnostics.ping" ||
@@ -670,6 +675,47 @@
             }
         };
     }
+
+
+function executeBridgeCommand(command) {
+    const commandId = command?.command_id;
+
+    if (typeof commandId !== "string" ||
+        commandId.length === 0 || commandId.length > 128) {
+        return executeBridgeCommandOnce(command);
+    }
+
+    if (commandResults.has(commandId)) {
+        return Promise.resolve(commandResults.get(commandId));
+    }
+
+    const existing = commandExecutions.get(commandId);
+    if (existing) return existing;
+
+    const execution = Promise.resolve()
+        .then(() => executeBridgeCommandOnce(command))
+        .then(result => {
+            commandResults.set(commandId, result);
+
+            while (commandResults.size > MAX_COMMAND_RESULTS) {
+                const oldestId = commandResults.keys().next().value;
+                commandResults.delete(oldestId);
+            }
+
+            return result;
+        })
+        .finally(() => {
+            if (commandExecutions.get(commandId) === execution) {
+                commandExecutions.delete(commandId);
+            }
+        });
+
+    // Запись выполняется до запуска executeBridgeCommandOnce.
+    commandExecutions.set(commandId, execution);
+
+    return execution;
+}
+
 
     chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (message?.type === "BYNEX_COMMAND") {

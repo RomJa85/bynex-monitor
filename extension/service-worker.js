@@ -91,6 +91,8 @@ let commandSocketGeneration = 0;
 let commandReconnectTimer = null;
 let commandReconnectDelayMs = 1000;
 let commandHeartbeatTimer = null;
+// Не допускаем параллельного исполнения одной команды в одном Service Worker.
+const commandExecutions = new Map();
 
 function socketEnvelope(type, payload = {}) {
     return {
@@ -144,17 +146,21 @@ async function cacheCommandResult(commandId, result) {
     await chrome.storage.local.set({ bridgeCommandResults: Object.fromEntries(entries) });
 }
 
-async function executeBridgeCommand(command) {
+
+async function executeBridgeCommandOnce(command) {
     if (!command || typeof command.command_id !== "string" ||
+        command.command_id.length === 0 || command.command_id.length > 128 ||
         command.command_type !== "diagnostics.ping" || !Number.isInteger(command.seq)) {
         return;
     }
+
     if (!command.expires_at || Date.parse(command.expires_at) <= Date.now()) {
         await sendCommandSocketMessage("ack", {
             command_id: command.command_id, status: "rejected", reason: "expired"
         });
         return;
     }
+
     const cursor = await chrome.storage.local.get({ bridgeLastSeq: 0 });
     await chrome.storage.local.set({
         bridgeLastSeq: Math.max(cursor.bridgeLastSeq || 0, command.seq)
@@ -162,6 +168,7 @@ async function executeBridgeCommand(command) {
 
     const stored = await chrome.storage.local.get({ bridgeCommandResults: {} });
     const cached = stored.bridgeCommandResults?.[command.command_id]?.result;
+
     if (cached) {
         await sendCommandSocketMessage("ack", {
             command_id: command.command_id, status: "received"
@@ -169,6 +176,19 @@ async function executeBridgeCommand(command) {
         await sendCommandSocketMessage("result", cached);
         return;
     }
+
+    const markerKey = "bridgeCommandInFlight:" + command.command_id;
+
+    // Маркер нужен для диагностики восстановления после перезапуска SW.
+    // Сам по себе он не блокирует повторную доставку: content script
+    // должен иметь возможность вернуть уже выполняющийся результат.
+    await chrome.storage.local.set({
+        [markerKey]: {
+            command_id: command.command_id,
+            seq: command.seq,
+            started_at: new Date().toISOString()
+        }
+    });
 
     await sendCommandSocketMessage("ack", {
         command_id: command.command_id, status: "received"
@@ -178,21 +198,26 @@ async function executeBridgeCommand(command) {
     });
 
     let result;
+
     try {
         const tabs = await chrome.tabs.query({ url: WALLET_URL_PATTERN });
         const walletTab = tabs
             .filter(tab => Number.isInteger(tab.id))
             .sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0];
+
         if (!walletTab?.id) {
             throw new Error("wallet_page_missing");
         }
+
         const response = await chrome.tabs.sendMessage(walletTab.id, {
             type: "BYNEX_COMMAND",
             command
         });
+
         if (!response || response.ok !== true) {
             throw new Error(response?.error || "bridge_command_failed");
         }
+
         result = {
             command_id: command.command_id,
             status: "succeeded",
@@ -210,8 +235,50 @@ async function executeBridgeCommand(command) {
         };
     }
 
-    await cacheCommandResult(command.command_id, result);
+    try {
+        await cacheCommandResult(command.command_id, result);
+    } finally {
+        try {
+            await chrome.storage.local.remove(markerKey);
+        } catch (error) {
+            console.warn(
+                "[BYNEX Monitor Bridge] Не удалось удалить маркер выполнения команды:",
+                error
+            );
+        }
+    }
+
     await sendCommandSocketMessage("result", result);
+}
+
+function executeBridgeCommand(command) {
+    const commandId = command?.command_id;
+
+    if (typeof commandId !== "string" ||
+        commandId.length === 0 || commandId.length > 128) {
+        return Promise.resolve();
+    }
+
+    const existing = commandExecutions.get(commandId);
+    if (existing) return existing;
+
+    const execution = executeBridgeCommandOnce(command);
+    commandExecutions.set(commandId, execution);
+
+    execution.then(
+        () => {
+            if (commandExecutions.get(commandId) === execution) {
+                commandExecutions.delete(commandId);
+            }
+        },
+        () => {
+            if (commandExecutions.get(commandId) === execution) {
+                commandExecutions.delete(commandId);
+            }
+        }
+    );
+
+    return execution;
 }
 
 async function handleCommandSocketMessage(event, generation) {

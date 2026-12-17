@@ -21,3 +21,12 @@ server_settings.json.tmp
 /bridge_commands.db-wal
 /bridge_commands.db-shm
 /bridge_commands.db-journal
+
+# Local runtime state and diagnostics
+diagnostics/events.jsonl
+network_test_status.json
+orders_state.json
+balance_history.db
+balance_history.db-wal
+balance_history.db-shm
+balance_history.db-journal
