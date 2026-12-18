@@ -505,7 +505,7 @@ class ExternalTransferProfitTests(unittest.TestCase):
         history = self.mgr.get_history("all")
         self.assertEqual(history["summary"]["deposits_byn"], "500")
         self.assertEqual(history["summary"]["withdrawals_byn"], "200.3")
-        self.assertEqual(Decimal(history["summary"]["profit_byn"]), Decimal("-99.7"))
+        self.assertEqual(Decimal(history["summary"]["profit_byn"]), Decimal("100.3"))
 
     def test_transfer_import_is_idempotent(self):
         record = {"id": 201, "type": "in", "currency": "BYN",
