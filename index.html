@@ -3780,50 +3780,18 @@ function renderBalanceHistoryChart(snapshots) {
         balanceHistoryChart.append(svgElement("text", {x:left, y:17, class:"balance-history-chart-axis-label"}, "Баланс, BYN"));
     } else {
         const absolute = snapshots.map(item => item.change_byn == null ? null : Number(item.change_byn));
-        const percent = snapshots.map(item => item.change_percent == null ? null : Number(item.change_percent));
         const absValues = absolute.filter(Number.isFinite);
-        const pctValues = percent.filter(Number.isFinite);
-        if (!absValues.length && !pctValues.length) return;
+        if (!absValues.length) return;
         const absMin = Math.min(0, ...absValues), absMax = Math.max(0, ...absValues);
-        const pctMin = Math.min(0, ...pctValues), pctMax = Math.max(0, ...pctValues);
-        const absRange = absMax - absMin || 1, pctRange = pctMax - pctMin || 1;
+        const absRange = absMax - absMin || 1;
         const yAbs = value => bottom - ((value-absMin)/absRange)*(bottom-top-12);
-        const yPct = value => bottom - ((value-pctMin)/pctRange)*(bottom-top-12);
         const absPoints = snapshots.map((item,index) => ({
             x:xFor(index), y:yAbs(absolute[index]), value:absolute[index], date:dates[index],
             label:balanceHistoryPointNumber(absolute[index])
         }));
-        const pctPoints = snapshots.map((item,index) => ({
-            x:xFor(index), y:yPct(percent[index]), value:percent[index], date:dates[index],
-            label:balanceHistoryPointNumber(percent[index], "%")
-        }));
-        // Разносим подписи двух серий по вертикали: верхняя точка получает подпись сверху,
-        // нижняя — снизу. Это исключает перекрытие абсолютного и процентного значений
-        // даже тогда, когда их точки почти совпадают по высоте.
-        const absLabelPositions = [];
-        const pctLabelPositions = [];
-        absPoints.forEach((absPoint, index) => {
-            const pctPoint = pctPoints[index];
-            const absValid = Number.isFinite(absPoint.value) && Number.isFinite(absPoint.y);
-            const pctValid = Number.isFinite(pctPoint.value) && Number.isFinite(pctPoint.y);
-            if (absValid && pctValid) {
-                if (absPoint.y <= pctPoint.y) {
-                    absLabelPositions[index] = absPoint.y - 19;
-                    pctLabelPositions[index] = pctPoint.y + 25;
-                } else {
-                    pctLabelPositions[index] = pctPoint.y - 19;
-                    absLabelPositions[index] = absPoint.y + 25;
-                }
-            } else {
-                if (absValid) absLabelPositions[index] = absPoint.y + 25;
-                if (pctValid) pctLabelPositions[index] = pctPoint.y - 19;
-            }
-        });
-        drawBalanceHistorySeries(absPoints, "#36d69a", " BYN", -13, absLabelPositions);
-        drawBalanceHistorySeries(pctPoints, "#62a8ff", " %", 14, pctLabelPositions);
+        drawBalanceHistorySeries(absPoints, "#36d69a", " BYN", -13);
         balanceHistoryChart.append(svgElement("text", {x:left, y:17, class:"balance-history-chart-axis-label", fill:"#36d69a"}, "Абсолютное изменение, BYN"));
-        balanceHistoryChart.append(svgElement("text", {x:chartWidth-right, y:17, "text-anchor":"end", class:"balance-history-chart-axis-label", fill:"#62a8ff"}, "Изменение, %"));
-        balanceHistoryChart.setAttribute("aria-label", "График абсолютного и процентного изменения баланса");
+        balanceHistoryChart.setAttribute("aria-label", "График абсолютного изменения баланса в BYN");
     }
 }
 function renderBalanceHistory(data) {
