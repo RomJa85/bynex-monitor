@@ -3581,10 +3581,7 @@ function renderArbitrageHistoryDetail(item) {
             historyDetailLine("Расчётная комиссия", historyNumber(step.fee_amount) + " " + (step.fee_currency || "")),
             historyDetailLine("Выход после комиссии", historyNumber(step.out) + " " + (edge.to || ""))
         );
-        const levels = document.c
-
-
-reateElement("div");
+        const levels = document.createElement("div");
         levels.className = "history-detail-levels";
         levels.textContent = "Использованные уровни: " + (step.levels_used || []).map(level =>
             historyNumber(level.input_amount) + " " + edge.from + " @ " + historyNumber(level.price) +
