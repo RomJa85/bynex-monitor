@@ -831,8 +831,15 @@ input[type="checkbox"] {
 .balance-history-stat { background:#202e3e; border:1px solid #35465b; border-radius:8px; padding:11px; min-width:0; }
 .balance-history-stat-label { color:#aab6c5; font-size:12px; margin-bottom:7px; }
 .balance-history-stat-value { font-size:18px; font-weight:700; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
-.balance-history-chart-wrap { width:100%; overflow:hidden; margin:12px 0; background:#182433; border-radius:8px; padding:8px; }
-#balanceHistoryChart { width:100%; height:auto; display:block; }
+.balance-history-chart-modes { display:inline-flex; gap:5px; padding:3px; background:#172332; border:1px solid #35465b; border-radius:8px; }
+.balance-history-mode { padding:8px 13px; font-size:12px; background:transparent; color:#aab6c5; border:1px solid transparent; }
+.balance-history-mode:hover { background:#26384d; }
+.balance-history-mode.active { background:#2878e8; color:#fff; }
+.balance-history-chart-wrap { width:100%; overflow-x:auto; overflow-y:hidden; margin:12px 0; background:#182433; border-radius:8px; padding:8px; }
+#balanceHistoryChart { height:290px; display:block; max-width:none; }
+.balance-history-chart-label { font-size:11px; font-weight:600; paint-order:stroke; stroke:#182433; stroke-width:3px; stroke-linejoin:round; }
+.balance-history-chart-date { fill:#aab6c5; font-size:11px; }
+.balance-history-chart-axis-label { fill:#aab6c5; font-size:11px; }
 .balance-history-table-wrap { overflow-x:auto; }
 .balance-history-table { width:100%; border-collapse:collapse; font-size:12px; min-width:680px; }
 .balance-history-table th,.balance-history-table td { padding:9px 8px; border-bottom:1px solid #35465b; text-align:right; white-space:nowrap; }
@@ -984,12 +991,16 @@ input[type="checkbox"] {
             <option value="90d">90 дней</option>
             <option value="all">Всё время</option>
         </select>
+        <div class="balance-history-chart-modes" role="group" aria-label="Режим графика">
+            <button type="button" id="balanceHistoryModeBalance" class="balance-history-mode active" aria-pressed="true">Баланс</button>
+            <button type="button" id="balanceHistoryModeChange" class="balance-history-mode" aria-pressed="false">Изменение</button>
+        </div>
         <button type="button" id="balanceHistoryRefresh">Обновить</button>
     </div>
     <div id="balanceHistoryState" class="balance-history-state">Загрузка истории...</div>
     <div id="balanceHistorySummary" class="balance-history-summary"></div>
     <div class="balance-history-chart-wrap">
-        <svg id="balanceHistoryChart" viewBox="0 0 1000 250" role="img" aria-label="График общего баланса в BYN"></svg>
+        <svg id="balanceHistoryChart" viewBox="0 0 1000 290" role="img" aria-label="График общего баланса в BYN"></svg>
     </div>
     <div class="balance-history-table-wrap">
         <table class="balance-history-table">
@@ -1540,6 +1551,12 @@ function initializeStaticCollapsibles() {
         document.getElementById("wallet-assets-panel"),
         "wallet-assets",
         "Остатки валют BYNEX",
+        "h2"
+    );
+    attachCollapsible(
+        document.getElementById("balance-history-panel"),
+        "balance-history",
+        "История баланса и прибыль",
         "h2"
     );
     attachCollapsible(
@@ -3654,6 +3671,8 @@ const balanceHistoryState = document.getElementById("balanceHistoryState");
 const balanceHistorySummary = document.getElementById("balanceHistorySummary");
 const balanceHistoryRows = document.getElementById("balanceHistoryRows");
 const balanceHistoryChart = document.getElementById("balanceHistoryChart");
+const balanceHistoryModeBalance = document.getElementById("balanceHistoryModeBalance");
+const balanceHistoryModeChange = document.getElementById("balanceHistoryModeChange");
 
 function formatBalanceByn(value) {
     const number = Number(value);
@@ -3671,48 +3690,120 @@ function addBalanceHistoryStat(label, value, tone = "") {
     card.append(caption, amount);
     balanceHistorySummary.append(card);
 }
+let balanceHistoryChartMode = "balance";
+let latestBalanceHistorySnapshots = [];
+
+function svgElement(name, attributes = {}, textContent = null) {
+    const element = document.createElementNS("http://www.w3.org/2000/svg", name);
+    Object.entries(attributes).forEach(([key, value]) => element.setAttribute(key, String(value)));
+    if (textContent !== null) element.textContent = textContent;
+    return element;
+}
+function balanceHistoryDateLabel(value) {
+    const date = new Date(value);
+    return Number.isFinite(date.getTime()) ? date.toLocaleDateString("ru-RU", {day:"2-digit", month:"2-digit"}) : "—";
+}
+function balanceHistoryPointDate(value) {
+    const date = new Date(value);
+    return Number.isFinite(date.getTime()) ? date.toLocaleString("ru-RU") : String(value || "—");
+}
+function balanceHistoryPointNumber(value, suffix = "") {
+    const number = Number(value);
+    return Number.isFinite(number)
+        ? number.toLocaleString("ru-RU", {minimumFractionDigits:2, maximumFractionDigits:2}) + suffix
+        : "—";
+}
+function drawBalanceHistorySeries(points, color, labelSuffix, labelOffset = -11) {
+    const ns = "http://www.w3.org/2000/svg";
+    const valid = points.filter(point => Number.isFinite(point.value));
+    if (!valid.length) return;
+    const line = svgElement("polyline", {
+        points: valid.map(point => point.x + "," + point.y).join(" "),
+        fill:"none", stroke:color, "stroke-width":3, "stroke-linejoin":"round"
+    });
+    balanceHistoryChart.append(line);
+    valid.forEach((point, index) => {
+        const circle = svgElement("circle", {cx:point.x, cy:point.y, r:4, fill:color, stroke:"#182433", "stroke-width":1});
+        circle.append(svgElement("title", {}, point.date + "\n" + point.label));
+        balanceHistoryChart.append(circle);
+        const labelY = Math.max(18, Math.min(220, point.y + (index % 2 ? -labelOffset : labelOffset)));
+        const label = svgElement("text", {
+            x:point.x, y:labelY, "text-anchor":"middle", fill:color, class:"balance-history-chart-label"
+        }, point.label);
+        balanceHistoryChart.append(label);
+    });
+}
 function renderBalanceHistoryChart(snapshots) {
     balanceHistoryChart.replaceChildren();
     if (!snapshots.length) return;
+
     const ns = "http://www.w3.org/2000/svg";
-    const values = snapshots.map(item => Number(item.total_byn));
-    const min = Math.min(...values), max = Math.max(...values), range = max - min || 1;
-    const points = values.map((value, index) => ({
-        x: 45 + (snapshots.length === 1 ? 0 : index * 910 / (snapshots.length - 1)),
-        y: 205 - ((value - min) / range) * 165,
-        value
-    }));
-    const axis = document.createElementNS(ns, "path");
-    axis.setAttribute("d", "M45 25 V205 H955");
-    axis.setAttribute("fill", "none");
-    axis.setAttribute("stroke", "#43536a");
-    axis.setAttribute("stroke-width", "2");
+    const left = 58, right = 48, top = 34, bottom = 238;
+    const chartWidth = Math.max(1000, 106 + Math.max(0, snapshots.length - 1) * 66);
+    const plotWidth = chartWidth - left - right;
+    const xFor = index => left + (snapshots.length === 1 ? plotWidth / 2 : index * plotWidth / (snapshots.length - 1));
+    const dates = snapshots.map(item => balanceHistoryPointDate(item.received_at || item.snapshot_date));
+    const axis = svgElement("path", {d:`M${left} ${top} V${bottom} H${chartWidth-right}`, fill:"none", stroke:"#43536a", "stroke-width":2});
     balanceHistoryChart.append(axis);
-    const line = document.createElementNS(ns, "polyline");
-    line.setAttribute("points", points.map(p => p.x + "," + p.y).join(" "));
-    line.setAttribute("fill", "none");
-    line.setAttribute("stroke", "#36d69a");
-    line.setAttribute("stroke-width", "3");
-    balanceHistoryChart.append(line);
-    for (const point of points) {
-        const circle = document.createElementNS(ns, "circle");
-        circle.setAttribute("cx", point.x); circle.setAttribute("cy", point.y);
-        circle.setAttribute("r", "4"); circle.setAttribute("fill", "#36d69a");
-        const title = document.createElementNS(ns, "title");
-        title.textContent = formatBalanceByn(point.value);
-        circle.append(title); balanceHistoryChart.append(circle);
-    }
-    for (const [x, anchor, snapshot] of [[45, "start", snapshots[0]], [955, "end", snapshots[snapshots.length - 1]]]) {
-        const label = document.createElementNS(ns, "text");
-        label.setAttribute("x", x); label.setAttribute("y", "235");
-        label.setAttribute("text-anchor", anchor === "end" ? "end" : "start");
-        label.setAttribute("fill", "#aab6c5"); label.setAttribute("font-size", "13");
-        label.textContent = new Date(snapshot.received_at).toLocaleDateString("ru-RU");
-        balanceHistoryChart.append(label);
+    balanceHistoryChart.setAttribute("viewBox", `0 0 ${chartWidth} 290`);
+    balanceHistoryChart.setAttribute("width", chartWidth);
+    balanceHistoryChart.setAttribute("height", "290");
+    balanceHistoryChart.style.width = chartWidth + "px";
+
+    const dateStep = Math.max(1, Math.ceil(snapshots.length / Math.max(2, Math.floor(plotWidth / 105))));
+    snapshots.forEach((item, index) => {
+        if (index % dateStep !== 0 && index !== snapshots.length - 1) return;
+        const x = xFor(index);
+        balanceHistoryChart.append(svgElement("path", {d:`M${x} ${bottom} v5`, stroke:"#43536a"}));
+        balanceHistoryChart.append(svgElement("text", {
+            x, y:262, "text-anchor":index === 0 ? "start" : index === snapshots.length - 1 ? "end" : "middle",
+            class:"balance-history-chart-date"
+        }, balanceHistoryDateLabel(item.received_at || item.snapshot_date)));
+    });
+
+    if (balanceHistoryChartMode === "balance") {
+        const values = snapshots.map(item => Number(item.total_byn)).filter(Number.isFinite);
+        if (!values.length) return;
+        const min = Math.min(...values), max = Math.max(...values), range = max - min || Math.max(1, Math.abs(max) * 0.01);
+        const points = snapshots.map((item,index) => {
+            const value = Number(item.total_byn);
+            return {
+                x:xFor(index), y:bottom - ((value-min)/range)*(bottom-top-12),
+                value, date:dates[index], label:balanceHistoryPointNumber(value)
+            };
+        });
+        drawBalanceHistorySeries(points, "#36d69a", " BYN", -12);
+        balanceHistoryChart.setAttribute("aria-label", "График общего баланса в BYN");
+        balanceHistoryChart.append(svgElement("text", {x:left, y:17, class:"balance-history-chart-axis-label"}, "Баланс, BYN"));
+    } else {
+        const absolute = snapshots.map(item => item.change_byn == null ? null : Number(item.change_byn));
+        const percent = snapshots.map(item => item.change_percent == null ? null : Number(item.change_percent));
+        const absValues = absolute.filter(Number.isFinite);
+        const pctValues = percent.filter(Number.isFinite);
+        if (!absValues.length && !pctValues.length) return;
+        const absMin = Math.min(0, ...absValues), absMax = Math.max(0, ...absValues);
+        const pctMin = Math.min(0, ...pctValues), pctMax = Math.max(0, ...pctValues);
+        const absRange = absMax - absMin || 1, pctRange = pctMax - pctMin || 1;
+        const yAbs = value => bottom - ((value-absMin)/absRange)*(bottom-top-12);
+        const yPct = value => bottom - ((value-pctMin)/pctRange)*(bottom-top-12);
+        const absPoints = snapshots.map((item,index) => ({
+            x:xFor(index), y:yAbs(absolute[index]), value:absolute[index], date:dates[index],
+            label:balanceHistoryPointNumber(absolute[index])
+        }));
+        const pctPoints = snapshots.map((item,index) => ({
+            x:xFor(index), y:yPct(percent[index]), value:percent[index], date:dates[index],
+            label:balanceHistoryPointNumber(percent[index], "%")
+        }));
+        drawBalanceHistorySeries(absPoints, "#36d69a", " BYN", -13);
+        drawBalanceHistorySeries(pctPoints, "#62a8ff", " %", 14);
+        balanceHistoryChart.append(svgElement("text", {x:left, y:17, class:"balance-history-chart-axis-label", fill:"#36d69a"}, "Абсолютное изменение, BYN"));
+        balanceHistoryChart.append(svgElement("text", {x:chartWidth-right, y:17, "text-anchor":"end", class:"balance-history-chart-axis-label", fill:"#62a8ff"}, "Изменение, %"));
+        balanceHistoryChart.setAttribute("aria-label", "График абсолютного и процентного изменения баланса");
     }
 }
 function renderBalanceHistory(data) {
     const snapshots = Array.isArray(data.snapshots) ? data.snapshots : [];
+    latestBalanceHistorySnapshots = snapshots;
     balanceHistorySummary.replaceChildren(); balanceHistoryRows.replaceChildren();
     if (data.summary) {
         addBalanceHistoryStat("Начальный баланс", formatBalanceByn(data.summary.start_byn));
@@ -3760,6 +3851,17 @@ async function loadBalanceHistory() {
         balanceHistoryState.textContent = "Не удалось загрузить историю: " + error.message;
     }
 }
+function setBalanceHistoryChartMode(mode) {
+    balanceHistoryChartMode = mode === "change" ? "change" : "balance";
+    const isBalance = balanceHistoryChartMode === "balance";
+    balanceHistoryModeBalance.classList.toggle("active", isBalance);
+    balanceHistoryModeChange.classList.toggle("active", !isBalance);
+    balanceHistoryModeBalance.setAttribute("aria-pressed", String(isBalance));
+    balanceHistoryModeChange.setAttribute("aria-pressed", String(!isBalance));
+    renderBalanceHistoryChart(latestBalanceHistorySnapshots);
+}
+balanceHistoryModeBalance?.addEventListener("click", () => setBalanceHistoryChartMode("balance"));
+balanceHistoryModeChange?.addEventListener("click", () => setBalanceHistoryChartMode("change"));
 document.getElementById("balanceHistoryRefresh")?.addEventListener("click", loadBalanceHistory);
 balanceHistoryPeriod?.addEventListener("change", loadBalanceHistory);
 loadBalanceHistory();
