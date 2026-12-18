@@ -3853,10 +3853,27 @@ function setBalanceHistoryChartMode(mode) {
     balanceHistoryModeChange.setAttribute("aria-pressed", String(!isBalance));
     renderBalanceHistoryChart(latestBalanceHistorySnapshots);
 }
+const BALANCE_HISTORY_PERIOD_KEY = "bynexMonitor.balanceHistoryPeriod";
+const validBalanceHistoryPeriods = new Set(["7d", "30d", "90d", "all"]);
+try {
+    const savedPeriod = localStorage.getItem(BALANCE_HISTORY_PERIOD_KEY);
+    if (validBalanceHistoryPeriods.has(savedPeriod)) balanceHistoryPeriod.value = savedPeriod;
+} catch (error) {
+    console.warn("Не удалось восстановить период истории баланса:", error);
+}
 balanceHistoryModeBalance?.addEventListener("click", () => setBalanceHistoryChartMode("balance"));
 balanceHistoryModeChange?.addEventListener("click", () => setBalanceHistoryChartMode("change"));
 document.getElementById("balanceHistoryRefresh")?.addEventListener("click", loadBalanceHistory);
-balanceHistoryPeriod?.addEventListener("change", loadBalanceHistory);
+balanceHistoryPeriod?.addEventListener("change", () => {
+    try {
+        if (validBalanceHistoryPeriods.has(balanceHistoryPeriod.value)) {
+            localStorage.setItem(BALANCE_HISTORY_PERIOD_KEY, balanceHistoryPeriod.value);
+        }
+    } catch (error) {
+        console.warn("Не удалось сохранить период истории баланса:", error);
+    }
+    loadBalanceHistory();
+});
 loadBalanceHistory();
 setInterval(loadBalanceHistory, 5 * 60 * 1000);
 
