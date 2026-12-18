@@ -3582,6 +3582,76 @@ function renderArbitrageHistoryDetail(item) {
             historyDetailLine("Выход после комиссии", historyNumber(step.out) + " " + (edge.to || ""))
         );
         const levels = document.c
+
+
+reateElement("div");
+        levels.className = "history-detail-levels";
+        levels.textContent = "Использованные уровни: " + (step.levels_used || []).map(level =>
+            historyNumber(level.input_amount) + " " + edge.from + " @ " + historyNumber(level.price) +
+            " → " + historyNumber(level.gross_output) + " " + edge.to
+        ).join(" · ");
+        section.append(levels);
+        historyDetail.append(section);
+    });
+    const note = document.createElement("div");
+    note.className = "history-detail-levels";
+    note.style.marginTop = "12px";
+    note.textContent = "Комиссия расчётная, не фактически списанная BYNEX. Она применяется к получаемому активу на каждом шаге.";
+    historyDetail.append(note);
+}
+function exportArbitrageHistory(format, scope) {
+    const params = historyQuery(false);
+    params.set("format", format);
+    params.set("scope", scope);
+    window.location.href = API_BASE + "/api/arbitrage/history/export?" + params.toString();
+}
+function applyHistoryFilters() {
+    saveHistoryPreferences();
+    historyPage = 1;
+    historyDetail.hidden = true;
+    loadArbitrageHistory();
+}
+document.getElementById("historyApplyFilters").addEventListener("click", applyHistoryFilters);
+[historyFields.dateFrom, historyFields.dateTo, historyFields.currency, historyFields.minMargin, historyFields.criterion]
+    .forEach(element => element.addEventListener("change", applyHistoryFilters));
+historyFields.minMargin.addEventListener("keydown", event => {
+    if (event.key === "Enter") applyHistoryFilters();
+});
+historyFields.pageSize.addEventListener("change", () => {
+    saveHistoryPreferences();
+    historyPage = 1;
+    loadArbitrageHistory();
+});
+document.getElementById("historyResetFilters").addEventListener("click", () => {
+    historyFields.dateFrom.value = "";
+    historyFields.dateTo.value = "";
+    historyFields.currency.value = "all";
+    historyFields.minMargin.value = "";
+    historyFields.criterion.value = "all";
+    saveHistoryPreferences();
+    historyPage = 1;
+    historyDetail.hidden = true;
+    loadArbitrageHistory();
+});
+historyPrev.addEventListener("click", () => {
+    if (historyPage > 1) {
+        historyPage--;
+        loadArbitrageHistory();
+    }
+});
+historyNext.addEventListener("click", () => {
+    if (historyPage < historyPages) {
+        historyPage++;
+        loadArbitrageHistory();
+    }
+});
+document.getElementById("historyExportAllCsv").addEventListener("click", () => exportArbitrageHistory("csv", "all"));
+document.getElementById("historyExportAllJson").addEventListener("click", () => exportArbitrageHistory("json", "all"));
+document.getElementById("historyExportFilteredCsv").addEventListener("click", () => exportArbitrageHistory("csv", "filtered"));
+document.getElementById("historyExportFilteredJson").addEventListener("click", () => exportArbitrageHistory("json", "filtered"));
+restoreHistoryPreferences();
+loadArbitrageHistory();
+
 const balanceHistoryPeriod = document.getElementById("balanceHistoryPeriod");
 const balanceHistoryState = document.getElementById("balanceHistoryState");
 const balanceHistorySummary = document.getElementById("balanceHistorySummary");
@@ -3676,7 +3746,7 @@ function renderBalanceHistory(data) {
         ];
         values.forEach((value, index) => {
             const cell = document.createElement("td"); cell.textContent = value;
-            if (index === 5 && item.profit_byn != null) cell.className = Number(item.profit_byn) >= 0 ? "balance-history-positive" : "balance-history-negative";
+            if (index === 6 && item.profit_byn != null) cell.className = Number(item.profit_byn) >= 0 ? "balance-history-positive" : "balance-history-negative";
             row.append(cell);
         });
         balanceHistoryRows.append(row);
@@ -3696,74 +3766,6 @@ async function loadBalanceHistory() {
 document.getElementById("balanceHistoryRefresh")?.addEventListener("click", loadBalanceHistory);
 balanceHistoryPeriod?.addEventListener("change", loadBalanceHistory);
 loadBalanceHistory();
-
-reateElement("div");
-        levels.className = "history-detail-levels";
-        levels.textContent = "Использованные уровни: " + (step.levels_used || []).map(level =>
-            historyNumber(level.input_amount) + " " + edge.from + " @ " + historyNumber(level.price) +
-            " → " + historyNumber(level.gross_output) + " " + edge.to
-        ).join(" · ");
-        section.append(levels);
-        historyDetail.append(section);
-    });
-    const note = document.createElement("div");
-    note.className = "history-detail-levels";
-    note.style.marginTop = "12px";
-    note.textContent = "Комиссия расчётная, не фактически списанная BYNEX. Она применяется к получаемому активу на каждом шаге.";
-    historyDetail.append(note);
-}
-function exportArbitrageHistory(format, scope) {
-    const params = historyQuery(false);
-    params.set("format", format);
-    params.set("scope", scope);
-    window.location.href = API_BASE + "/api/arbitrage/history/export?" + params.toString();
-}
-function applyHistoryFilters() {
-    saveHistoryPreferences();
-    historyPage = 1;
-    historyDetail.hidden = true;
-    loadArbitrageHistory();
-}
-document.getElementById("historyApplyFilters").addEventListener("click", applyHistoryFilters);
-[historyFields.dateFrom, historyFields.dateTo, historyFields.currency, historyFields.minMargin, historyFields.criterion]
-    .forEach(element => element.addEventListener("change", applyHistoryFilters));
-historyFields.minMargin.addEventListener("keydown", event => {
-    if (event.key === "Enter") applyHistoryFilters();
-});
-historyFields.pageSize.addEventListener("change", () => {
-    saveHistoryPreferences();
-    historyPage = 1;
-    loadArbitrageHistory();
-});
-document.getElementById("historyResetFilters").addEventListener("click", () => {
-    historyFields.dateFrom.value = "";
-    historyFields.dateTo.value = "";
-    historyFields.currency.value = "all";
-    historyFields.minMargin.value = "";
-    historyFields.criterion.value = "all";
-    saveHistoryPreferences();
-    historyPage = 1;
-    historyDetail.hidden = true;
-    loadArbitrageHistory();
-});
-historyPrev.addEventListener("click", () => {
-    if (historyPage > 1) {
-        historyPage--;
-        loadArbitrageHistory();
-    }
-});
-historyNext.addEventListener("click", () => {
-    if (historyPage < historyPages) {
-        historyPage++;
-        loadArbitrageHistory();
-    }
-});
-document.getElementById("historyExportAllCsv").addEventListener("click", () => exportArbitrageHistory("csv", "all"));
-document.getElementById("historyExportAllJson").addEventListener("click", () => exportArbitrageHistory("json", "all"));
-document.getElementById("historyExportFilteredCsv").addEventListener("click", () => exportArbitrageHistory("csv", "filtered"));
-document.getElementById("historyExportFilteredJson").addEventListener("click", () => exportArbitrageHistory("json", "filtered"));
-restoreHistoryPreferences();
-loadArbitrageHistory();
 
 </script>
 
