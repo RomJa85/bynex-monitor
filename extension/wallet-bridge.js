@@ -163,6 +163,62 @@
         return { currency, balance };
     }
 
+    async function syncExternalTransfers(token, activeInstance) {
+        const storageKey = "bynex_monitor_external_transfers_sync_at";
+        const now = Date.now();
+        const lastSync = Number(localStorage.getItem(storageKey) || 0);
+        // Poll at most every six hours. The rolling seven-day window repairs missed syncs.
+        if (Number.isFinite(lastSync) && now - lastSync < 6 * 60 * 60 * 1000) return;
+        const from = now - 7 * 24 * 60 * 60 * 1000;
+        const to = now;
+        const records = [];
+        for (const type of ["in", "out"]) {
+            for (let page = 1; page <= 100; page++) {
+                const url = "https://bynex.io/trading/ru/api/balance/done/" +
+                    type + "/null/" + from + "/" + to + "/" + page + "/10";
+                const response = await fetch(url, {
+                    method: "GET",
+                    headers: {
+                        "Accept": "application/json, text/plain, */*",
+                        "Authorization": "Bearer " + token
+                    },
+                    referrer: type === "in"
+                        ? "https://bynex.io/trading/ru/history/deposits"
+                        : "https://bynex.io/trading/ru/history/withdrawals",
+                    mode: "cors",
+                    credentials: "include",
+                    cache: "no-store"
+                });
+                if (!response.ok) throw new Error("История " + type + ": HTTP " + response.status);
+                const pageItems = await response.json();
+                if (!Array.isArray(pageItems)) throw new Error("История " + type + ": неверный формат");
+                for (const item of pageItems) {
+                    if (!item || String(item.status).toUpperCase() !== "DONE" ||
+                        String(item.currency).toUpperCase() !== "BYN" ||
+                        !["in", "out"].includes(String(item.type).toLowerCase())) continue;
+                    records.push({
+                        id: item.id,
+                        type: String(item.type).toLowerCase(),
+                        currency: "BYN",
+                        createDate: item.createDate,
+                        amount: item.amount,
+                        fee: item.fee ?? 0,
+                        totalAmount: item.totalAmount ?? item.amount,
+                        status: "DONE"
+                    });
+                }
+                if (pageItems.length < 10) break;
+            }
+        }
+        if (instance !== activeInstance || activeInstance.stopped) return;
+        const result = await localApi("/api/external-transfers", { records });
+        if (!result.ok || !result.body?.ok) {
+            throw new Error(result.error || result.body?.error || "сервер не подтвердил импорт");
+        }
+        localStorage.setItem(storageKey, String(now));
+        log("Внешние операции BYN синхронизированы:", result.body.inserted || 0);
+    }
+
     async function sendExtendedBalances() {
         const activeInstance = instance;
         if (!activeInstance || activeInstance.stopped || !activeInstance.apiUrl) return;
@@ -289,6 +345,11 @@
 
             if (instance !== activeInstance || activeInstance.stopped) return;
             log("Переданы ненулевые остатки валют:", result.wallet_assets.assets.length);
+            try {
+                await syncExternalTransfers(token, activeInstance);
+            } catch (transferError) {
+                bridgeLogger.warn("Внешние операции: синхронизация отложена:", transferError.message);
+            }
         } catch (error) {
             await sendConnectionDiagnostic({ page_present: true, api_check: true, auth_state: "api_unreachable", api_ok: false, api_status: null });
             bridgeLogger.error("Ошибка обновления расширенных балансов:", error.message);

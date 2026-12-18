@@ -459,3 +459,59 @@ class WalletExtendedHttpTests(unittest.TestCase):
             data={"event_id": "x", "assets": []},
         )
         self.assertEqual(status, 403)
+
+
+
+class ExternalTransferProfitTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Path(self.tmp.name) / "balance_history.db"
+        self.now = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+        self.mgr = BalanceHistory(
+            self.db, lambda message: True,
+            MagicMock(return_value=(Decimal("3.2"), "2026-12-18")),
+            lambda: self.now,
+        )
+        with closing(sqlite3.connect(self.db)) as db:
+            for day, received, total in [
+                ("2026-12-16", "2026-12-16T10:00:00+00:00", "1000"),
+                ("2026-12-17", "2026-12-17T10:00:00+00:00", "1400"),
+            ]:
+                db.execute(
+                    """INSERT INTO balance_snapshots (
+                        snapshot_date, scheduled_at, received_at, source_event_id,
+                        nbrb_rate_date, nbrb_usd_byn, byn_balance, usd_total, total_byn, assets_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (day, received, received, "event-" + day, day, "3.2", total, "0", total, "[]"),
+                )
+            db.commit()
+
+    def tearDown(self):
+        self.mgr.stop()
+        self.tmp.cleanup()
+
+    def test_external_byn_flows_adjust_profit(self):
+        result = self.mgr.submit_external_transfers([
+            {"id": 101, "type": "in", "currency": "BYN", "createDate": "2026-12-16T12:00:00Z",
+             "amount": 500, "fee": 0, "totalAmount": 500, "status": "DONE"},
+            {"id": 102, "type": "out", "currency": "BYN", "createDate": "2026-12-17T08:00:00Z",
+             "amount": 200, "fee": 0.3, "totalAmount": 200.3, "status": "DONE"},
+            {"id": 103, "type": "in", "currency": "BYN", "createDate": "2026-12-17T09:00:00Z",
+             "amount": 900, "fee": 0, "totalAmount": 900, "status": "PENDING"},
+            {"id": 104, "type": "in", "currency": "USD", "createDate": "2026-12-17T09:00:00Z",
+             "amount": 100, "fee": 0, "totalAmount": 100, "status": "DONE"},
+        ])
+        self.assertEqual(result["inserted"], 2)
+        history = self.mgr.get_history("all")
+        self.assertEqual(history["summary"]["deposits_byn"], "500")
+        self.assertEqual(history["summary"]["withdrawals_byn"], "200.3")
+        self.assertEqual(Decimal(history["summary"]["profit_byn"]), Decimal("100.3"))
+
+    def test_transfer_import_is_idempotent(self):
+        record = {"id": 201, "type": "in", "currency": "BYN",
+                  "createDate": "2026-12-16T12:00:00Z", "amount": 25,
+                  "fee": 0, "totalAmount": 25, "status": "DONE"}
+        first = self.mgr.submit_external_transfers([record])
+        second = self.mgr.submit_external_transfers([record])
+        self.assertEqual(first["inserted"], 1)
+        self.assertEqual(second["inserted"], 0)

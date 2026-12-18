@@ -43,6 +43,7 @@ WALLET_API_PATHS = (
     "/api/wallet-balance",
     "/api/wallet-assets",
     "/api/wallet-extended",
+    "/api/external-transfers",
     "/api/bynex-connection",
     "/api/orders/snapshot",
     "/api/orders/transactions",
@@ -1789,6 +1790,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             "/api/wallet-balance",
             "/api/wallet-assets",
             "/api/wallet-extended",
+            "/api/external-transfers",
             "/api/bynex-connection",
             "/api/orders",
             "/api/orders/snapshot",
@@ -2434,6 +2436,19 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 self.send_json(200, config)
             return
 
+        if parsed.path == "/api/balance-history":
+            params = parse_qs(parsed.query)
+            period = params.get("period", ["30d"])[0]
+            try:
+                if balance_history is None:
+                    raise RuntimeError("История баланса не инициализирована")
+                self.send_json(200, balance_history.get_history(period))
+            except ValueError as error:
+                self.send_json(400, {"error": str(error)})
+            except Exception as error:
+                self.send_json(500, {"error": str(error)})
+            return
+
         if parsed.path == "/api/status":
             with lock:
                 diagnostics = dict(monitor_metrics)
@@ -2845,6 +2860,28 @@ class BynexHandler(SimpleHTTPRequestHandler):
 
             except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
                 self.send_json(400, {"error": str(error)})
+            return
+
+        if parsed.path == "/api/external-transfers":
+            if not wallet_origin_allowed(self.headers.get("Origin"), parsed.path):
+                self.send_json(403, {"error": "Origin not allowed"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 256 * 1024:
+                    self.send_json(400, {"error": "Некорректный размер запроса"})
+                    return
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(payload, dict) or not isinstance(payload.get("records"), list):
+                    raise ValueError("Ожидался список records")
+                if balance_history is None:
+                    raise RuntimeError("История баланса не инициализирована")
+                result = balance_history.submit_external_transfers(payload["records"])
+                self.send_json(200, {"ok": True, **result})
+            except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
+                self.send_json(400, {"error": str(error)})
+            except Exception as error:
+                self.send_json(500, {"error": str(error)})
             return
 
         if parsed.path == "/api/wallet-extended":

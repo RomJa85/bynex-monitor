@@ -197,6 +197,20 @@ class BalanceHistory:
                 )
             """)
             db.execute("""
+                CREATE TABLE IF NOT EXISTS external_transfers (
+                    id INTEGER PRIMARY KEY,
+                    type TEXT NOT NULL CHECK(type IN ('in', 'out')),
+                    currency TEXT NOT NULL CHECK(currency = 'BYN'),
+                    create_date TEXT NOT NULL,
+                    amount TEXT NOT NULL,
+                    fee TEXT NOT NULL,
+                    total_amount TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status = 'DONE'),
+                    imported_at TEXT NOT NULL
+                )
+            """)
+            db.execute("CREATE INDEX IF NOT EXISTS idx_external_transfers_date ON external_transfers(create_date)")
+            db.execute("""
                 CREATE TABLE IF NOT EXISTS balance_task_state (
                     snapshot_date TEXT PRIMARY KEY,
                     scheduled_at TEXT NOT NULL,
@@ -485,6 +499,140 @@ class BalanceHistory:
                 (self.clock().astimezone(timezone.utc).isoformat(), day.isoformat()),
             )
             db.commit()
+
+    def submit_external_transfers(self, records):
+        """Persist completed external BYN deposits/withdrawals without bank details."""
+        if not isinstance(records, list) or len(records) > 1000:
+            raise ValueError("Некорректный список внешних операций")
+        imported_at = self.clock().astimezone(timezone.utc).isoformat()
+        accepted = 0
+        with self._connect() as db:
+            for item in records:
+                if not isinstance(item, dict):
+                    continue
+                if str(item.get("status", "")).upper() != "DONE":
+                    continue
+                transfer_type = str(item.get("type", "")).lower()
+                currency = str(item.get("currency", "")).upper()
+                if transfer_type not in ("in", "out") or currency != "BYN":
+                    continue
+                try:
+                    transfer_id = int(item.get("id"))
+                    if transfer_id <= 0:
+                        continue
+                    created = datetime.fromisoformat(
+                        str(item.get("createDate", "")).replace("Z", "+00:00")
+                    )
+                    if created.tzinfo is None:
+                        continue
+                    amount = _decimal(item.get("amount"), "amount")
+                    fee = _decimal(item.get("fee", 0), "fee")
+                    total = _decimal(item.get("totalAmount", item.get("amount")), "totalAmount")
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if amount <= 0 or total <= 0:
+                    continue
+                cursor = db.execute(
+                    """INSERT OR IGNORE INTO external_transfers
+                       (id, type, currency, create_date, amount, fee, total_amount, status, imported_at)
+                       VALUES (?, ?, 'BYN', ?, ?, ?, ?, 'DONE', ?)""",
+                    (transfer_id, transfer_type, created.astimezone(timezone.utc).isoformat(),
+                     str(amount), str(fee), str(total), imported_at),
+                )
+                accepted += cursor.rowcount
+        return {"received": len(records), "inserted": accepted}
+
+    def get_history(self, period="30d"):
+        """Return snapshots and flow-adjusted performance for a selected period."""
+        periods = {"7d": 7, "30d": 30, "90d": 90, "all": None}
+        if period not in periods:
+            raise ValueError("Недопустимый период истории")
+        now = self.clock().astimezone(timezone.utc)
+        cutoff = None if periods[period] is None else (now - timedelta(days=periods[period])).isoformat()
+        with self._connect() as db:
+            if cutoff:
+                baseline = db.execute(
+                    "SELECT * FROM balance_snapshots WHERE received_at < ? ORDER BY received_at DESC LIMIT 1",
+                    (cutoff,),
+                ).fetchone()
+                rows = db.execute(
+                    "SELECT * FROM balance_snapshots WHERE received_at >= ? ORDER BY received_at ASC",
+                    (cutoff,),
+                ).fetchall()
+                snapshots = ([dict(baseline)] if baseline else []) + [dict(row) for row in rows]
+            else:
+                snapshots = [dict(row) for row in db.execute(
+                    "SELECT * FROM balance_snapshots ORDER BY received_at ASC"
+                ).fetchall()]
+            if not snapshots:
+                return {"period": period, "currency": "BYN", "snapshots": [], "summary": None}
+            first_at = snapshots[0]["received_at"]
+            last_at = snapshots[-1]["received_at"]
+            transfers = [dict(row) for row in db.execute(
+                """SELECT id, type, create_date, amount, fee, total_amount
+                   FROM external_transfers
+                   WHERE create_date > ? AND create_date <= ? ORDER BY create_date ASC""",
+                (first_at, last_at),
+            ).fetchall()]
+        enriched = []
+        for index, snapshot in enumerate(snapshots):
+            row = {
+                "snapshot_date": snapshot["snapshot_date"],
+                "received_at": snapshot["received_at"],
+                "total_byn": snapshot["total_byn"],
+                "byn_balance": snapshot["byn_balance"],
+                "usd_total": snapshot["usd_total"],
+                "change_byn": None,
+                "change_percent": None,
+                "deposits_byn": "0",
+                "withdrawals_byn": "0",
+                "profit_byn": None,
+            }
+            if index:
+                previous = snapshots[index - 1]
+                start_at, end_at = previous["received_at"], snapshot["received_at"]
+                interval_transfers = [
+                    transfer for transfer in transfers
+                    if transfer["create_date"] > start_at and transfer["create_date"] <= end_at
+                ]
+                deposits = sum(
+                    (Decimal(t["total_amount"]) for t in interval_transfers if t["type"] == "in"),
+                    Decimal("0"),
+                )
+                withdrawals = sum(
+                    (Decimal(t["total_amount"]) for t in interval_transfers if t["type"] == "out"),
+                    Decimal("0"),
+                )
+                change = Decimal(snapshot["total_byn"]) - Decimal(previous["total_byn"])
+                previous_total = Decimal(previous["total_byn"])
+                row.update({
+                    "change_byn": str(change),
+                    "change_percent": str((change / previous_total * 100) if previous_total else Decimal("0")),
+                    "deposits_byn": str(deposits),
+                    "withdrawals_byn": str(withdrawals),
+                    "profit_byn": str(change - deposits + withdrawals),
+                })
+            enriched.append(row)
+        visible = enriched[1:] if cutoff and len(enriched) > 1 else enriched
+        if len(snapshots) < 2:
+            summary = None
+        else:
+            first_total = Decimal(snapshots[0]["total_byn"])
+            last_total = Decimal(snapshots[-1]["total_byn"])
+            deposits = sum((Decimal(t["total_amount"]) for t in transfers if t["type"] == "in"), Decimal("0"))
+            withdrawals = sum((Decimal(t["total_amount"]) for t in transfers if t["type"] == "out"), Decimal("0"))
+            summary = {
+                "start_byn": str(first_total),
+                "end_byn": str(last_total),
+                "deposits_byn": str(deposits),
+                "withdrawals_byn": str(withdrawals),
+                "profit_byn": str(last_total - first_total - deposits + withdrawals),
+                "min_byn": str(min(Decimal(s["total_byn"]) for s in snapshots)),
+                "max_byn": str(max(Decimal(s["total_byn"]) for s in snapshots)),
+                "from": snapshots[0]["received_at"],
+                "to": snapshots[-1]["received_at"],
+            }
+        return {"period": period, "currency": "BYN", "snapshots": visible, "summary": summary}
 
     def _process_cycle(self):
         """Process one scheduler cycle. Safe to call from tests."""

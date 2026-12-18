@@ -532,6 +532,7 @@ const ALLOWED_API_PATHS = new Set([
     "/api/wallet-balance",
     "/api/wallet-assets",
     "/api/wallet-extended",
+    "/api/external-transfers",
     "/api/bynex-connection",
     "/api/orders/snapshot",
     "/api/orders/transactions"
