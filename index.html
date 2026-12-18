@@ -3763,6 +3763,7 @@ async function loadBalanceHistory() {
 document.getElementById("balanceHistoryRefresh")?.addEventListener("click", loadBalanceHistory);
 balanceHistoryPeriod?.addEventListener("change", loadBalanceHistory);
 loadBalanceHistory();
+setInterval(loadBalanceHistory, 5 * 60 * 1000);
 
 </script>
 
