@@ -993,8 +993,8 @@ input[type="checkbox"] {
     </div>
     <div class="balance-history-table-wrap">
         <table class="balance-history-table">
-            <thead><tr><th>Фиксация</th><th>Баланс, BYN</th><th>Изменение</th><th>Пополнения</th><th>Выводы</th><th>Прибыль</th></tr></thead>
-            <tbody id="balanceHistoryRows"><tr><td colspan="6" class="balance-history-empty">Ожидание данных</td></tr></tbody>
+            <thead><tr><th>Фиксация</th><th>Баланс, BYN</th><th>Изменение</th><th>Изменение, %</th><th>Пополнения</th><th>Выводы</th><th>Прибыль</th></tr></thead>
+            <tbody id="balanceHistoryRows"><tr><td colspan="7" class="balance-history-empty">Ожидание данных</td></tr></tbody>
         </table>
     </div>
 </div>
@@ -3659,7 +3659,7 @@ function renderBalanceHistory(data) {
     renderBalanceHistoryChart(snapshots);
     if (!snapshots.length) {
         const row = document.createElement("tr"), cell = document.createElement("td");
-        cell.colSpan = 6; cell.className = "balance-history-empty";
+        cell.colSpan = 7; cell.className = "balance-history-empty";
         cell.textContent = "Ежедневные фиксации пока отсутствуют";
         row.append(cell); balanceHistoryRows.append(row); return;
     }
@@ -3669,6 +3669,7 @@ function renderBalanceHistory(data) {
             Number.isFinite(date.getTime()) ? date.toLocaleString("ru-RU") : item.snapshot_date,
             formatBalanceByn(item.total_byn),
             item.change_byn == null ? "—" : formatBalanceByn(item.change_byn),
+            item.change_percent == null ? "—" : Number(item.change_percent).toLocaleString("ru-RU", {minimumFractionDigits:2, maximumFractionDigits:2}) + "%",
             formatBalanceByn(item.deposits_byn),
             formatBalanceByn(item.withdrawals_byn),
             item.profit_byn == null ? "—" : formatBalanceByn(item.profit_byn)
