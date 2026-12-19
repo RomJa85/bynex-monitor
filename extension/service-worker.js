@@ -14,6 +14,7 @@ const BRIDGE_SETTING_RANGES = {
     connection_heartbeat_ms: [5000, 120000],
     extended_balances_interval_ms: [15000, 600000],
     orders_interval_ms: [5000, 120000],
+    order_history_days: [1, 30],
     reload_interval_minutes: [1, 120]
 };
 
