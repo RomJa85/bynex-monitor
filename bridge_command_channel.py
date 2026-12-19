@@ -355,17 +355,18 @@ class BridgeCommandStore:
                     WHERE command_id = ? AND status IN ('queued', 'sent', 'received')
                 """, (now, now, command_id))
             else:
-                connection.execute("""
+                cursor = connection.execute("""
                     UPDATE bridge_commands SET status = 'failed',
                         error = ?, completed_at = ?, updated_at = ?
                     WHERE command_id = ? AND status NOT IN ('succeeded', 'failed', 'expired')
                 """, (str(reason or "rejected")[:500], now, now, command_id))
-                connection.execute("""
-                    UPDATE bridge_order_close_operations
-                    SET state = 'rejected', updated_at = ?
-                    WHERE command_id = ?
-                      AND state NOT IN ('confirmed', 'resolved_other')
-                """, (now, command_id))
+                if cursor.rowcount == 1:
+                    connection.execute("""
+                        UPDATE bridge_order_close_operations
+                        SET state = 'rejected', updated_at = ?
+                        WHERE command_id = ?
+                          AND state NOT IN ('confirmed', 'resolved_other')
+                    """, (now, command_id))
             connection.commit()
 
     def apply_status(self, command_id, status):
