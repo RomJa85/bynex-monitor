@@ -47,6 +47,7 @@ WALLET_API_PATHS = (
     "/api/bynex-connection",
     "/api/orders/snapshot",
     "/api/orders/transactions",
+    "/api/orders/history",
 )
 
 
@@ -2841,6 +2842,48 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 self.send_json(200, {"ok": True, "pending_ids": pending_ids})
             except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
                 self.send_json(400, {"error": str(error)})
+            return
+
+        if parsed.path == "/api/orders/history":
+            if not wallet_origin_allowed(self.headers.get("Origin"), parsed.path):
+                self.send_json(403, {"error": "Origin not allowed"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 1024 * 1024:
+                    self.send_json(400, {"error": "Некорректный размер запроса"})
+                    return
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("Ожидался объект истории ордеров")
+                exchange_name = str(payload.get("exchange_name", "Bynex")).strip()
+                category = str(payload.get("category", "")).strip()
+                records = payload.get("records")
+                if exchange_name != "Bynex":
+                    raise ValueError("Неподдерживаемая биржа")
+                if category not in ("canceled", "partlyCompleted", "completed"):
+                    raise ValueError("Некорректная категория истории")
+                if not isinstance(records, list) or len(records) > 500:
+                    raise ValueError("Ожидался список записей истории (до 500)")
+                processed = []
+                for record in records:
+                    result = process_order_history(exchange_name, category, record)
+                    if result is not None:
+                        processed.append({
+                            "id": result.get("id"),
+                            "exchange_name": result.get("exchange_name", exchange_name),
+                            "state": result.get("state"),
+                            "final_status": result.get("final_status"),
+                        })
+                self.send_json(200, {
+                    "ok": True,
+                    "received": len(records),
+                    "processed": processed,
+                })
+            except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
+                self.send_json(400, {"error": str(error)})
+            except Exception as error:
+                self.send_json(500, {"error": str(error)})
             return
 
         if parsed.path == "/api/orders/transactions":
