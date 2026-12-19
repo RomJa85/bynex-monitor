@@ -336,10 +336,8 @@ class BalanceHistory:
             )
             db.commit()
 
-    def _process_notification_outbox(self):
+    def discard_disabled_notifications(self):
         now = self.clock().astimezone(timezone.utc)
-        # Disabled categories are discarded, including retries scheduled for later.
-        # Re-enabling a category must not deliver a backlog of old events.
         for kind in ("snapshot", "warning"):
             if not self.notification_enabled(kind):
                 with self._connect() as db:
@@ -347,6 +345,11 @@ class BalanceHistory:
                         "UPDATE notification_outbox SET sent_at=? WHERE kind=? AND sent_at IS NULL",
                         (now.isoformat(), kind),
                     )
+
+    def _process_notification_outbox(self):
+        now = self.clock().astimezone(timezone.utc)
+        # Re-enabling a category must not deliver a backlog of old events.
+        self.discard_disabled_notifications()
         with self._connect() as db:
             rows = db.execute(
                 """SELECT * FROM notification_outbox
