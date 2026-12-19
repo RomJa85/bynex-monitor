@@ -62,6 +62,7 @@ PORT = 8000
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SECRETS_FILE = os.path.join(BASE_DIR, "secrets.json")
 CONFIG_FILE = os.path.join(BASE_DIR, "monitor_config.json")
+TELEGRAM_NOTIFICATIONS_FILE = os.path.join(BASE_DIR, "telegram_notifications.json")
 STATE_FILE = os.path.join(BASE_DIR, "monitor_state.json")
 ARBITRAGE_HISTORY_DB = os.path.join(BASE_DIR, "arbitrage_history.db")
 BALANCE_HISTORY_DB = os.path.join(BASE_DIR, "balance_history.db")
@@ -106,6 +107,15 @@ atomic_write_lock = threading.Lock()
 orders_state_persist_lock = threading.Lock()
 config = None
 admin_settings = None
+DEFAULT_TELEGRAM_NOTIFICATION_SETTINGS = {
+    "price_control": True,
+    "arbitrage": True,
+    "order_closed": True,
+    "order_progress": True,
+    "balance_snapshot": True,
+    "balance_warning": True,
+}
+telegram_notification_settings = dict(DEFAULT_TELEGRAM_NOTIFICATION_SETTINGS)
 fired_state = {}
 status_state = {}
 wallet_balance_state = {
@@ -267,6 +277,47 @@ monitor_metrics = {
 
 def utc_now():
     return datetime.now(timezone.utc).isoformat()
+
+
+def validate_telegram_notification_settings(value):
+    if not isinstance(value, dict):
+        raise ValueError("Ожидался объект настроек Telegram")
+    settings = dict(DEFAULT_TELEGRAM_NOTIFICATION_SETTINGS)
+    for key, enabled in value.items():
+        if key not in settings:
+            raise ValueError("Неизвестный тип Telegram-уведомления: " + str(key))
+        if not isinstance(enabled, bool):
+            raise ValueError("Настройка Telegram должна быть логическим значением: " + key)
+        settings[key] = enabled
+    return settings
+
+
+def load_telegram_notification_settings():
+    if not os.path.exists(TELEGRAM_NOTIFICATIONS_FILE):
+        settings = dict(DEFAULT_TELEGRAM_NOTIFICATION_SETTINGS)
+        atomic_write_json(TELEGRAM_NOTIFICATIONS_FILE, settings)
+        return settings
+    try:
+        with open(TELEGRAM_NOTIFICATIONS_FILE, "r", encoding="utf-8") as file:
+            return validate_telegram_notification_settings(json.load(file))
+    except (OSError, json.JSONDecodeError, ValueError) as error:
+        print("WARNING: настройки Telegram не прочитаны ({}). Используются значения по умолчанию.".format(type(error).__name__))
+        return dict(DEFAULT_TELEGRAM_NOTIFICATION_SETTINGS)
+
+
+def telegram_notification_enabled(kind):
+    with lock:
+        return bool(telegram_notification_settings.get(
+            kind, DEFAULT_TELEGRAM_NOTIFICATION_SETTINGS.get(kind, True)
+        ))
+
+
+def balance_history_notification_enabled(kind):
+    setting_key = {
+        "snapshot": "balance_snapshot",
+        "warning": "balance_warning",
+    }.get(kind)
+    return True if setting_key is None else telegram_notification_enabled(setting_key)
 
 
 def get_server_settings():
@@ -707,6 +758,7 @@ def persist_orders_state():
 
 def retry_order_notifications():
     skipped_cancellation_notifications = False
+    skipped_disabled_notifications = False
     with lock:
         pending_notifications = []
         for item in orders_state["closed"]:
@@ -723,11 +775,15 @@ def retry_order_notifications():
                 item["notification_sent"] = True
                 skipped_cancellation_notifications = True
                 continue
+            if not telegram_notification_enabled("order_closed"):
+                item["notification_sent"] = True
+                skipped_disabled_notifications = True
+                continue
             order_id = str(item.get("id", ""))
             if order_id not in orders_notification_inflight:
                 orders_notification_inflight.add(order_id)
                 pending_notifications.append(dict(item))
-    if skipped_cancellation_notifications:
+    if skipped_cancellation_notifications or skipped_disabled_notifications:
         persist_orders_state()
     for item in pending_notifications:
         order_id = str(item.get("id", ""))
@@ -749,9 +805,17 @@ def retry_order_notifications():
         progress_events = []
         for event in orders_state["progress_notifications"]:
             event_key = "progress:" + str(event.get("event_id", ""))
-            if not event.get("notification_sent") and event_key not in orders_notification_inflight:
+            if event.get("notification_sent"):
+                continue
+            if not telegram_notification_enabled("order_progress"):
+                event["notification_sent"] = True
+                skipped_disabled_notifications = True
+                continue
+            if event_key not in orders_notification_inflight:
                 orders_notification_inflight.add(event_key)
                 progress_events.append(dict(event))
+    if skipped_disabled_notifications:
+        persist_orders_state()
     for event in progress_events:
         event_key = "progress:" + str(event.get("event_id", ""))
         sent = False
@@ -1894,7 +1958,7 @@ def monitor_loop():
                     record_timing("state_file_write", time.perf_counter() - state_write_started)
                 record_timing("controller_processing", time.perf_counter() - stage_started)
 
-            if notifications:
+            if notifications and telegram_notification_enabled("price_control"):
                 telegram_started = time.perf_counter()
                 for message in notifications:
                     send_telegram_message(message)
@@ -1921,7 +1985,7 @@ def monitor_loop():
                     route["margin"] >= float(arb.get("min_margin", 0.3))
                 ]
                 best = qualifying_routes[0] if qualifying_routes else None
-                if best:
+                if best and telegram_notification_enabled("arbitrage"):
                     msg = format_arbitrage_message(
                         best,
                         best.get("currency", arb.get("currency", "USDT")),
@@ -2062,6 +2126,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
         allowed_paths = (
             "/api/orderbook",
             "/api/config",
+            "/api/telegram-notifications",
             "/api/status",
             "/api/wallet-balance",
             "/api/wallet-assets",
@@ -2708,6 +2773,11 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 self.send_json(200, item)
             return
 
+        if parsed.path == "/api/telegram-notifications":
+            with lock:
+                self.send_json(200, dict(telegram_notification_settings))
+            return
+
         if parsed.path == "/api/config":
             with lock:
                 self.send_json(200, config)
@@ -3269,6 +3339,24 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 self.send_json(500, {"error": str(error)})
             return
 
+        if parsed.path == "/api/telegram-notifications":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 8192:
+                    raise ValueError("Некорректный размер запроса")
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                candidate = validate_telegram_notification_settings(payload)
+                with lock:
+                    atomic_write_json(TELEGRAM_NOTIFICATIONS_FILE, candidate)
+                    telegram_notification_settings.clear()
+                    telegram_notification_settings.update(candidate)
+                    self.send_json(200, dict(telegram_notification_settings))
+            except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
+                self.send_json(400, {"error": str(error)})
+            except OSError as error:
+                self.send_json(500, {"error": "Не удалось сохранить настройки Telegram"})
+            return
+
         if parsed.path != "/api/config":
             self.send_error(404, "Not found")
             return
@@ -3340,6 +3428,8 @@ def main():
     except ValueError as error:
         print("WARNING: {}. Используются безопасные значения по умолчанию.".format(error))
         admin_settings = DEFAULT_SETTINGS
+    global telegram_notification_settings
+    telegram_notification_settings = load_telegram_notification_settings()
     config = validate_config(read_json(CONFIG_FILE, DEFAULT_CONFIG))
     if not os.path.exists(CONFIG_FILE):
         atomic_write_json(CONFIG_FILE, config)
@@ -3381,7 +3471,10 @@ def main():
         print("WARNING: Telegram is not configured. Check secrets.json.")
 
     global balance_history
-    balance_history = BalanceHistory(BALANCE_HISTORY_DB, send_telegram_message)
+    balance_history = BalanceHistory(
+        BALANCE_HISTORY_DB, send_telegram_message,
+        notification_enabled=balance_history_notification_enabled,
+    )
     balance_history.start()
 
     monitor_thread = threading.Thread(target=monitor_loop, daemon=True)
