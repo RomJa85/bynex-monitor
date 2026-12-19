@@ -286,6 +286,16 @@ class OrderHistoryTests(unittest.TestCase):
                 return True
 
         state = self.empty_state()
+        state["open"]["Bynex:101"] = {
+            "id": "101",
+            "exchange_name": "Bynex",
+            "pair": "LTC-USDT",
+            "side": "Покупка",
+            "amount": "2",
+            "rest": "2",
+            "executed_amount": "0",
+            "state": "open",
+        }
         store = CloseStore()
         with patch.object(server, "orders_state", state), \
              patch.object(server, "bridge_command_store", store), \
@@ -296,6 +306,9 @@ class OrderHistoryTests(unittest.TestCase):
 
         self.assertTrue(result["close_confirmed"])
         self.assertEqual(store.updated, [("Bynex", "101", "confirmed")])
+        self.assertNotIn("Bynex:101", state["open"])
+        self.assertEqual(state["closed"][0]["final_status"], "Отменён без исполнения")
+        self.assertEqual(state["closed"][0]["amount"], "2")
 
     def test_empty_transactions_without_fresh_open_absence_do_not_confirm(self):
         class CloseStore:
