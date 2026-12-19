@@ -88,6 +88,26 @@ class OrderHistoryTests(unittest.TestCase):
         self.assertTrue(result["notification_sent"])
         retry.assert_not_called()
 
+    def test_tracked_order_close_is_notified_after_history_confirmation(self):
+        state = self.empty_state()
+        state["pending"]["Bynex:101"] = {
+            "id": "101",
+            "exchange_name": "Bynex",
+            "pair": "LTC-USDT",
+            "order_type": "buyLimitOrder",
+            "amount": "2",
+            "rest": "1.5",
+            "executed_amount": "0.5",
+            "state": "pending_verification",
+        }
+        with patch.object(server, "orders_state", state), patch.object(server, "persist_orders_state"), patch.object(server, "retry_order_notifications") as retry:
+            result = server.process_order_history(
+                "Bynex", "partlyCompleted", self.make_record(executed="0.5")
+            )
+
+        self.assertFalse(result["notification_sent"])
+        retry.assert_called_once()
+
     def test_completed_uses_completed_category(self):
         result, _ = self.apply(self.make_record(executed="2"), "completed")
 
