@@ -756,6 +756,23 @@ def persist_orders_state():
         atomic_write_json(ORDERS_STATE_FILE, snapshot)
 
 
+def discard_disabled_order_notifications():
+    changed = False
+    with lock:
+        if not telegram_notification_enabled("order_closed"):
+            for item in orders_state["closed"]:
+                if not item.get("notification_sent"):
+                    item["notification_sent"] = True
+                    changed = True
+        if not telegram_notification_enabled("order_progress"):
+            for event in orders_state["progress_notifications"]:
+                if not event.get("notification_sent"):
+                    event["notification_sent"] = True
+                    changed = True
+    if changed:
+        persist_orders_state()
+
+
 def retry_order_notifications():
     skipped_cancellation_notifications = False
     skipped_disabled_notifications = False
@@ -3350,6 +3367,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                     atomic_write_json(TELEGRAM_NOTIFICATIONS_FILE, candidate)
                     telegram_notification_settings.clear()
                     telegram_notification_settings.update(candidate)
+                discard_disabled_order_notifications()
                 if balance_history is not None:
                     try:
                         balance_history.discard_disabled_notifications()
