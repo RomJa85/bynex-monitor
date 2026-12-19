@@ -881,6 +881,7 @@ def process_order_history(exchange_name, category, record):
             orders_state["updated_at"] = now
             result = dict(existing) if existing else None
         else:
+            was_tracked = (storage_key in orders_state["open"] or storage_key in orders_state["pending"])
             current = orders_state["open"].get(storage_key) or orders_state["pending"].get(storage_key) or {}
             order_type = str(source.get("orderType", current.get("order_type", "")))
             side = (
@@ -907,7 +908,8 @@ def process_order_history(exchange_name, category, record):
                 "history_data": record,
                 "history_confirmed_at": now,
                 "closed_at": record.get("closeDate") or now,
-                "notification_sent": category == "canceled",
+                # Backfilled history for an untracked order is reconciliation, not a new close event.
+                "notification_sent": category == "canceled" or not was_tracked,
             }
             orders_state["open"].pop(storage_key, None)
             orders_state["pending"].pop(storage_key, None)
