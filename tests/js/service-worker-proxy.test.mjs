@@ -164,6 +164,7 @@ const validBridgeSettings = {
     extended_balances_interval_ms: 60000,
     orders_interval_ms: 12000,
     order_history_days: 7,
+    order_history_page_size: 50,
     reload_interval_minutes: 10,
 };
 

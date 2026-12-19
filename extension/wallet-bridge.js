@@ -18,6 +18,7 @@
         extended_balances_interval_ms: 60000,
         orders_interval_ms: 12000,
         order_history_days: 7,
+        order_history_page_size: 50,
         reload_interval_minutes: 10,
         config_poll_interval_ms: 60000
     };
@@ -104,7 +105,8 @@
             "Обновление остатков": seconds(config.extended_balances_interval_ms) + " сек",
             "Проверка ордеров": seconds(config.orders_interval_ms) + " сек",
             "Глубина истории ордеров": config.order_history_days + " дней",
-            "Перезагрузка страницы": reloadSeconds + " сек (" +
+            "Размер страницы истории": config.order_history_page_size + " записей",
+            "Перезагрузка страницы": reloadSeconds + " сек ("
                 config.reload_interval_minutes + " мин)",
             "Опрос конфигурации": seconds(config.config_poll_interval_ms) + " сек"
         };
@@ -470,8 +472,9 @@
     const ORDER_HISTORY_CATEGORIES = ["canceled", "partlyCompleted", "completed"];
     const ORDER_HISTORY_CURSOR_KEY = "bynex_monitor_order_history_cursor_v1";
     const ORDER_HISTORY_DEFAULT_DAYS = 7;
+    const ORDER_HISTORY_DEFAULT_PAGE_SIZE = 50;
+    const ORDER_HISTORY_SETTINGS_KEY = "bynex_monitor_order_history_settings_v1";
     const ORDER_HISTORY_OVERLAP_MS = 5 * 60 * 1000;
-    const ORDER_HISTORY_PAGE_SIZE = 50;
     const ORDER_HISTORY_MAX_PAGES = 100;
 
     function extractOrderHistoryList(payload, depth = 0) {
@@ -498,7 +501,7 @@
         return null;
     }
 
-    async function fetchOrderHistoryCategory(token, category, from, to, activeInstance) {
+    async function fetchOrderHistoryCategory(token, category, from, to, pageSize, activeInstance) {
         const records = [];
         let completed = false;
 
@@ -507,7 +510,7 @@
                 throw new Error("Bridge остановлен во время загрузки истории ордеров");
             }
             const url = "https://bynex.io/trading/ru/api/deals/null/" +
-                from + "/" + to + "/" + page + "/" + ORDER_HISTORY_PAGE_SIZE +
+                from + "/" + to + "/" + page + "/" + pageSize +
                 "/list/" + category + ",trading";
             const response = await fetch(url, {
                 method: "GET",
@@ -529,7 +532,7 @@
                 throw new Error("Не удалось распознать формат истории ордеров " + category);
             }
             records.push(...pageRecords);
-            if (pageRecords.length < ORDER_HISTORY_PAGE_SIZE) {
+            if (pageRecords.length < pageSize) {
                 completed = true;
                 break;
             }
@@ -572,14 +575,30 @@
 
         try {
             const stored = await chrome.storage.local.get({
-                [ORDER_HISTORY_CURSOR_KEY]: {}
+                [ORDER_HISTORY_CURSOR_KEY]: {},
+                [ORDER_HISTORY_SETTINGS_KEY]: null
             });
             const cursors = stored[ORDER_HISTORY_CURSOR_KEY] &&
                 typeof stored[ORDER_HISTORY_CURSOR_KEY] === "object"
                 ? { ...stored[ORDER_HISTORY_CURSOR_KEY] } : {};
             const configuredDays = Number(activeInstance.config.order_history_days);
-            const historyWindowMs = (Number.isInteger(configuredDays) && configuredDays >= 1 && configuredDays <= 30
-                ? configuredDays : ORDER_HISTORY_DEFAULT_DAYS) * 24 * 60 * 60 * 1000;
+            const historyDays = Number.isInteger(configuredDays) && configuredDays >= 1 && configuredDays <= 30
+                ? configuredDays : ORDER_HISTORY_DEFAULT_DAYS;
+            const configuredPageSize = Number(activeInstance.config.order_history_page_size);
+            const pageSize = Number.isInteger(configuredPageSize) && configuredPageSize >= 10 && configuredPageSize <= 100
+                ? configuredPageSize : ORDER_HISTORY_DEFAULT_PAGE_SIZE;
+            const historyWindowMs = historyDays * 24 * 60 * 60 * 1000;
+            const previousHistoryDays = Number(stored[ORDER_HISTORY_SETTINGS_KEY]?.days);
+            if (!targetOrderId && Number.isInteger(previousHistoryDays) && historyDays > previousHistoryDays) {
+                const earliestRequiredCursor = now - historyWindowMs + ORDER_HISTORY_OVERLAP_MS;
+                for (const category of ORDER_HISTORY_CATEGORIES) {
+                    const cursor = Number(cursors[category]);
+                    cursors[category] = Number.isFinite(cursor) && cursor > 0
+                        ? Math.min(cursor, earliestRequiredCursor)
+                        : earliestRequiredCursor;
+                }
+                await chrome.storage.local.set({ [ORDER_HISTORY_CURSOR_KEY]: cursors });
+            }
 
             // Run each BYNEX history category independently: a long canceled list must not
             // postpone requests for partlyCompleted and completed.
@@ -593,7 +612,7 @@
                             ORDER_HISTORY_OVERLAP_MS
                     );
                 const records = await fetchOrderHistoryCategory(
-                    token, category, from, now, activeInstance
+                    token, category, from, now, pageSize, activeInstance
                 );
                 const selected = targetOrderId
                     ? records.filter(item => String(item?.order?.id ?? "") === targetOrderId)
@@ -622,6 +641,11 @@
             if (failures.length > 0) {
                 throw new Error("Не завершена синхронизация категорий: " +
                     failures.map(item => item.category).join(", "));
+            }
+            if (!targetOrderId && instance === activeInstance && !activeInstance.stopped) {
+                await chrome.storage.local.set({
+                    [ORDER_HISTORY_SETTINGS_KEY]: { days: historyDays, pageSize }
+                });
             }
             return true;
         } finally {

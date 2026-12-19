@@ -24,6 +24,7 @@ DEFAULT_SETTINGS = {
         "extended_balances_interval_ms": 60000,
         "orders_interval_ms": 12000,
         "order_history_days": 7,
+        "order_history_page_size": 50,
         "reload_interval_minutes": 10,
     },
     "server": {
@@ -94,6 +95,11 @@ SETTING_DEFINITIONS = {
         "title": "Глубина истории ордеров",
         "description": "Количество последних дней истории BYNEX, загружаемых для проверки закрытия ордеров.",
         "min": 1, "max": 30, "unit": "дней",
+    },
+    "order_history_page_size": {
+        "title": "Количество записей истории ордеров на страницу",
+        "description": "Размер одной страницы при загрузке истории ордеров BYNEX.",
+        "min": 10, "max": 100, "unit": "записей",
     },
     "reload_interval_minutes": {
         "title": "Интервал перезагрузки вкладки BYNEX",

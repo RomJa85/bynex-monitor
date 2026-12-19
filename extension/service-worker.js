@@ -15,6 +15,7 @@ const BRIDGE_SETTING_RANGES = {
     extended_balances_interval_ms: [15000, 600000],
     orders_interval_ms: [5000, 120000],
     order_history_days: [1, 30],
+    order_history_page_size: [10, 100],
     reload_interval_minutes: [1, 120]
 };
 

@@ -75,6 +75,17 @@ class AdminSettingsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 admin_settings.validate_settings(candidate)
 
+    def test_order_history_page_size_setting(self):
+        candidate = json.loads(json.dumps(admin_settings.DEFAULT_SETTINGS))
+        self.assertEqual(candidate["bridge"]["order_history_page_size"], 50)
+        candidate["bridge"]["order_history_page_size"] = 100
+        saved = admin_settings.validate_settings(candidate)
+        self.assertEqual(saved["bridge"]["order_history_page_size"], 100)
+        for invalid in (9, 101, True, 50.5):
+            candidate["bridge"]["order_history_page_size"] = invalid
+            with self.assertRaises(ValueError):
+                admin_settings.validate_settings(candidate)
+
     def test_rejects_boolean_for_integer_setting(self):
         candidate = json.loads(json.dumps(admin_settings.DEFAULT_SETTINGS))
         candidate["bridge"]["orders_interval_ms"] = True
