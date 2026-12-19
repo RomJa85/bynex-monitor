@@ -282,11 +282,20 @@ class BridgeCommandStore:
             raise ValueError("Invalid pending command limit")
         now = time.time()
         with self._lock, closing(self._connect()) as connection:
+            expired_at = utc_now()
             connection.execute("""
                 UPDATE bridge_commands
                 SET status = 'expired', updated_at = ?
                 WHERE expires_at <= ? AND status IN ('queued', 'sent', 'received', 'running')
-            """, (utc_now(), now))
+            """, (expired_at, now))
+            connection.execute("""
+                UPDATE bridge_order_close_operations
+                SET state = 'uncertain', updated_at = ?
+                WHERE state = 'queued' AND command_id IN (
+                    SELECT command_id FROM bridge_commands
+                    WHERE command_type = 'orders.cancel' AND status = 'expired'
+                )
+            """, (expired_at,))
             rows = connection.execute("""
                 SELECT * FROM bridge_commands
                 WHERE seq > ? AND status IN ('queued', 'sent', 'received', 'running')
