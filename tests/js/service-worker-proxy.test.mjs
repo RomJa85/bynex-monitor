@@ -15,6 +15,7 @@ const ALLOWED = [
     "/api/bynex-connection",
     "/api/orders/snapshot",
     "/api/orders/transactions",
+    "/api/orders/history",
 ];
 
 test('service worker allowlists all local API routes', () => {
