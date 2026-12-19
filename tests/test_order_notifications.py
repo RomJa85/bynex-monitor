@@ -78,6 +78,37 @@ class OrderNotificationTests(unittest.TestCase):
         self.assertIn("Изменение исполнения ордера BYNEX", send.call_args.args[0])
         self.assertTrue(state["progress_notifications"][0]["notification_sent"])
 
+    def test_disabled_order_closed_notification_is_processed_without_sending(self):
+        order = self.make_order("full-disabled", "2", "Исполнен полностью")
+        with patch.object(server, "telegram_notification_enabled", return_value=False):
+            state, send, persist = self.run_notification_retry([order])
+
+        send.assert_not_called()
+        self.assertTrue(state["closed"][0]["notification_sent"])
+        persist.assert_called_once()
+
+    def test_order_closed_and_progress_preferences_are_independent(self):
+        order = self.make_order("full-independent", "2", "Исполнен полностью")
+        progress = {
+            "event_id": "progress-independent",
+            "pair": "LTC-USDT",
+            "side": "Покупка",
+            "price": "80",
+            "amount": "2",
+            "executed_amount": "0.5",
+            "execution_percent": "25",
+            "rest": "1.5",
+            "notification_sent": False,
+        }
+        enabled = lambda kind: kind == "order_progress"
+        with patch.object(server, "telegram_notification_enabled", side_effect=enabled):
+            state, send, _ = self.run_notification_retry([order], [progress])
+
+        send.assert_called_once()
+        self.assertIn("Изменение исполнения ордера BYNEX", send.call_args.args[0])
+        self.assertTrue(state["closed"][0]["notification_sent"])
+        self.assertTrue(state["progress_notifications"][0]["notification_sent"])
+
     def test_volume_formatting_matches_agreed_precision_without_rounding(self):
         self.assertEqual(server.format_order_volume("2"), "2.00")
         self.assertEqual(server.format_order_volume("2.0000"), "2.00")
