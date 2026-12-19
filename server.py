@@ -3351,12 +3351,15 @@ class BynexHandler(SimpleHTTPRequestHandler):
                     telegram_notification_settings.clear()
                     telegram_notification_settings.update(candidate)
                 if balance_history is not None:
-                    balance_history.discard_disabled_notifications()
+                    try:
+                        balance_history.discard_disabled_notifications()
+                    except Exception as error:
+                        print("Balance history notification cleanup failed: {}".format(type(error).__name__))
                 with lock:
                     self.send_json(200, dict(telegram_notification_settings))
             except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
                 self.send_json(400, {"error": str(error)})
-            except OSError as error:
+            except OSError:
                 self.send_json(500, {"error": "Не удалось сохранить настройки Telegram"})
             return
 
