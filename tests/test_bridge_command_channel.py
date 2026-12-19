@@ -205,6 +205,7 @@ class BridgeCommandChannelTests(unittest.TestCase):
 
         recovered = self.store.get_order_close_operation("Bynex", "123")
         self.assertEqual(recovered["state"], "rejected")
+        # The server entry point reads the operation before enqueueing a retry.
         retry = self.store.enqueue_order_cancel("Bynex", "123", "manual")
         self.assertTrue(retry["created"])
         self.assertNotEqual(retry["operation"]["command_id"], command_id)
