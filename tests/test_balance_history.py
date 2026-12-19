@@ -278,6 +278,20 @@ class TelegramOutboxTests(unittest.TestCase):
             row = db.execute("SELECT sent_at FROM notification_outbox").fetchone()
         self.assertIsNotNone(row[0])
 
+    def test_disabled_categories_are_discarded_without_delivery_or_retry(self):
+        self.mgr.notification_enabled = lambda kind: False
+        self.mgr._enqueue_notification("snapshot", "snapshot message", "2026-12-11")
+        self.mgr._enqueue_notification("warning", "warning message", "2026-12-11")
+        self.mgr._process_notification_outbox()
+        with closing(sqlite3.connect(self.db)) as db:
+            rows = db.execute(
+                "SELECT sent_at, attempts FROM notification_outbox ORDER BY id"
+            ).fetchall()
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(row[0] is not None for row in rows))
+        self.assertTrue(all(row[1] == 0 for row in rows))
+        self.assertEqual(self.calls, [])
+
 
 class CleanupIntervalTests(unittest.TestCase):
     def test_cleanup_respects_interval(self):

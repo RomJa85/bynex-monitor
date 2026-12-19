@@ -133,9 +133,10 @@ def get_nbrb_usd_rate(snapshot_date: str):
 
 
 class BalanceHistory:
-    def __init__(self, db_path, notify, rate_provider=get_nbrb_usd_rate, clock=None):
+    def __init__(self, db_path, notify, rate_provider=get_nbrb_usd_rate, clock=None, notification_enabled=None):
         self.db_path = str(db_path)
         self.notify = notify
+        self.notification_enabled = notification_enabled or (lambda kind: True)
         self.rate_provider = rate_provider
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.condition = threading.Condition()
@@ -335,8 +336,20 @@ class BalanceHistory:
             )
             db.commit()
 
+    def discard_disabled_notifications(self):
+        now = self.clock().astimezone(timezone.utc)
+        for kind in ("snapshot", "warning"):
+            if not self.notification_enabled(kind):
+                with self._connect() as db:
+                    db.execute(
+                        "UPDATE notification_outbox SET sent_at=? WHERE kind=? AND sent_at IS NULL",
+                        (now.isoformat(), kind),
+                    )
+
     def _process_notification_outbox(self):
         now = self.clock().astimezone(timezone.utc)
+        # Re-enabling a category must not deliver a backlog of old events.
+        self.discard_disabled_notifications()
         with self._connect() as db:
             rows = db.execute(
                 """SELECT * FROM notification_outbox
