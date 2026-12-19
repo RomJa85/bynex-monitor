@@ -344,6 +344,7 @@ class BridgeCommandStore:
                 UPDATE bridge_order_close_operations
                 SET state = 'running', updated_at = ?
                 WHERE command_id = ?
+                  AND state NOT IN ('confirmed', 'resolved_other')
             """, (now, command_id))
             connection.commit()
 
