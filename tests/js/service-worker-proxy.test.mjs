@@ -163,6 +163,7 @@ const validBridgeSettings = {
     connection_heartbeat_ms: 15000,
     extended_balances_interval_ms: 60000,
     orders_interval_ms: 12000,
+    order_history_days: 7,
     reload_interval_minutes: 10,
 };
 
