@@ -3184,18 +3184,28 @@ def main():
         for key in ("initialized", "open", "pending", "closed", "history_records", "progress_notifications", "updated_at"):
             if key in loaded_orders:
                 orders_state[key] = loaded_orders[key]
-        # Migrate legacy maps keyed by order ID to exchange-qualified keys.
+        # Normalize optional fields and migrate legacy maps keyed by order ID.
         for collection_name in ("open", "pending"):
+            collection = orders_state.get(collection_name)
+            if not isinstance(collection, dict):
+                collection = {}
             migrated = {}
-            for old_key, item in orders_state[collection_name].items():
+            for old_key, item in collection.items():
                 if not isinstance(item, dict):
                     continue
                 item.setdefault("exchange_name", "Bynex")
                 migrated[order_storage_key(item["exchange_name"], item.get("id", old_key))] = item
             orders_state[collection_name] = migrated
-        for item in orders_state["closed"]:
-            if isinstance(item, dict):
-                item.setdefault("exchange_name", "Bynex")
+        if not isinstance(orders_state.get("closed"), list):
+            orders_state["closed"] = []
+        if not isinstance(orders_state.get("history_records"), dict):
+            orders_state["history_records"] = {}
+        if not isinstance(orders_state.get("progress_notifications"), list):
+            orders_state["progress_notifications"] = []
+        for collection_name in ("closed", "progress_notifications"):
+            for item in orders_state[collection_name]:
+                if isinstance(item, dict):
+                    item.setdefault("exchange_name", "Bynex")
 
     secrets_data = load_secrets()
     if not secrets_data["telegram_token"] or not secrets_data["chat_id"]:
