@@ -291,6 +291,7 @@ class BridgeCommandStore:
         self.pending(after_seq=0, limit=1)
         with self._lock, closing(self._connect()) as connection:
             self._reconcile_pre_delete_rejections(connection)
+            connection.commit()
             rows = connection.execute("""
                 SELECT * FROM bridge_order_close_operations
                 ORDER BY updated_at DESC
@@ -310,6 +311,7 @@ class BridgeCommandStore:
         self.pending(after_seq=0, limit=1)
         with self._lock, closing(self._connect()) as connection:
             self._reconcile_pre_delete_rejections(connection)
+            connection.commit()
             row = connection.execute("""
                 SELECT * FROM bridge_order_close_operations
                 WHERE exchange_name = ? AND order_id = ?
