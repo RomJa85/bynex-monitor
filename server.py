@@ -925,6 +925,11 @@ def process_order_history(exchange_name, category, record):
             orders_state["updated_at"] = now
 
     persist_orders_state()
+    if bridge_command_store is not None:
+        close_state = "confirmed" if category == "canceled" else "resolved_other"
+        bridge_command_store.update_order_close_state(
+            exchange_name, order_id, close_state
+        )
     if category != "canceled":
         retry_order_notifications()
     return dict(result) if result is not None else None
@@ -1018,6 +1023,38 @@ def accept_open_orders_snapshot(raw_orders):
         pending_ids = [item.get("id") for item in orders_state["pending"].values()]
     persist_orders_state()
     return pending_ids
+
+def request_order_close(exchange_name, order_id, source="manual"):
+    """Shared server entry point for manual and monitoring-triggered close requests."""
+    if exchange_name != "Bynex":
+        raise ValueError("Неподдерживаемая биржа")
+    order_id = str(order_id).strip()
+    if not order_id or len(order_id) > 80 or not order_id.isdigit():
+        raise ValueError("Некорректный идентификатор ордера")
+    if source not in ("manual", "monitor_event"):
+        raise ValueError("Некорректный источник закрытия")
+    if bridge_command_store is None:
+        raise RuntimeError("Канал Bridge не инициализирован")
+
+    existing = bridge_command_store.get_order_close_operation(
+        exchange_name, order_id
+    )
+    if existing is not None:
+        return {"created": False, "operation": existing}
+
+    storage_key = order_storage_key(exchange_name, order_id)
+    with lock:
+        order = orders_state["open"].get(storage_key)
+        if order is None:
+            raise ValueError("Ордер отсутствует среди открытых ордеров")
+        if order.get("state") not in ("open", "partially_filled_open"):
+            raise ValueError("Текущее состояние ордера не допускает отмену")
+
+    result = bridge_command_store.enqueue_order_cancel(
+        exchange_name, order_id, source
+    )
+    return result
+
 
 def get_orders_snapshot():
     with lock:
