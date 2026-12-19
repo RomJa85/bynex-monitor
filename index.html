@@ -949,7 +949,7 @@ input[type="checkbox"] {
                     <th scope="col"><button type="button" class="orders-sort-button" data-sort-key="side">Тип</button></th>
                     <th scope="col" class="numeric"><button type="button" class="orders-sort-button" data-sort-key="price">Цена</button></th>
                     <th scope="col" class="numeric">Лучшая цена</th>
-                    <th scope="col" class="numeric">Объём до моего ордера</th>
+                    <th scope="col" class="numeric">Объём впереди</th>
                     <th scope="col" class="numeric"><button type="button" class="orders-sort-button" data-sort-key="amount">Объём</button></th>
                     <th scope="col" class="numeric"><button type="button" class="orders-sort-button" data-sort-key="executed_amount">Исполнено</button></th>
                     <th scope="col" class="numeric"><button type="button" class="orders-sort-button" data-sort-key="remaining_amount">Остаток</button></th>
@@ -2955,7 +2955,8 @@ function calculateOrderQueueMetrics(order, book) {
     return { bestPrice, volumeAhead };
 }
 async function updateOrderBookMetricsForRows(renderVersion) {
-    const rows = Array.from(ordersTableBody.querySelectorAll("tr[data-order-pair]"));
+    const rows = Array.from(ordersTableBody.querySelectorAll('tr[data-order-pair][data-order-closed="false"]'));
+    if (rows.length === 0) return;
     const rowsByPair = new Map();
     rows.forEach(row => {
         const pair = row.dataset.orderPair;
@@ -3102,6 +3103,7 @@ function renderOrders(data) {
         filtered.forEach(order => {
             const row = document.createElement("tr");
             row.dataset.orderPair = String(order.pair || "");
+            row.dataset.orderClosed = order._closed ? "true" : "false";
             row.dataset.orderSide = String(order.side || "");
             row.dataset.orderPrice = String(order.price ?? "");
             const percent = Math.max(0, Math.min(100, Number(order.execution_percent) || 0));
@@ -3114,11 +3116,11 @@ function renderOrders(data) {
             });
             const bestPriceCell = document.createElement("td");
             bestPriceCell.className = "numeric order-best-price";
-            bestPriceCell.textContent = "…";
+            bestPriceCell.textContent = order._closed ? "—" : "…";
             row.append(bestPriceCell);
             const volumeAheadCell = document.createElement("td");
             volumeAheadCell.className = "numeric order-volume-ahead";
-            volumeAheadCell.textContent = "…";
+            volumeAheadCell.textContent = order._closed ? "—" : "…";
             row.append(volumeAheadCell);
             const volumeValues = [
                 orderVolumeFormat(order.amount, order.pair),
