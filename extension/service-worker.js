@@ -154,7 +154,7 @@ async function executeBridgeCommandOnce(command) {
         command.params && typeof command.params === "object" &&
         command.params.exchange_name === "Bynex" &&
         typeof command.params.order_id === "string" &&
-        /^\\d{1,80}$/.test(command.params.order_id) &&
+        /^\d{1,80}$/.test(command.params.order_id) &&
         ["manual", "monitor_event"].includes(command.params.source);
     if (!command || typeof command.command_id !== "string" ||
         command.command_id.length === 0 || command.command_id.length > 128 ||
