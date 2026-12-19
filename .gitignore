@@ -2,6 +2,8 @@ secrets.json
 secrets.json.tmp
 monitor_config.json
 monitor_config.json.tmp
+telegram_notifications.json
+telegram_notifications.json.tmp
 monitor_state.json
 monitor_state.json.tmp
 __pycache__/
