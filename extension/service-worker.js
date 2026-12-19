@@ -359,6 +359,9 @@ async function handleCommandSocketMessage(event, generation) {
         const cache = stored.bridgeCommandResults || {};
         delete cache[message.payload.command_id];
         await chrome.storage.local.set({ bridgeCommandResults: cache });
+        await chrome.storage.local.remove(
+            "bridgeCommandInFlight:" + message.payload.command_id
+        );
         return;
     }
     if (message.type === "ping") {
