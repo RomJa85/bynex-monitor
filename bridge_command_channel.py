@@ -22,6 +22,18 @@ ALLOWED_COMMANDS = {"diagnostics.ping", "orders.cancel"}
 MAX_MESSAGE_BYTES = 64 * 1024
 MAX_COMMAND_TTL_SECONDS = 300
 
+# These errors are returned by the wallet bridge before it starts DELETE.
+# All other failures remain uncertain because the request may have reached BYNEX.
+PRE_DELETE_REJECTION_ERRORS = {
+    "auth_token_unavailable",
+    "invalid_auth_data",
+    "wallet_page_missing",
+    "bridge_not_running",
+    "command_not_allowed",
+    "command_expired",
+    "sender_not_allowed",
+}
+
 
 def utc_now():
     return datetime.now(timezone.utc).isoformat()
@@ -166,7 +178,7 @@ class BridgeCommandStore:
                   ON command.command_id = operation.command_id
                 WHERE operation.exchange_name = ? AND operation.order_id = ?
             """, (params["exchange_name"], params["order_id"])).fetchone()
-            if existing is not None:
+            if existing is not None and existing["close_state"] != "rejected":
                 connection.commit()
                 return {
                     "created": False,
@@ -195,15 +207,30 @@ class BridgeCommandStore:
                 time.time() + ttl_seconds,
                 now,
             ))
-            connection.execute("""
-                INSERT INTO bridge_order_close_operations (
-                    exchange_name, order_id, command_id, source, state,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, 'queued', ?, ?)
-            """, (
-                params["exchange_name"], params["order_id"], command_id,
-                params["source"], now, now,
-            ))
+            if existing is None:
+                connection.execute("""
+                    INSERT INTO bridge_order_close_operations (
+                        exchange_name, order_id, command_id, source, state,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, 'queued', ?, ?)
+                """, (
+                    params["exchange_name"], params["order_id"], command_id,
+                    params["source"], now, now,
+                ))
+            else:
+                # A rejected result is only used for explicit pre-DELETE failures.
+                # Keep the old command in bridge_commands for audit, but let the
+                # operation point to a fresh command after the user retries.
+                connection.execute("""
+                    UPDATE bridge_order_close_operations
+                    SET command_id = ?, source = ?, state = 'queued',
+                        created_at = ?, updated_at = ?
+                    WHERE exchange_name = ? AND order_id = ?
+                      AND state = 'rejected'
+                """, (
+                    command_id, params["source"], now, now,
+                    params["exchange_name"], params["order_id"],
+                ))
             row = connection.execute(
                 "SELECT * FROM bridge_commands WHERE seq = ?", (cursor.lastrowid,)
             ).fetchone()
@@ -427,7 +454,9 @@ class BridgeCommandStore:
                 """, (result_json, error_value, now, now, command_id))
                 if cursor.rowcount == 1:
                     operation_state = "uncertain"
-                    if status == "succeeded":
+                    if status == "failed" and error_value in PRE_DELETE_REJECTION_ERRORS:
+                        operation_state = "rejected"
+                    elif status == "succeeded":
                         result_data = result if isinstance(result, dict) else {}
                         operation_state = (
                             "uncertain" if result_data.get("outcome") == "uncertain"
@@ -465,7 +494,9 @@ class BridgeCommandStore:
             ))
             if cursor.rowcount == 1:
                 operation_state = "uncertain"
-                if status == "succeeded":
+                if status == "failed" and error_value in PRE_DELETE_REJECTION_ERRORS:
+                    operation_state = "rejected"
+                elif status == "succeeded":
                     result_data = result if isinstance(result, dict) else {}
                     operation_state = (
                         "uncertain" if result_data.get("outcome") == "uncertain"
