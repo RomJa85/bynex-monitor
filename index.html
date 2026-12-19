@@ -909,6 +909,26 @@ input[type="checkbox"] {
 
     </div>
 
+    <!-- Настройки Telegram-уведомлений -->
+    <div class="panel collapsible-panel" id="telegram-notifications-panel">
+        <h2>Уведомления Telegram</h2>
+        <div class="subtitle" style="margin:0 0 12px;">
+            Независимое управление типами сообщений Telegram. На работу мониторинга и браузерные уведомления эти настройки не влияют.
+        </div>
+        <div class="controls" style="display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:10px;">
+            <label><input type="checkbox" id="telegramNotifyPriceControl" checked disabled> Срабатывание ценового контроля (BID/ASK)</label>
+            <label><input type="checkbox" id="telegramNotifyArbitrage" checked disabled> Сигнал арбитража</label>
+            <label><input type="checkbox" id="telegramNotifyOrderClosed" checked disabled> Закрытие исполненного ордера</label>
+            <label><input type="checkbox" id="telegramNotifyOrderProgress" checked disabled> Изменение исполнения ордера</label>
+            <label><input type="checkbox" id="telegramNotifyBalanceSnapshot" checked disabled> Сохранение ежедневного снимка баланса</label>
+            <label><input type="checkbox" id="telegramNotifyBalanceWarning" checked disabled> Предупреждение об отсутствии данных баланса</label>
+        </div>
+        <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-top:14px;">
+            <button type="button" id="saveTelegramNotificationSettings" disabled>Сохранить настройки Telegram</button>
+            <span id="telegramNotificationSettingsStatus" class="subtitle" style="margin:0;">Загрузка настроек...</span>
+        </div>
+    </div>
+
     <!-- Связь с BYNEX -->
     <div class="panel collapsible-panel" id="bynex-connection-panel">
         <h2>Связь с BYNEX</h2>
@@ -4123,6 +4143,61 @@ balanceHistoryPeriod?.addEventListener("change", () => {
 });
 loadBalanceHistory();
 setInterval(loadBalanceHistory, 5 * 60 * 1000);
+
+// Серверные настройки типов Telegram-уведомлений.
+const telegramNotificationControls = {
+    price_control: document.getElementById("telegramNotifyPriceControl"),
+    arbitrage: document.getElementById("telegramNotifyArbitrage"),
+    order_closed: document.getElementById("telegramNotifyOrderClosed"),
+    order_progress: document.getElementById("telegramNotifyOrderProgress"),
+    balance_snapshot: document.getElementById("telegramNotifyBalanceSnapshot"),
+    balance_warning: document.getElementById("telegramNotifyBalanceWarning")
+};
+const telegramNotificationSaveButton = document.getElementById("saveTelegramNotificationSettings");
+const telegramNotificationSettingsStatus = document.getElementById("telegramNotificationSettingsStatus");
+
+function applyTelegramNotificationSettings(settings) {
+    Object.entries(telegramNotificationControls).forEach(([key, control]) => {
+        control.checked = settings[key] !== false;
+        control.disabled = false;
+    });
+    telegramNotificationSaveButton.disabled = false;
+}
+async function loadTelegramNotificationSettings() {
+    try {
+        const response = await fetch(API_BASE + "/api/telegram-notifications?t=" + Date.now(), {cache:"no-store"});
+        const data = await response.json();
+        if (!response.ok) throw new Error(data?.error || "HTTP " + response.status);
+        applyTelegramNotificationSettings(data);
+        telegramNotificationSettingsStatus.textContent = "Настройки загружены с сервера";
+    } catch (error) {
+        telegramNotificationSettingsStatus.textContent = "Не удалось загрузить настройки: " + String(error?.message || error);
+    }
+}
+async function saveTelegramNotificationSettings() {
+    const settings = Object.fromEntries(
+        Object.entries(telegramNotificationControls).map(([key, control]) => [key, control.checked])
+    );
+    telegramNotificationSaveButton.disabled = true;
+    telegramNotificationSettingsStatus.textContent = "Сохранение...";
+    try {
+        const response = await fetch(API_BASE + "/api/telegram-notifications", {
+            method:"POST",
+            headers:{"Content-Type":"application/json"},
+            cache:"no-store",
+            body:JSON.stringify(settings)
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data?.error || "HTTP " + response.status);
+        applyTelegramNotificationSettings(data);
+        telegramNotificationSettingsStatus.textContent = "Настройки сохранены на сервере";
+    } catch (error) {
+        telegramNotificationSettingsStatus.textContent = "Не удалось сохранить настройки: " + String(error?.message || error);
+        telegramNotificationSaveButton.disabled = false;
+    }
+}
+telegramNotificationSaveButton.addEventListener("click", saveTelegramNotificationSettings);
+loadTelegramNotificationSettings();
 
 </script>
 
