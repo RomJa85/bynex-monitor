@@ -1044,24 +1044,25 @@ def request_order_close(exchange_name, order_id, source="manual"):
     if bridge_command_store is None:
         raise RuntimeError("Канал Bridge не инициализирован")
 
-    existing = bridge_command_store.get_order_close_operation(
-        exchange_name, order_id
-    )
-    if existing is not None:
-        return {"created": False, "operation": existing}
-
     storage_key = order_storage_key(exchange_name, order_id)
+    # Reserve the operation while holding the same state lock used by history
+    # reconciliation, so a just-closed order cannot race into the DELETE queue.
     with lock:
+        existing = bridge_command_store.get_order_close_operation(
+            exchange_name, order_id
+        )
+        if existing is not None:
+            return {"created": False, "operation": existing}
+
         order = orders_state["open"].get(storage_key)
         if order is None:
             raise ValueError("Ордер отсутствует среди открытых ордеров")
         if order.get("state") not in ("open", "partially_filled_open"):
             raise ValueError("Текущее состояние ордера не допускает отмену")
 
-    result = bridge_command_store.enqueue_order_cancel(
-        exchange_name, order_id, source
-    )
-    return result
+        return bridge_command_store.enqueue_order_cancel(
+            exchange_name, order_id, source
+        )
 
 
 def get_orders_snapshot():
