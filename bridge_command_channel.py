@@ -236,6 +236,22 @@ class BridgeCommandStore:
             connection.commit()
             return cursor.rowcount == 1
 
+    def list_order_close_operations(self):
+        with self._lock, closing(self._connect()) as connection:
+            rows = connection.execute("""
+                SELECT * FROM bridge_order_close_operations
+                ORDER BY updated_at DESC
+            """).fetchall()
+        return [{
+            "exchange_name": row["exchange_name"],
+            "order_id": row["order_id"],
+            "command_id": row["command_id"],
+            "source": row["source"],
+            "state": row["state"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        } for row in rows]
+
     def get_order_close_operation(self, exchange_name, order_id):
         with self._lock, closing(self._connect()) as connection:
             row = connection.execute("""
