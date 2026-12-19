@@ -396,13 +396,44 @@ class BridgeCommandStore:
         with self._lock, closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
-                "SELECT status, result_json, error FROM bridge_commands WHERE command_id = ?",
+                "SELECT status, command_type, result_json, error FROM bridge_commands WHERE command_id = ?",
                 (command_id,),
             ).fetchone()
 
             if row is None:
                 connection.commit()
                 return False
+
+            if row["status"] == "expired" and row["command_type"] == "orders.cancel":
+                saved_result = (
+                    json.loads(row["result_json"])
+                    if row["result_json"] is not None else None
+                )
+                if row["result_json"] is not None:
+                    identical = saved_result == result and row["error"] == error_value
+                    connection.commit()
+                    return identical
+                cursor = connection.execute("""
+                    UPDATE bridge_commands
+                    SET result_json = ?, error = ?, completed_at = ?, updated_at = ?
+                    WHERE command_id = ? AND status = 'expired'
+                """, (result_json, error_value, now, now, command_id))
+                if cursor.rowcount == 1:
+                    operation_state = "uncertain"
+                    if status == "succeeded":
+                        result_data = result if isinstance(result, dict) else {}
+                        operation_state = (
+                            "uncertain" if result_data.get("outcome") == "uncertain"
+                            else "awaiting_verification"
+                        )
+                    connection.execute("""
+                        UPDATE bridge_order_close_operations
+                        SET state = ?, updated_at = ?
+                        WHERE command_id = ?
+                          AND state NOT IN ('confirmed', 'resolved_other')
+                    """, (operation_state, now, command_id))
+                connection.commit()
+                return cursor.rowcount == 1
 
             if row["status"] in ("succeeded", "failed", "expired"):
                 saved_result = (
