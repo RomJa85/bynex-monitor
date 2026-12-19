@@ -194,14 +194,14 @@ async function executeBridgeCommandOnce(command) {
     if (command.command_type === "orders.cancel" && previousMarker[markerKey]) {
         // A cancel may have reached BYNEX before the worker stopped. Never
         // repeat DELETE when its outcome was not durably recorded.
-        result = {
+        const uncertainResult = {
             command_id: command.command_id,
             status: "failed",
             completed_at: new Date().toISOString(),
             error: "execution_outcome_unknown"
         };
-        await cacheCommandResult(command.command_id, result);
-        await sendCommandSocketMessage("result", result);
+        await cacheCommandResult(command.command_id, uncertainResult);
+        await sendCommandSocketMessage("result", uncertainResult);
         return;
     }
 
