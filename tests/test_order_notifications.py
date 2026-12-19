@@ -104,6 +104,15 @@ class OrderNotificationTests(unittest.TestCase):
         self.assertTrue(state["closed"][0]["notification_sent"])
         persist.assert_called_once()
 
+    def test_disabling_after_queue_selection_prevents_inflight_order_send(self):
+        order = self.make_order("full-inflight", "2", "Исполнен полностью")
+        # First check queues the event; the second check happens immediately before send.
+        with patch.object(server, "telegram_notification_enabled", side_effect=[True, False]):
+            state, send, _ = self.run_notification_retry([order])
+
+        send.assert_not_called()
+        self.assertTrue(state["closed"][0]["notification_sent"])
+
     def test_order_closed_and_progress_preferences_are_independent(self):
         order = self.make_order("full-independent", "2", "Исполнен полностью")
         progress = {
