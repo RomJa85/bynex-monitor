@@ -321,7 +321,8 @@ class BridgeCommandStore:
                 SET state = 'uncertain', updated_at = ?
                 WHERE state NOT IN ('confirmed', 'resolved_other', 'rejected') AND command_id IN (
                     SELECT command_id FROM bridge_commands
-                    WHERE command_type = 'orders.cancel' AND status = 'expired'
+                    WHERE command_type = 'orders.cancel'
+                      AND status = 'expired' AND result_json IS NULL
                 )
             """, (expired_at,))
             rows = connection.execute("""
