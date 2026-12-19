@@ -64,6 +64,17 @@ class AdminSettingsTests(unittest.TestCase):
             environment_origin,
         )
 
+    def test_order_history_days_setting(self):
+        candidate = json.loads(json.dumps(admin_settings.DEFAULT_SETTINGS))
+        self.assertEqual(candidate["bridge"]["order_history_days"], 7)
+        candidate["bridge"]["order_history_days"] = 14
+        saved = admin_settings.validate_settings(candidate)
+        self.assertEqual(saved["bridge"]["order_history_days"], 14)
+        for invalid in (0, 31, True, 7.5):
+            candidate["bridge"]["order_history_days"] = invalid
+            with self.assertRaises(ValueError):
+                admin_settings.validate_settings(candidate)
+
     def test_rejects_boolean_for_integer_setting(self):
         candidate = json.loads(json.dumps(admin_settings.DEFAULT_SETTINGS))
         candidate["bridge"]["orders_interval_ms"] = True
