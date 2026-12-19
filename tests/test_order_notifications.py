@@ -78,6 +78,23 @@ class OrderNotificationTests(unittest.TestCase):
         self.assertIn("Изменение исполнения ордера BYNEX", send.call_args.args[0])
         self.assertTrue(state["progress_notifications"][0]["notification_sent"])
 
+    def test_saving_preferences_discards_disabled_order_backlog(self):
+        closed = self.make_order("pending-closed", "2", "Исполнен полностью")
+        progress = {
+            "event_id": "pending-progress",
+            "notification_sent": False,
+        }
+        state = {"closed": [closed], "progress_notifications": [progress]}
+        enabled = lambda kind: kind == "order_progress"
+        with patch.object(server, "orders_state", state), \
+             patch.object(server, "telegram_notification_enabled", side_effect=enabled), \
+             patch.object(server, "persist_orders_state") as persist:
+            server.discard_disabled_order_notifications()
+
+        self.assertTrue(state["closed"][0]["notification_sent"])
+        self.assertFalse(state["progress_notifications"][0]["notification_sent"])
+        persist.assert_called_once()
+
     def test_disabled_order_closed_notification_is_processed_without_sending(self):
         order = self.make_order("full-disabled", "2", "Исполнен полностью")
         with patch.object(server, "telegram_notification_enabled", return_value=False):
