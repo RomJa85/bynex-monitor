@@ -808,10 +808,44 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
                 "Bynex", order_id, "confirmed"
             )
             close_confirmed = True
-        result["close_confirmed"] = close_confirmed
-        if pending is not None:
+            # Publish the fast result in the same closed-orders collection used
+            # by the UI. A later real history record replaces this provisional
+            # record with authoritative execution details.
+            current = (
+                pending
+                or orders_state["open"].get(storage_key)
+                or {}
+            )
+            amount = str(current.get("amount", "0"))
+            closed = {
+                **current,
+                "id": order_id,
+                "exchange_name": "Bynex",
+                "amount": amount,
+                "rest": amount,
+                "executed_amount": "0",
+                "remaining_amount": amount,
+                "execution_percent": "0",
+                "state": "closed",
+                "final_status": "Отменён без исполнения",
+                "close_confirmation_source": "transactions",
+                "closed_at": utc_now(),
+                "notification_sent": True,
+            }
+            orders_state["open"].pop(storage_key, None)
+            orders_state["pending"].pop(storage_key, None)
+            orders_state["closed"] = [
+                item for item in orders_state["closed"]
+                if order_storage_key(item.get("exchange_name", "Bynex"), item.get("id")) != storage_key
+            ]
+            orders_state["closed"].insert(0, closed)
+            orders_state["closed"] = orders_state["closed"][:500]
+            result = {**closed, "close_confirmed": True}
+        else:
+            result["close_confirmed"] = False
+        if pending is not None or close_confirmed:
             orders_state["updated_at"] = utc_now()
-    if pending is not None:
+    if pending is not None or close_confirmed:
         persist_orders_state()
     return result
 
