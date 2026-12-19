@@ -671,7 +671,7 @@
         }
     }
 
-    async function sendOrderTransactions(orderId, token, endpoint) {
+    async function sendOrderTransactions(orderId, token, endpoint, options = {}) {
         const response = await fetch(
             "https://bynex.io/trading/ru/api/order/transactions/" + encodeURIComponent(orderId),
             {
@@ -707,7 +707,11 @@
                 date: item.date ?? null
             };
         });
-        const upload = await localFetchLike("/api/orders/transactions", { order_id: String(orderId), transactions: normalized });
+        const upload = await localFetchLike("/api/orders/transactions", {
+            order_id: String(orderId),
+            transactions: normalized,
+            open_order_absent: options.openOrderAbsent === true
+        });
         if (!upload.ok) throw new Error("Не удалось передать итог ордера: HTTP " + upload.status);
         const uploadResult = await upload.json();
         if (!uploadResult || uploadResult.ok !== true || uploadResult.processed !== true) {
@@ -717,6 +721,54 @@
                     : "Некорректное подтверждение обработки ордера сервером"
             );
         }
+        return uploadResult;
+    }
+
+    async function verifyOrderCloseByTransactions(orderId, token, activeInstance) {
+        const sourceOrders = [];
+        const pageSize = 25;
+        let page = 1;
+        for (; page <= 20; page += 1) {
+            const response = await fetch(
+                "https://bynex.io/trading/ru/api/order/list/trading?page=" + page +
+                "&pageSize=" + pageSize + "&status=confirmed&status=notConfirmed",
+                {
+                    method: "GET",
+                    headers: {
+                        "Accept": "application/json, text/plain, */*",
+                        "Authorization": "Bearer " + token
+                    },
+                    referrer: "https://bynex.io/trading/ru/wallets",
+                    mode: "cors",
+                    credentials: "include",
+                    cache: "no-store"
+                }
+            );
+            if (!response.ok) throw new Error("Список открытых ордеров: HTTP " + response.status);
+            const payload = await response.json();
+            const pageOrders = extractOrderList(payload);
+            if (pageOrders === null) throw new Error("Не удалось распознать список открытых ордеров");
+            sourceOrders.push(...pageOrders);
+            if (pageOrders.length < pageSize) break;
+        }
+        if (page > 20) throw new Error("Достигнут предел страниц списка открытых ордеров");
+        const orders = sourceOrders.map(normalizeOpenOrder).filter(Boolean);
+        if (orders.length !== sourceOrders.length) {
+            throw new Error("В списке открытых ордеров обнаружены записи неизвестного формата");
+        }
+        if (orders.some(order => String(order.id) === String(orderId))) return false;
+        if (instance !== activeInstance || activeInstance.stopped) {
+            throw new Error("Bridge остановлен до точечной проверки отмены");
+        }
+        const endpoint = new URL(activeInstance.apiUrl);
+        endpoint.pathname = endpoint.pathname.replace(
+            /\\/api\\/wallet-balance$/,
+            "/api/orders/transactions"
+        );
+        const result = await sendOrderTransactions(
+            orderId, token, endpoint.toString(), { openOrderAbsent: true }
+        );
+        return result.close_confirmed === true;
     }
 
     async function pollOrders() {
@@ -1002,14 +1054,28 @@
             deleteError = String(error?.message || error).slice(0, 300);
         }
 
+        let fastVerificationCompleted = false;
+        let fastVerificationError = null;
+        if (!deleteError && deleteStatus === 202) {
+            try {
+                fastVerificationCompleted = await verifyOrderCloseByTransactions(
+                    orderId, token, activeInstance
+                );
+            } catch (error) {
+                fastVerificationError = String(error?.message || error).slice(0, 300);
+            }
+        }
+
         let historySyncCompleted = false;
         let historySyncError = null;
-        try {
-            historySyncCompleted = await syncOrderHistory(
-                token, activeInstance, { orderId }
-            );
-        } catch (error) {
-            historySyncError = String(error?.message || error).slice(0, 300);
+        if (!fastVerificationCompleted) {
+            try {
+                historySyncCompleted = await syncOrderHistory(
+                    token, activeInstance, { orderId }
+                );
+            } catch (error) {
+                historySyncError = String(error?.message || error).slice(0, 300);
+            }
         }
 
         return {
@@ -1021,9 +1087,11 @@
                 order_id: orderId,
                 delete_http_status: deleteStatus,
                 delete_error: deleteError,
+                fast_verification_completed: fastVerificationCompleted === true,
+                fast_verification_error: fastVerificationError,
                 history_sync_completed: historySyncCompleted === true,
                 history_sync_error: historySyncError,
-                history_confirmation_required: true
+                history_confirmation_required: fastVerificationCompleted !== true
             }
         };
     }
