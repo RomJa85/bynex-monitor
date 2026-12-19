@@ -116,6 +116,8 @@ class BridgeCommandStore:
             connection.commit()
 
     def enqueue(self, command_type="diagnostics.ping", params=None, ttl_seconds=60):
+        if command_type != "diagnostics.ping":
+            raise ValueError("Use enqueue_order_cancel for order cancellation commands")
         params = validate_command(command_type, params)
         if type(ttl_seconds) is not int or not 5 <= ttl_seconds <= MAX_COMMAND_TTL_SECONDS:
             raise ValueError("ttl_seconds must be between 5 and 300")
