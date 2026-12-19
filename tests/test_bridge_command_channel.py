@@ -106,6 +106,39 @@ class BridgeCommandChannelTests(unittest.TestCase):
         self.assertEqual(self.store.pending(), [])
         self.assertEqual(self.store.get(command["command_id"])["status"], "expired")
 
+    def test_late_bridge_result_cannot_overwrite_history_confirmation(self):
+        operation = self.store.enqueue_order_cancel("Bynex", "123", "manual")
+        command_id = operation["operation"]["command_id"]
+        self.store.apply_status(command_id, "running")
+        self.store.update_order_close_state("Bynex", "123", "confirmed")
+
+        self.store.apply_result(
+            command_id, "succeeded",
+            result={"outcome": "request_sent", "delete_http_status": 202},
+        )
+        self.store.apply_status(command_id, "running")
+        self.store.apply_ack(command_id, "rejected", reason="late rejection")
+
+        self.assertEqual(
+            self.store.get_order_close_operation("Bynex", "123")["state"],
+            "confirmed",
+        )
+
+    def test_uncertain_cancel_result_does_not_claim_verification(self):
+        operation = self.store.enqueue_order_cancel("Bynex", "123", "manual")
+        command_id = operation["operation"]["command_id"]
+        self.store.apply_ack(command_id, "received")
+        self.store.apply_status(command_id, "running")
+        self.store.apply_result(
+            command_id, "succeeded",
+            result={"outcome": "uncertain", "delete_http_status": None},
+        )
+
+        self.assertEqual(
+            self.store.get_order_close_operation("Bynex", "123")["state"],
+            "uncertain",
+        )
+
     def test_ticket_is_short_lived_and_single_use(self):
         tickets = BridgeTicketStore()
         ticket = tickets.issue()
