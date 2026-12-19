@@ -804,10 +804,14 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
         # that this exact order is absent. Non-empty transactions are left to
         # the normal history reconciliation because they may represent fills.
         if open_order_absent and not transactions and operation is not None:
-            bridge_command_store.update_order_close_state(
-                "Bynex", order_id, "confirmed"
-            )
-            close_confirmed = True
+            operation_state = operation.get("state")
+            if operation_state == "confirmed":
+                close_confirmed = True
+            elif operation_state in ("queued", "running", "awaiting_verification", "uncertain"):
+                close_confirmed = bridge_command_store.update_order_close_state(
+                    "Bynex", order_id, "confirmed"
+                ) is True
+        if close_confirmed:
             # Publish the fast result in the same closed-orders collection used
             # by the UI. A later real history record replaces this provisional
             # record with authoritative execution details.
