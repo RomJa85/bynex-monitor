@@ -287,8 +287,8 @@ class OrderHistoryTests(unittest.TestCase):
 
         state = self.empty_state()
         store = CloseStore()
-        with patch.object(server, "orders_state", state), \\
-             patch.object(server, "bridge_command_store", store), \\
+        with patch.object(server, "orders_state", state), \
+             patch.object(server, "bridge_command_store", store), \
              patch.object(server, "persist_orders_state"):
             result = server.process_order_transactions(
                 "101", [], open_order_absent=True
@@ -310,7 +310,7 @@ class OrderHistoryTests(unittest.TestCase):
                 return True
 
         store = CloseStore()
-        with patch.object(server, "orders_state", self.empty_state()), \\
+        with patch.object(server, "orders_state", self.empty_state()), \
              patch.object(server, "bridge_command_store", store):
             result = server.process_order_transactions(
                 "101", [], open_order_absent=False
@@ -324,7 +324,7 @@ class OrderHistoryTests(unittest.TestCase):
             def get_order_close_operation(self, exchange_name, order_id):
                 return None
 
-        with patch.object(server, "orders_state", self.empty_state()), \\
+        with patch.object(server, "orders_state", self.empty_state()), \
              patch.object(server, "bridge_command_store", CloseStore()):
             result = server.process_order_transactions(
                 "101", [], open_order_absent=True
@@ -349,8 +349,8 @@ class OrderHistoryTests(unittest.TestCase):
             "id": "101", "exchange_name": "Bynex", "state": "pending_verification"
         }
         store = CloseStore()
-        with patch.object(server, "orders_state", state), \\
-             patch.object(server, "bridge_command_store", store), \\
+        with patch.object(server, "orders_state", state), \
+             patch.object(server, "bridge_command_store", store), \
              patch.object(server, "persist_orders_state"):
             result = server.process_order_transactions(
                 "101", [{"amount": "0.5"}], open_order_absent=True
