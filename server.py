@@ -768,8 +768,8 @@ def retry_order_notifications():
                 persist_orders_state()
 
 
-def process_order_transactions(order_id, transactions):
-    """Store transaction diagnostics only; transactions do not establish close reason."""
+def process_order_transactions(order_id, transactions, open_order_absent=False):
+    """Store transaction diagnostics and confirm command cancellations via fresh open-list + empty transactions."""
     order_id = str(order_id)
     if not isinstance(transactions, list):
         raise ValueError("Ожидался список транзакций")
@@ -784,15 +784,35 @@ def process_order_transactions(order_id, transactions):
             raise ValueError("Сумма исполнения в транзакции должна быть положительной")
 
     storage_key = order_storage_key("Bynex", order_id)
+    close_confirmed = False
     with lock:
         pending = orders_state["pending"].get(storage_key)
-        if pending is None:
+        operation = (
+            bridge_command_store.get_order_close_operation("Bynex", order_id)
+            if bridge_command_store is not None else None
+        )
+        if pending is None and operation is None:
             return None
-        pending["transaction_count"] = len(transactions)
-        pending["transactions_checked_at"] = utc_now()
-        result = dict(pending)
-        orders_state["updated_at"] = utc_now()
-    persist_orders_state()
+        if pending is not None:
+            pending["transaction_count"] = len(transactions)
+            pending["transactions_checked_at"] = utc_now()
+            result = dict(pending)
+        else:
+            result = {"id": order_id, "exchange_name": "Bynex"}
+        # The empty transaction response is meaningful only after the Bridge
+        # has independently fetched a fresh BYNEX open-order list and verified
+        # that this exact order is absent. Non-empty transactions are left to
+        # the normal history reconciliation because they may represent fills.
+        if open_order_absent and not transactions and operation is not None:
+            bridge_command_store.update_order_close_state(
+                "Bynex", order_id, "confirmed"
+            )
+            close_confirmed = True
+        result["close_confirmed"] = close_confirmed
+        if pending is not None:
+            orders_state["updated_at"] = utc_now()
+    if pending is not None:
+        persist_orders_state()
     return result
 
 
@@ -2989,12 +3009,22 @@ class BynexHandler(SimpleHTTPRequestHandler):
                     raise ValueError("Ожидался объект результата транзакций")
                 order_id = str(payload.get("order_id", "")).strip()
                 transactions = payload.get("transactions")
+                open_order_absent = payload.get("open_order_absent", False)
+                if not isinstance(open_order_absent, bool):
+                    raise ValueError("Некорректный признак отсутствия ордера в открытых")
                 if not order_id or len(order_id) > 80 or not isinstance(transactions, list):
                     raise ValueError("Некорректные данные транзакций")
                 if len(transactions) > 10000:
                     raise ValueError("Слишком много транзакций")
-                result = process_order_transactions(order_id, transactions)
-                self.send_json(200, {"ok": True, "processed": result is not None, "order": result})
+                result = process_order_transactions(
+                    order_id, transactions, open_order_absent=open_order_absent
+                )
+                self.send_json(200, {
+                    "ok": True,
+                    "processed": result is not None,
+                    "close_confirmed": bool(result and result.get("close_confirmed")),
+                    "order": result,
+                })
             except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
                 self.send_json(400, {"error": str(error)})
             return
