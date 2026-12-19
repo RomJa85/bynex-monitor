@@ -231,6 +231,7 @@ class BridgeCommandStore:
                 UPDATE bridge_order_close_operations
                 SET state = ?, updated_at = ?
                 WHERE exchange_name = ? AND order_id = ?
+                  AND state NOT IN ('confirmed', 'resolved_other')
             """, (state, now, exchange_name, str(order_id)))
             connection.commit()
             return cursor.rowcount == 1
