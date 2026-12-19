@@ -1983,6 +1983,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             "/api/orders",
             "/api/orders/snapshot",
             "/api/orders/transactions",
+            "/api/orders/close",
             "/api/arbitrage/history",
             "/api/arbitrage/history/export",
             "/api/arbitrage/calculate",
@@ -2863,6 +2864,34 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 )
                 self.send_json(200, {"routes": routes, "received_pairs": [item["pair"] for item in validated_books]})
             except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
+                self.send_json(400, {"error": str(error)})
+            return
+
+        if parsed.path == "/api/orders/close":
+            if self.headers.get("Origin") not in (
+                GITHUB_ORIGIN, "http://127.0.0.1:8000", "http://localhost:8000"
+            ):
+                self.send_json(403, {"error": "Origin not allowed"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 4096:
+                    raise ValueError("Некорректный размер запроса")
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("Ожидался JSON-объект")
+                exchange_name = str(payload.get("exchange_name", "Bynex")).strip()
+                order_id = str(payload.get("order_id", "")).strip()
+                result = request_order_close(
+                    exchange_name, order_id, source="manual"
+                )
+                status = 202 if result.get("created") else 200
+                self.send_json(status, result)
+            except ValueError as error:
+                self.send_json(400, {"error": str(error)})
+            except RuntimeError as error:
+                self.send_json(503, {"error": str(error)})
+            except (TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
                 self.send_json(400, {"error": str(error)})
             return
 
