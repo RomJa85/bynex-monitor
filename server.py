@@ -1067,6 +1067,11 @@ def get_orders_snapshot():
         pending_ids = [item["id"] for item in pending_orders]
         initialized = orders_state["initialized"]
         updated_at = orders_state["updated_at"]
+    if bridge_command_store is not None:
+        for order in open_orders:
+            order["close_operation"] = bridge_command_store.get_order_close_operation(
+                order.get("exchange_name", "Bynex"), order.get("id")
+            )
     return {
         "initialized": initialized,
         "open": open_orders,
