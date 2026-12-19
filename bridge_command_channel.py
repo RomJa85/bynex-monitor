@@ -221,7 +221,7 @@ class BridgeCommandStore:
     def update_order_close_state(self, exchange_name, order_id, state):
         allowed_states = {
             "queued", "running", "awaiting_verification", "uncertain",
-            "confirmed", "rejected",
+            "confirmed", "resolved_other", "rejected",
         }
         if state not in allowed_states:
             raise ValueError("Invalid order close operation state")
@@ -322,6 +322,11 @@ class BridgeCommandStore:
                         error = ?, completed_at = ?, updated_at = ?
                     WHERE command_id = ? AND status NOT IN ('succeeded', 'failed', 'expired')
                 """, (str(reason or "rejected")[:500], now, now, command_id))
+                connection.execute("""
+                    UPDATE bridge_order_close_operations
+                    SET state = 'rejected', updated_at = ?
+                    WHERE command_id = ?
+                """, (now, command_id))
             connection.commit()
 
     def apply_status(self, command_id, status):
@@ -334,6 +339,11 @@ class BridgeCommandStore:
                     started_at = COALESCE(started_at, ?), updated_at = ?
                 WHERE command_id = ? AND status IN ('received', 'running')
             """, (now, now, command_id))
+            connection.execute("""
+                UPDATE bridge_order_close_operations
+                SET state = 'running', updated_at = ?
+                WHERE command_id = ?
+            """, (now, command_id))
             connection.commit()
 
     def apply_result(self, command_id, status, result=None, error=None):
@@ -379,6 +389,13 @@ class BridgeCommandStore:
             """, (
                 status, result_json, error_value, now, now, command_id
             ))
+            if cursor.rowcount == 1:
+                operation_state = "awaiting_verification" if status == "succeeded" else "uncertain"
+                connection.execute("""
+                    UPDATE bridge_order_close_operations
+                    SET state = ?, updated_at = ?
+                    WHERE command_id = ?
+                """, (operation_state, now, command_id))
             connection.commit()
             return cursor.rowcount == 1
 
