@@ -471,7 +471,7 @@
     const ORDER_HISTORY_CURSOR_KEY = "bynex_monitor_order_history_cursor_v1";
     const ORDER_HISTORY_DEFAULT_DAYS = 7;
     const ORDER_HISTORY_OVERLAP_MS = 5 * 60 * 1000;
-    const ORDER_HISTORY_PAGE_SIZE = 10;
+    const ORDER_HISTORY_PAGE_SIZE = 50;
     const ORDER_HISTORY_MAX_PAGES = 100;
 
     function extractOrderHistoryList(payload, depth = 0) {
