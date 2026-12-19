@@ -842,6 +842,7 @@ def process_order_history(exchange_name, category, record):
     storage_key = order_storage_key(exchange_name, order_id)
     history_key = order_history_key(exchange_name, category, record)
     now = utc_now()
+    was_tracked = False
 
     with lock:
         records = orders_state.setdefault("history_records", {})
@@ -930,7 +931,7 @@ def process_order_history(exchange_name, category, record):
         bridge_command_store.update_order_close_state(
             exchange_name, order_id, close_state
         )
-    if category != "canceled":
+    if category != "canceled" and was_tracked:
         retry_order_notifications()
     return dict(result) if result is not None else None
 
