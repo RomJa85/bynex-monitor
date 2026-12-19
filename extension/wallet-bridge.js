@@ -958,7 +958,7 @@
         if (command?.command_type !== "orders.cancel" ||
             command.params?.exchange_name !== "Bynex" ||
             typeof command.params?.order_id !== "string" ||
-            !/^\\d{1,80}$/.test(command.params.order_id) ||
+            !/^\d{1,80}$/.test(command.params.order_id) ||
             !["manual", "monitor_event"].includes(command.params.source)) {
             return { ok: false, error: "command_not_allowed" };
         }
