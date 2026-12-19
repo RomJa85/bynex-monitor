@@ -100,7 +100,11 @@ class OrderHistoryTests(unittest.TestCase):
             "executed_amount": "0.5",
             "state": "pending_verification",
         }
-        with patch.object(server, "orders_state", state), patch.object(server, "persist_orders_state"), patch.object(server, "retry_order_notifications") as retry:
+        with (
+            patch.object(server, "orders_state", state),
+            patch.object(server, "persist_orders_state"),
+            patch.object(server, "retry_order_notifications") as retry,
+        ):
             result = server.process_order_history(
                 "Bynex", "partlyCompleted", self.make_record(executed="0.5")
             )
