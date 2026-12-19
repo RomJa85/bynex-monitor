@@ -159,6 +159,48 @@ class BridgeCommandChannelTests(unittest.TestCase):
             "uncertain",
         )
 
+    def test_pre_delete_auth_failure_is_rejected_and_can_be_retried(self):
+        first = self.store.enqueue_order_cancel("Bynex", "123", "manual")
+        first_id = first["operation"]["command_id"]
+        self.store.apply_ack(first_id, "received")
+        self.store.apply_status(first_id, "running")
+
+        self.assertTrue(self.store.apply_result(
+            first_id, "failed", error="auth_token_unavailable"
+        ))
+        self.assertEqual(
+            self.store.get_order_close_operation("Bynex", "123")["state"],
+            "rejected",
+        )
+
+        second = self.store.enqueue_order_cancel("Bynex", "123", "manual")
+        self.assertTrue(second["created"])
+        self.assertNotEqual(second["operation"]["command_id"], first_id)
+        self.assertEqual(second["operation"]["state"], "queued")
+        self.assertEqual(self.store.get(first_id)["status"], "failed")
+        self.assertEqual(
+            [item["command_id"] for item in self.store.pending()],
+            [second["operation"]["command_id"]],
+        )
+
+    def test_transport_failure_after_command_start_remains_uncertain_and_deduplicated(self):
+        first = self.store.enqueue_order_cancel("Bynex", "123", "manual")
+        command_id = first["operation"]["command_id"]
+        self.store.apply_ack(command_id, "received")
+        self.store.apply_status(command_id, "running")
+
+        self.assertTrue(self.store.apply_result(
+            command_id, "failed", error="Receiving end does not exist"
+        ))
+        self.assertEqual(
+            self.store.get_order_close_operation("Bynex", "123")["state"],
+            "uncertain",
+        )
+        retry = self.store.enqueue_order_cancel("Bynex", "123", "manual")
+        self.assertFalse(retry["created"])
+        self.assertEqual(retry["operation"]["command_id"], command_id)
+        self.assertEqual(self.store.pending(), [])
+
     def test_ticket_is_short_lived_and_single_use(self):
         tickets = BridgeTicketStore()
         ticket = tickets.issue()
