@@ -120,6 +120,7 @@ orders_state = {
     "open": {},
     "pending": {},
     "closed": [],
+    "history_records": {},
     "progress_notifications": [],
     "updated_at": None,
 }
@@ -670,6 +671,28 @@ def order_notification_text(order):
         format_order_closed_at(order.get("closed_at"))
     )
 
+def order_exchange_name(order):
+    """Return the canonical exchange identifier; legacy records belong to BYNEX."""
+    value = str(order.get("exchange_name") or "Bynex").strip()
+    if value != "Bynex":
+        raise ValueError("Неподдерживаемая биржа: " + value)
+    return value
+
+
+def order_storage_key(exchange_name, order_id):
+    return "{}:{}".format(exchange_name, str(order_id))
+
+
+def order_history_key(exchange_name, category, record):
+    order = record.get("order") if isinstance(record.get("order"), dict) else {}
+    guid = str(record.get("guid") or "").strip()
+    if guid:
+        identity = "guid:" + guid
+    else:
+        identity = "close:" + str(record.get("closeDate") or "")
+    return "{}:{}:{}".format(exchange_name, category, identity)
+
+
 def persist_orders_state():
     # Snapshot и запись выполняются последовательно: более старый snapshot
     # не сможет завершить запись после более нового.
@@ -686,9 +709,14 @@ def retry_order_notifications():
         for item in orders_state["closed"]:
             if item.get("notification_sent"):
                 continue
-            if decimal_value(item.get("executed_amount", "0")) <= 0:
-                # Отмена без исполнения выполняется пользователем вручную:
-                # фиксируем событие как обработанное, не отправляя Telegram.
+            # Пользователь отменяет ордера вручную: Telegram не отправляем
+            # для отмены ни без исполнения, ни после частичного исполнения.
+            is_cancellation = (
+                item.get("history_category") == "canceled"
+                or "остаток отменён" in str(item.get("final_status", "")).lower()
+                or str(item.get("final_status", "")).lower() == "отменён без исполнения"
+            )
+            if is_cancellation or decimal_value(item.get("executed_amount", "0")) <= 0:
                 item["notification_sent"] = True
                 skipped_cancellation_notifications = True
                 continue
@@ -739,13 +767,10 @@ def retry_order_notifications():
 
 
 def process_order_transactions(order_id, transactions):
-    with lock:
-        pending = orders_state["pending"].get(order_id)
-        if pending is None:
-            return None
-        original = dict(pending)
-
-    transaction_amounts = []
+    """Store transaction diagnostics only; transactions do not establish close reason."""
+    order_id = str(order_id)
+    if not isinstance(transactions, list):
+        raise ValueError("Ожидался список транзакций")
     for item in transactions:
         if not isinstance(item, dict) or item.get("amount") is None:
             raise ValueError("В транзакции отсутствует сумма исполнения")
@@ -755,47 +780,147 @@ def process_order_transactions(order_id, transactions):
             raise ValueError("Некорректная сумма исполнения в транзакции")
         if not transaction_amount.is_finite() or transaction_amount <= 0:
             raise ValueError("Сумма исполнения в транзакции должна быть положительной")
-        transaction_amounts.append(transaction_amount)
 
-    executed = sum(transaction_amounts, Decimal("0"))
-    amount = decimal_value(original.get("amount"))
-    if amount <= 0:
-        raise ValueError("Исходный объём ордера должен быть положительным")
-    if executed < 0:
-        raise ValueError("Отрицательный объём исполнения")
-    if amount > 0 and executed > amount:
-        raise ValueError("Исполненный объём превышает исходный")
-
-    if executed == 0:
-        final_status = "Отменён без исполнения"
-    elif amount > 0 and executed < amount:
-        final_status = "Частично исполнен, остаток отменён"
-    else:
-        final_status = "Исполнен полностью"
-
-    percent = (executed / amount * Decimal("100")) if amount > 0 else Decimal("0")
-    result = {
-        **original,
-        "state": "closed",
-        "final_status": final_status,
-        "executed_amount": format(executed, "f"),
-        "remaining_amount": format(max(Decimal("0"), amount - executed), "f"),
-        "execution_percent": format(percent.quantize(Decimal("0.01")), "f"),
-        "transaction_count": len(transactions),
-        "closed_at": utc_now(),
-        "notification_sent": False,
-    }
+    storage_key = order_storage_key("Bynex", order_id)
     with lock:
-        orders_state["pending"].pop(order_id, None)
-        orders_state["closed"] = [
-            item for item in orders_state["closed"] if item.get("id") != order_id
-        ]
-        orders_state["closed"].insert(0, result)
-        orders_state["closed"] = orders_state["closed"][:500]
+        pending = orders_state["pending"].get(storage_key)
+        if pending is None:
+            return None
+        pending["transaction_count"] = len(transactions)
+        pending["transactions_checked_at"] = utc_now()
+        result = dict(pending)
         orders_state["updated_at"] = utc_now()
     persist_orders_state()
-    retry_order_notifications()
     return result
+
+
+def process_order_history(exchange_name, category, record):
+    """Apply an authoritative BYNEX history record idempotently."""
+    if exchange_name != "Bynex":
+        raise ValueError("Неподдерживаемая биржа")
+    if category not in ("canceled", "partlyCompleted", "completed"):
+        raise ValueError("Неизвестная категория истории")
+    if not isinstance(record, dict) or not isinstance(record.get("order"), dict):
+        raise ValueError("Некорректная запись истории BYNEX")
+
+    source = record["order"]
+    order_id = str(source.get("id", "")).strip()
+    if not order_id or len(order_id) > 80:
+        raise ValueError("Некорректный идентификатор ордера")
+
+    try:
+        amount = Decimal(str(source.get("amount", "0")))
+        executed = Decimal(str(record.get("sum", "0")))
+        remaining = Decimal(str(source.get("rest", max(Decimal("0"), amount - executed))))
+    except (InvalidOperation, ValueError, TypeError):
+        raise ValueError("Некорректные объёмы в записи истории")
+    if (not amount.is_finite() or not executed.is_finite() or
+            not remaining.is_finite() or amount <= 0 or executed < 0 or
+            remaining < 0 or executed > amount):
+        raise ValueError("Недопустимые объёмы в записи истории")
+
+    expected_status = {
+        "canceled": (
+            "Отменён без исполнения" if executed == 0
+            else "Частично исполнен, остаток отменён"
+        ),
+        "partlyCompleted": "Частично исполнен, остаток закрыт",
+        "completed": "Исполнен полностью",
+    }[category]
+    percent_value = source.get("executionPercent")
+    try:
+        percent = Decimal(str(percent_value)) if percent_value is not None else (
+            executed / amount * Decimal("100")
+        )
+    except (InvalidOperation, ValueError, TypeError):
+        raise ValueError("Некорректный процент исполнения")
+    if not percent.is_finite() or percent < 0 or percent > 100:
+        raise ValueError("Недопустимый процент исполнения")
+
+    storage_key = order_storage_key(exchange_name, order_id)
+    history_key = order_history_key(exchange_name, category, record)
+    now = utc_now()
+
+    with lock:
+        records = orders_state.setdefault("history_records", {})
+        if history_key in records:
+            existing = next(
+                (item for item in orders_state["closed"]
+                 if order_storage_key(item.get("exchange_name", "Bynex"), item.get("id")) == storage_key),
+                None,
+            )
+            return dict(existing) if existing else None
+
+        conflicting = [
+            item for item in records.values()
+            if item.get("exchange_name", "Bynex") == exchange_name
+            and str(item.get("order_id")) == order_id
+            and item.get("category") != category
+        ]
+        records[history_key] = {
+            "exchange_name": exchange_name,
+            "order_id": order_id,
+            "category": category,
+            "guid": record.get("guid"),
+            "close_date": record.get("closeDate"),
+            "received_at": now,
+            "record": record,
+        }
+        if conflicting:
+            # Keep the raw conflicting evidence for diagnostics, but do not
+            # replace an already established business result.
+            existing = next(
+                (item for item in orders_state["closed"]
+                 if order_storage_key(item.get("exchange_name", "Bynex"), item.get("id")) == storage_key),
+                None,
+            )
+            if existing:
+                existing["history_conflict"] = True
+            orders_state["updated_at"] = now
+            result = dict(existing) if existing else None
+        else:
+            current = orders_state["open"].get(storage_key) or orders_state["pending"].get(storage_key) or {}
+            order_type = str(source.get("orderType", current.get("order_type", "")))
+            side = (
+                "Покупка" if "buy" in order_type.lower()
+                else "Продажа" if "sell" in order_type.lower()
+                else current.get("side", "—")
+            )
+            result = {
+                **current,
+                "id": order_id,
+                "exchange_name": exchange_name,
+                "pair": str(source.get("currencyPair", current.get("pair", ""))).upper(),
+                "side": side,
+                "order_type": order_type,
+                "price": str(source.get("price", current.get("price", ""))),
+                "amount": format(amount, "f"),
+                "rest": format(remaining, "f"),
+                "executed_amount": format(executed, "f"),
+                "remaining_amount": format(remaining, "f"),
+                "execution_percent": format(percent.quantize(Decimal("0.01")), "f"),
+                "state": "closed",
+                "final_status": expected_status,
+                "history_category": category,
+                "history_data": record,
+                "history_confirmed_at": now,
+                "closed_at": record.get("closeDate") or now,
+                "notification_sent": category == "canceled",
+            }
+            orders_state["open"].pop(storage_key, None)
+            orders_state["pending"].pop(storage_key, None)
+            orders_state["closed"] = [
+                item for item in orders_state["closed"]
+                if order_storage_key(item.get("exchange_name", "Bynex"), item.get("id")) != storage_key
+            ]
+            orders_state["closed"].insert(0, result)
+            orders_state["closed"] = orders_state["closed"][:500]
+            orders_state["updated_at"] = now
+
+    persist_orders_state()
+    if category != "canceled":
+        retry_order_notifications()
+    return dict(result) if result is not None else None
 
 
 def accept_open_orders_snapshot(raw_orders):
@@ -815,8 +940,11 @@ def accept_open_orders_snapshot(raw_orders):
         percent = decimal_value(item.get("executionPercent"))
         if percent == 0 and decimal_value(amount) > 0 and executed > 0:
             percent = executed / decimal_value(amount) * Decimal("100")
-        incoming[order_id] = {
+        exchange_name = "Bynex"
+        storage_key = order_storage_key(exchange_name, order_id)
+        incoming[storage_key] = {
             "id": order_id,
+            "exchange_name": exchange_name,
             "pair": pair,
             "side": side,
             "order_type": order_type,
@@ -831,28 +959,39 @@ def accept_open_orders_snapshot(raw_orders):
         }
 
     with lock:
+        confirmed_keys = {
+            order_storage_key(item.get("exchange_name", "Bynex"), item.get("id"))
+            for item in orders_state["closed"]
+        }
+        for key in list(incoming):
+            if key in confirmed_keys:
+                incoming.pop(key, None)
+
         if not orders_state["initialized"]:
-            for order_id, current in incoming.items():
+            for current in incoming.values():
                 current["last_progress_signature"] = current["executed_amount"] + "|" + current["rest"]
             orders_state["open"] = incoming
             orders_state["initialized"] = True
         else:
             previous = orders_state["open"]
-            for order_id, old_order in previous.items():
-                if order_id not in incoming:
-                    orders_state["pending"].setdefault(order_id, {
+            for storage_key, old_order in previous.items():
+                if storage_key not in incoming:
+                    orders_state["pending"].setdefault(storage_key, {
                         **old_order,
                         "state": "pending_verification",
                         "disappeared_at": utc_now(),
                     })
-            for order_id, current in incoming.items():
-                if order_id in previous:
-                    previous_state = previous[order_id]
+            for storage_key, current in incoming.items():
+                # If the order reappears before history confirms closure,
+                # clear its temporary pending-verification state.
+                orders_state["pending"].pop(storage_key, None)
+                if storage_key in previous:
+                    previous_state = previous[storage_key]
                     old_executed = decimal_value(previous_state.get("executed_amount"))
                     new_executed = decimal_value(current.get("executed_amount"))
                     signature = current["executed_amount"] + "|" + current["rest"]
                     if new_executed > old_executed and new_executed > 0:
-                        event_id = order_id + ":" + signature
+                        event_id = storage_key + ":" + signature
                         if not any(event.get("event_id") == event_id for event in orders_state["progress_notifications"]):
                             orders_state["progress_notifications"].append({
                                 **current,
@@ -869,10 +1008,9 @@ def accept_open_orders_snapshot(raw_orders):
             orders_state["progress_notifications"] = orders_state["progress_notifications"][-500:]
             orders_state["open"] = incoming
         orders_state["updated_at"] = utc_now()
-        pending_ids = list(orders_state["pending"].keys())
+        pending_ids = [item.get("id") for item in orders_state["pending"].values()]
     persist_orders_state()
     return pending_ids
-
 
 def get_orders_snapshot():
     with lock:
@@ -886,6 +1024,10 @@ def get_orders_snapshot():
         "closed": closed_orders,
         "pending_count": len(pending_ids),
         "pending_ids": pending_ids,
+        "pending_orders": [
+            {"exchange_name": item.get("exchange_name", "Bynex"), "id": item.get("id")}
+            for item in orders_state["pending"].values()
+        ],
         "updated_at": updated_at,
     }
 
@@ -2993,9 +3135,21 @@ def main():
 
     loaded_orders = read_json(ORDERS_STATE_FILE, {})
     if isinstance(loaded_orders, dict):
-        for key in ("initialized", "open", "pending", "closed", "progress_notifications", "updated_at"):
+        for key in ("initialized", "open", "pending", "closed", "history_records", "progress_notifications", "updated_at"):
             if key in loaded_orders:
                 orders_state[key] = loaded_orders[key]
+        # Migrate legacy maps keyed by order ID to exchange-qualified keys.
+        for collection_name in ("open", "pending"):
+            migrated = {}
+            for old_key, item in orders_state[collection_name].items():
+                if not isinstance(item, dict):
+                    continue
+                item.setdefault("exchange_name", "Bynex")
+                migrated[order_storage_key(item["exchange_name"], item.get("id", old_key))] = item
+            orders_state[collection_name] = migrated
+        for item in orders_state["closed"]:
+            if isinstance(item, dict):
+                item.setdefault("exchange_name", "Bynex")
 
     secrets_data = load_secrets()
     if not secrets_data["telegram_token"] or not secrets_data["chat_id"]:
