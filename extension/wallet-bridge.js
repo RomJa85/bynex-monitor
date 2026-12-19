@@ -106,7 +106,7 @@
             "Проверка ордеров": seconds(config.orders_interval_ms) + " сек",
             "Глубина истории ордеров": config.order_history_days + " дней",
             "Размер страницы истории": config.order_history_page_size + " записей",
-            "Перезагрузка страницы": reloadSeconds + " сек ("
+            "Перезагрузка страницы": reloadSeconds + " сек (" +
                 config.reload_interval_minutes + " мин)",
             "Опрос конфигурации": seconds(config.config_poll_interval_ms) + " сек"
         };
