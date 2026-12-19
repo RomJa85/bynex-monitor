@@ -148,6 +148,89 @@ class OrderHistoryTests(unittest.TestCase):
         self.assertTrue(state["closed"][0]["history_conflict"])
         self.assertEqual(len(state["history_records"]), 2)
 
+    def test_cancel_history_confirms_existing_close_operation(self):
+        class CloseStore:
+            def __init__(self):
+                self.updated = []
+
+            def update_order_close_state(self, exchange_name, order_id, state):
+                self.updated.append((exchange_name, order_id, state))
+                return True
+
+        store = CloseStore()
+        with patch.object(server, "orders_state", self.empty_state()), \
+             patch.object(server, "persist_orders_state"), \
+             patch.object(server, "retry_order_notifications"), \
+             patch.object(server, "bridge_command_store", store):
+            server.process_order_history(
+                "Bynex", "canceled", self.make_record(order_id="101")
+            )
+
+        self.assertEqual(store.updated, [("Bynex", "101", "confirmed")])
+
+    def test_non_cancel_history_resolves_close_as_other_outcome(self):
+        class CloseStore:
+            def __init__(self):
+                self.updated = []
+
+            def update_order_close_state(self, exchange_name, order_id, state):
+                self.updated.append((exchange_name, order_id, state))
+                return True
+
+        store = CloseStore()
+        with patch.object(server, "orders_state", self.empty_state()), \
+             patch.object(server, "persist_orders_state"), \
+             patch.object(server, "retry_order_notifications"), \
+             patch.object(server, "bridge_command_store", store):
+            server.process_order_history(
+                "Bynex", "completed", self.make_record(order_id="101", executed="2")
+            )
+
+        self.assertEqual(store.updated, [("Bynex", "101", "resolved_other")])
+
+    def test_shared_close_entry_point_reuses_existing_operation(self):
+        class CloseStore:
+            def __init__(self):
+                self.created = []
+                self.operation = None
+
+            def get_order_close_operation(self, exchange_name, order_id):
+                return self.operation
+
+            def enqueue_order_cancel(self, exchange_name, order_id, source):
+                self.created.append((exchange_name, order_id, source))
+                self.operation = {
+                    "exchange_name": exchange_name,
+                    "order_id": order_id,
+                    "source": source,
+                    "state": "queued",
+                }
+                return {"created": True, "operation": self.operation}
+
+        state = self.empty_state()
+        state["open"]["Bynex:101"] = {
+            "id": "101", "exchange_name": "Bynex", "state": "open"
+        }
+        store = CloseStore()
+        with patch.object(server, "orders_state", state), \
+             patch.object(server, "bridge_command_store", store):
+            first = server.request_order_close("Bynex", "101", "manual")
+            second = server.request_order_close("Bynex", "101", "monitor_event")
+
+        self.assertTrue(first["created"])
+        self.assertFalse(second["created"])
+        self.assertEqual(store.created, [("Bynex", "101", "manual")])
+
+    def test_shared_close_entry_point_requires_open_order(self):
+        class CloseStore:
+            def get_order_close_operation(self, exchange_name, order_id):
+                return None
+
+        with patch.object(server, "orders_state", self.empty_state()), \
+             patch.object(server, "bridge_command_store", CloseStore()):
+            with self.assertRaises(ValueError):
+                server.request_order_close("Bynex", "101", "manual")
+
     def test_transactions_do_not_determine_close_reason(self):
         state = self.empty_state()
         state["pending"]["Bynex:101"] = {
