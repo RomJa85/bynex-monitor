@@ -273,6 +273,93 @@ class OrderHistoryTests(unittest.TestCase):
         self.assertEqual(result["transaction_count"], 1)
         self.assertEqual(state["closed"], [])
 
+    def test_empty_transactions_confirm_only_command_cancel_after_open_list_absence(self):
+        class CloseStore:
+            def __init__(self):
+                self.updated = []
+
+            def get_order_close_operation(self, exchange_name, order_id):
+                return {"state": "awaiting_verification"}
+
+            def update_order_close_state(self, exchange_name, order_id, state):
+                self.updated.append((exchange_name, order_id, state))
+                return True
+
+        state = self.empty_state()
+        store = CloseStore()
+        with patch.object(server, "orders_state", state), \\
+             patch.object(server, "bridge_command_store", store), \\
+             patch.object(server, "persist_orders_state"):
+            result = server.process_order_transactions(
+                "101", [], open_order_absent=True
+            )
+
+        self.assertTrue(result["close_confirmed"])
+        self.assertEqual(store.updated, [("Bynex", "101", "confirmed")])
+
+    def test_empty_transactions_without_fresh_open_absence_do_not_confirm(self):
+        class CloseStore:
+            def __init__(self):
+                self.updated = []
+
+            def get_order_close_operation(self, exchange_name, order_id):
+                return {"state": "awaiting_verification"}
+
+            def update_order_close_state(self, exchange_name, order_id, state):
+                self.updated.append((exchange_name, order_id, state))
+                return True
+
+        store = CloseStore()
+        with patch.object(server, "orders_state", self.empty_state()), \\
+             patch.object(server, "bridge_command_store", store):
+            result = server.process_order_transactions(
+                "101", [], open_order_absent=False
+            )
+
+        self.assertFalse(result["close_confirmed"])
+        self.assertEqual(store.updated, [])
+
+    def test_empty_transactions_without_close_operation_do_not_confirm(self):
+        class CloseStore:
+            def get_order_close_operation(self, exchange_name, order_id):
+                return None
+
+        with patch.object(server, "orders_state", self.empty_state()), \\
+             patch.object(server, "bridge_command_store", CloseStore()):
+            result = server.process_order_transactions(
+                "101", [], open_order_absent=True
+            )
+
+        self.assertIsNone(result)
+
+    def test_nonempty_transactions_do_not_confirm_cancellation(self):
+        class CloseStore:
+            def __init__(self):
+                self.updated = []
+
+            def get_order_close_operation(self, exchange_name, order_id):
+                return {"state": "awaiting_verification"}
+
+            def update_order_close_state(self, exchange_name, order_id, state):
+                self.updated.append((exchange_name, order_id, state))
+                return True
+
+        state = self.empty_state()
+        state["pending"]["Bynex:101"] = {
+            "id": "101", "exchange_name": "Bynex", "state": "pending_verification"
+        }
+        store = CloseStore()
+        with patch.object(server, "orders_state", state), \\
+             patch.object(server, "bridge_command_store", store), \\
+             patch.object(server, "persist_orders_state"):
+            result = server.process_order_transactions(
+                "101", [{"amount": "0.5"}], open_order_absent=True
+            )
+
+        self.assertFalse(result["close_confirmed"])
+        self.assertEqual(store.updated, [])
+        self.assertEqual(result["transaction_count"], 1)
+
     def test_open_order_contains_exchange_name_and_exchange_qualified_key(self):
         state = self.empty_state()
         state["initialized"] = False
