@@ -1058,8 +1058,8 @@ def request_order_close(exchange_name, order_id, source="manual"):
 
 def get_orders_snapshot():
     with lock:
-        open_orders = list(orders_state["open"].values())
-        closed_orders = list(orders_state["closed"])
+        open_orders = [dict(item) for item in orders_state["open"].values()]
+        closed_orders = [dict(item) for item in orders_state["closed"]]
         pending_orders = [
             {"exchange_name": item.get("exchange_name", "Bynex"), "id": item.get("id")}
             for item in orders_state["pending"].values()
