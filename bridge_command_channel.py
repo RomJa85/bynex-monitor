@@ -291,7 +291,7 @@ class BridgeCommandStore:
             connection.execute("""
                 UPDATE bridge_order_close_operations
                 SET state = 'uncertain', updated_at = ?
-                WHERE state = 'queued' AND command_id IN (
+                WHERE state NOT IN ('confirmed', 'resolved_other', 'rejected') AND command_id IN (
                     SELECT command_id FROM bridge_commands
                     WHERE command_type = 'orders.cancel' AND status = 'expired'
                 )
