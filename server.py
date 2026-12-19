@@ -685,12 +685,13 @@ def order_storage_key(exchange_name, order_id):
 
 def order_history_key(exchange_name, category, record):
     order = record.get("order") if isinstance(record.get("order"), dict) else {}
+    order_id = str(order.get("id") or "").strip()
     guid = str(record.get("guid") or "").strip()
     if guid:
         identity = "guid:" + guid
     else:
         identity = "close:" + str(record.get("closeDate") or "")
-    return "{}:{}:{}".format(exchange_name, category, identity)
+    return "{}:{}:{}:{}".format(exchange_name, order_id, category, identity)
 
 
 def persist_orders_state():
@@ -1016,18 +1017,20 @@ def get_orders_snapshot():
     with lock:
         open_orders = list(orders_state["open"].values())
         closed_orders = list(orders_state["closed"])
-        pending_ids = list(orders_state["pending"].keys())
+        pending_orders = [
+            {"exchange_name": item.get("exchange_name", "Bynex"), "id": item.get("id")}
+            for item in orders_state["pending"].values()
+        ]
+        pending_ids = [item["id"] for item in pending_orders]
+        initialized = orders_state["initialized"]
         updated_at = orders_state["updated_at"]
     return {
-        "initialized": orders_state["initialized"],
+        "initialized": initialized,
         "open": open_orders,
         "closed": closed_orders,
         "pending_count": len(pending_ids),
         "pending_ids": pending_ids,
-        "pending_orders": [
-            {"exchange_name": item.get("exchange_name", "Bynex"), "id": item.get("id")}
-            for item in orders_state["pending"].values()
-        ],
+        "pending_orders": pending_orders,
         "updated_at": updated_at,
     }
 
