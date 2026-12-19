@@ -369,17 +369,18 @@ class BridgeCommandStore:
             raise ValueError("Unsupported command status")
         now = utc_now()
         with self._lock, closing(self._connect()) as connection:
-            connection.execute("""
+            cursor = connection.execute("""
                 UPDATE bridge_commands SET status = 'running',
                     started_at = COALESCE(started_at, ?), updated_at = ?
                 WHERE command_id = ? AND status IN ('received', 'running')
             """, (now, now, command_id))
-            connection.execute("""
-                UPDATE bridge_order_close_operations
-                SET state = 'running', updated_at = ?
-                WHERE command_id = ?
-                  AND state NOT IN ('confirmed', 'resolved_other')
-            """, (now, command_id))
+            if cursor.rowcount == 1:
+                connection.execute("""
+                    UPDATE bridge_order_close_operations
+                    SET state = 'running', updated_at = ?
+                    WHERE command_id = ?
+                      AND state NOT IN ('confirmed', 'resolved_other')
+                """, (now, command_id))
             connection.commit()
 
     def apply_result(self, command_id, status, result=None, error=None):
