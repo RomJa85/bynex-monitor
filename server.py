@@ -1109,7 +1109,7 @@ def request_order_close(exchange_name, order_id, source="manual"):
         existing = bridge_command_store.get_order_close_operation(
             exchange_name, order_id
         )
-        if existing is not None:
+        if existing is not None and existing.get("state") != "rejected":
             return {"created": False, "operation": existing}
 
         order = orders_state["open"].get(storage_key)
