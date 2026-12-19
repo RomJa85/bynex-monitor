@@ -17,6 +17,7 @@
         connection_heartbeat_ms: 15000,
         extended_balances_interval_ms: 60000,
         orders_interval_ms: 12000,
+        order_history_days: 7,
         reload_interval_minutes: 10,
         config_poll_interval_ms: 60000
     };
@@ -102,6 +103,7 @@
             "Heartbeat": seconds(config.connection_heartbeat_ms) + " сек",
             "Обновление остатков": seconds(config.extended_balances_interval_ms) + " сек",
             "Проверка ордеров": seconds(config.orders_interval_ms) + " сек",
+            "Глубина истории ордеров": config.order_history_days + " дней",
             "Перезагрузка страницы": reloadSeconds + " сек (" +
                 config.reload_interval_minutes + " мин)",
             "Опрос конфигурации": seconds(config.config_poll_interval_ms) + " сек"
@@ -467,7 +469,7 @@
 
     const ORDER_HISTORY_CATEGORIES = ["canceled", "partlyCompleted", "completed"];
     const ORDER_HISTORY_CURSOR_KEY = "bynex_monitor_order_history_cursor_v1";
-    const ORDER_HISTORY_INITIAL_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+    const ORDER_HISTORY_DEFAULT_DAYS = 7;
     const ORDER_HISTORY_OVERLAP_MS = 5 * 60 * 1000;
     const ORDER_HISTORY_PAGE_SIZE = 10;
     const ORDER_HISTORY_MAX_PAGES = 100;
@@ -575,37 +577,51 @@
             const cursors = stored[ORDER_HISTORY_CURSOR_KEY] &&
                 typeof stored[ORDER_HISTORY_CURSOR_KEY] === "object"
                 ? { ...stored[ORDER_HISTORY_CURSOR_KEY] } : {};
+            const configuredDays = Number(activeInstance.config.order_history_days);
+            const historyWindowMs = (Number.isInteger(configuredDays) && configuredDays >= 1 && configuredDays <= 30
+                ? configuredDays : ORDER_HISTORY_DEFAULT_DAYS) * 24 * 60 * 60 * 1000;
 
-            for (const category of ORDER_HISTORY_CATEGORIES) {
+            // Run each BYNEX history category independently: a long canceled list must not
+            // postpone requests for partlyCompleted and completed.
+            const results = await Promise.allSettled(ORDER_HISTORY_CATEGORIES.map(async category => {
                 const cursor = Number(cursors[category]);
                 const from = targetOrderId
-                    ? now - ORDER_HISTORY_INITIAL_WINDOW_MS
+                    ? now - historyWindowMs
                     : Math.max(
-                        now - ORDER_HISTORY_INITIAL_WINDOW_MS,
-                        (Number.isFinite(cursor) && cursor > 0 ? cursor : now - ORDER_HISTORY_INITIAL_WINDOW_MS) -
+                        now - historyWindowMs,
+                        (Number.isFinite(cursor) && cursor > 0 ? cursor : now - historyWindowMs) -
                             ORDER_HISTORY_OVERLAP_MS
                     );
                 const records = await fetchOrderHistoryCategory(
                     token, category, from, now, activeInstance
                 );
                 const selected = targetOrderId
-                    ? records.filter(item =>
-                        String(item?.order?.id ?? "") === targetOrderId
-                    )
+                    ? records.filter(item => String(item?.order?.id ?? "") === targetOrderId)
                     : records;
-
                 if (selected.length > 0) {
                     await uploadOrderHistory(category, selected, activeInstance);
                 }
+                // Targeted verification never moves background cursors. Each category
+                // advances only after its own complete pagination and successful upload.
+                if (!targetOrderId && instance === activeInstance && !activeInstance.stopped) {
+                    cursors[category] = now;
+                    await chrome.storage.local.set({ [ORDER_HISTORY_CURSOR_KEY]: cursors });
+                }
+                return { category, count: selected.length };
+            }));
 
-                // Targeted verification must never move the background cursor.
-                if (!targetOrderId) cursors[category] = now;
+            const failures = results
+                .map((result, index) => ({ result, category: ORDER_HISTORY_CATEGORIES[index] }))
+                .filter(item => item.result.status === "rejected");
+            for (const failure of failures) {
+                bridgeLogger.warn(
+                    "История ордеров " + failure.category + ": синхронизация отложена:",
+                    failure.result.reason?.message || String(failure.result.reason)
+                );
             }
-
-            if (!targetOrderId && instance === activeInstance && !activeInstance.stopped) {
-                await chrome.storage.local.set({
-                    [ORDER_HISTORY_CURSOR_KEY]: cursors
-                });
+            if (failures.length > 0) {
+                throw new Error("Не завершена синхронизация категорий: " +
+                    failures.map(item => item.category).join(", "));
             }
             return true;
         } finally {
