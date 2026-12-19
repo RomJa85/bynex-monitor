@@ -152,7 +152,13 @@ class BridgeCommandStore:
         with self._lock, closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             existing = connection.execute("""
-                SELECT operation.*, command.*
+                SELECT command.*,
+                    operation.exchange_name AS close_exchange_name,
+                    operation.order_id AS close_order_id,
+                    operation.source AS close_source,
+                    operation.state AS close_state,
+                    operation.created_at AS close_created_at,
+                    operation.updated_at AS close_updated_at
                 FROM bridge_order_close_operations AS operation
                 JOIN bridge_commands AS command
                   ON command.command_id = operation.command_id
@@ -163,13 +169,13 @@ class BridgeCommandStore:
                 return {
                     "created": False,
                     "operation": {
-                        "exchange_name": existing["exchange_name"],
-                        "order_id": existing["order_id"],
+                        "exchange_name": existing["close_exchange_name"],
+                        "order_id": existing["close_order_id"],
                         "command_id": existing["command_id"],
-                        "source": existing["source"],
-                        "state": existing["state"],
-                        "created_at": existing["created_at"],
-                        "updated_at": existing["updated_at"],
+                        "source": existing["close_source"],
+                        "state": existing["close_state"],
+                        "created_at": existing["close_created_at"],
+                        "updated_at": existing["close_updated_at"],
                     },
                     "command": self._row_to_dict(existing),
                 }
