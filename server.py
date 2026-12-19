@@ -852,6 +852,13 @@ def process_order_history(exchange_name, category, record):
                  if order_storage_key(item.get("exchange_name", "Bynex"), item.get("id")) == storage_key),
                 None,
             )
+            # Reconcile the durable close operation even when the order-history
+            # snapshot was persisted before a previous process interruption.
+            if bridge_command_store is not None:
+                close_state = "confirmed" if category == "canceled" else "resolved_other"
+                bridge_command_store.update_order_close_state(
+                    exchange_name, order_id, close_state
+                )
             return dict(existing) if existing else None
 
         conflicting = [
