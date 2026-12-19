@@ -786,6 +786,10 @@ input[type="checkbox"] {
 .order-status.partial { background: rgba(229,173,69,.14); color: #f0b45c; }
 .order-status.done { background: rgba(54,214,154,.13); color: #36d69a; }
 .order-status.cancelled { background: rgba(224,92,98,.13); color: #f0787d; }
+.order-close-button { padding: 6px 10px; border: 1px solid #a94e55; border-radius: 6px; background: rgba(224,92,98,.12); color: #ff9a9e; font-size: 11px; }
+.order-close-button:hover:not(:disabled) { background: rgba(224,92,98,.22); }
+.order-close-button:disabled { opacity: .55; cursor: wait; }
+.order-close-state { color: #f0b45c; font-size: 11px; }
 .orders-empty { padding: 18px; color: #8d9aab; text-align: center; font-size: 13px; }
 .orders-meta { margin-top: 10px; color: #8d9aab; font-size: 11px; }
 @media (max-width: 600px) {
@@ -947,8 +951,9 @@ input[type="checkbox"] {
                     <th scope="col"><button type="button" class="orders-sort-button" data-sort-key="execution_percent">Исполнение</button></th>
                     <th scope="col"><button type="button" class="orders-sort-button" data-sort-key="status">Состояние</button></th>
                     <th scope="col"><button type="button" class="orders-sort-button" data-sort-key="date">Дата</button></th>
+                    <th scope="col">Действие</th>
                 </tr></thead>
-                <tbody id="ordersTableBody"><tr><td colspan="9" class="orders-empty">Ожидание данных от BYNEX</td></tr></tbody>
+                <tbody id="ordersTableBody"><tr><td colspan="10" class="orders-empty">Ожидание данных от BYNEX</td></tr></tbody>
             </table>
         </div>
         <div id="ordersMeta" class="orders-meta">Ожидание первого снимка открытых ордеров</div>
@@ -2953,7 +2958,7 @@ function renderOrders(data) {
     if (filtered.length === 0) {
         const row = document.createElement("tr");
         const cell = document.createElement("td");
-        cell.colSpan = 9; cell.className = "orders-empty";
+        cell.colSpan = 10; cell.className = "orders-empty";
         cell.textContent = data?.initialized ? "Нет ордеров, соответствующих фильтрам" : "Ожидание первого снимка открытых ордеров";
         row.append(cell); ordersTableBody.append(row);
     } else {
@@ -2978,7 +2983,39 @@ function renderOrders(data) {
             const status = document.createElement("span"); status.className = "order-status " + orderStatusClass(order, order._closed);
             status.textContent = orderStatusLabel(order, order._closed); statusCell.append(status); row.append(statusCell);
             const dateCell = document.createElement("td"); dateCell.textContent = orderDate(order._closed ? order.closed_at : order.create_date);
-            row.append(dateCell); ordersTableBody.append(row);
+            row.append(dateCell);
+
+            const actionCell = document.createElement("td");
+            if (!order._closed) {
+                const closeOperation = order.close_operation;
+                if (closeOperation && closeOperation.state !== "rejected") {
+                    const operationStateLabels = {
+                        queued: "Запрос в очереди",
+                        running: "Отправка запроса",
+                        awaiting_verification: "Проверка отмены",
+                        uncertain: "Результат неясен",
+                        confirmed: "Отменён",
+                        resolved_other: "Закрыт иначе",
+                        rejected: "Команда отклонена"
+                    };
+                    const stateLabel = document.createElement("span");
+                    stateLabel.className = "order-close-state";
+                    stateLabel.textContent = operationStateLabels[closeOperation.state] ||
+                        "Операция: " + String(closeOperation.state || "неизвестно");
+                    actionCell.append(stateLabel);
+                } else {
+                    const closeButton = document.createElement("button");
+                    closeButton.type = "button";
+                    closeButton.className = "order-close-button";
+                    closeButton.textContent = "Закрыть";
+                    closeButton.addEventListener("click", () => requestOrderClose(order, closeButton));
+                    actionCell.append(closeButton);
+                }
+            } else {
+                actionCell.textContent = "—";
+            }
+            row.append(actionCell);
+            ordersTableBody.append(row);
         });
     }
     ordersMeta.textContent = "Последнее обновление: " + (data?.updated_at ? orderDate(data.updated_at) : "—") +
@@ -3004,6 +3041,46 @@ ordersStatusFilter.addEventListener("change", () => {
     }
     renderOrders(latestOrdersSnapshot);
 });
+async function requestOrderClose(order, button) {
+    const orderId = String(order?.id || "");
+    const exchangeName = String(order?.exchange_name || "Bynex");
+    if (!/^\d{1,80}$/.test(orderId) || exchangeName !== "Bynex") {
+        alert("Некорректные данные ордера. Отмена не отправлена.");
+        return;
+    }
+    const amount = orderFormat(order.rest ?? order.amount);
+    if (!confirm(
+        "Отменить открытый ордер " + orderId + " (" + (order.pair || "пара неизвестна") +
+        ")?\nБудет отменён только неисполненный остаток: " + amount + "."
+    )) return;
+
+    button.disabled = true;
+    button.textContent = "Запрос...";
+    try {
+        const response = await fetch(API_BASE + "/api/orders/close", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            cache: "no-store",
+            body: JSON.stringify({
+                exchange_name: exchangeName,
+                order_id: orderId
+            })
+        });
+        const payload = await response.json();
+        if (!response.ok) {
+            throw new Error(payload?.error || "HTTP " + response.status);
+        }
+        ordersMeta.textContent = payload?.operation?.state === "confirmed"
+            ? "Отмена подтверждена историей BYNEX"
+            : "Запрос на отмену зарегистрирован. Ожидается подтверждение истории BYNEX.";
+        await pollOrders();
+    } catch (error) {
+        alert("Не удалось отправить запрос на отмену: " + String(error?.message || error));
+        button.disabled = false;
+        button.textContent = "Закрыть";
+    }
+}
+
 async function pollOrders() {
     try {
         const response = await fetch(API_BASE + "/api/orders", { method: "GET", cache: "no-store" });

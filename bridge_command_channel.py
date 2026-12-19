@@ -1,7 +1,7 @@
 """Durable command queue and minimal RFC 6455 framing for the Bridge channel.
 
-The first transport slice intentionally exposes only diagnostics.ping. No
-trading or arbitrary-code command can be enqueued through this module.
+Trading commands are explicitly allow-listed and order-close operations are
+deduplicated by (exchange_name, order_id) in SQLite.
 """
 import base64
 import hashlib
@@ -18,9 +18,21 @@ import uuid
 from datetime import datetime, timezone
 
 PROTOCOL_VERSION = "1.0"
-ALLOWED_COMMANDS = {"diagnostics.ping"}
+ALLOWED_COMMANDS = {"diagnostics.ping", "orders.cancel"}
 MAX_MESSAGE_BYTES = 64 * 1024
 MAX_COMMAND_TTL_SECONDS = 300
+
+# These errors are returned by the wallet bridge before it starts DELETE.
+# All other failures remain uncertain because the request may have reached BYNEX.
+PRE_DELETE_REJECTION_ERRORS = {
+    "auth_token_unavailable",
+    "invalid_auth_data",
+    "wallet_page_missing",
+    "bridge_not_running",
+    "command_not_allowed",
+    "command_expired",
+    "sender_not_allowed",
+}
 
 
 def utc_now():
@@ -30,9 +42,28 @@ def utc_now():
 def validate_command(command_type, params):
     if command_type not in ALLOWED_COMMANDS:
         raise ValueError("Unsupported Bridge command type")
-    if command_type == "diagnostics.ping" and params not in ({}, None):
-        raise ValueError("diagnostics.ping does not accept parameters")
-    return {}
+    if command_type == "diagnostics.ping":
+        if params not in ({}, None):
+            raise ValueError("diagnostics.ping does not accept parameters")
+        return {}
+    if not isinstance(params, dict) or set(params) != {
+        "exchange_name", "order_id", "source"
+    }:
+        raise ValueError("orders.cancel requires exchange_name, order_id and source")
+    exchange_name = str(params.get("exchange_name", "")).strip()
+    order_id = str(params.get("order_id", "")).strip()
+    source = str(params.get("source", "")).strip()
+    if exchange_name != "Bynex":
+        raise ValueError("Unsupported exchange")
+    if not order_id or len(order_id) > 80 or not order_id.isdigit():
+        raise ValueError("Invalid order_id")
+    if source not in ("manual", "monitor_event"):
+        raise ValueError("Invalid close source")
+    return {
+        "exchange_name": exchange_name,
+        "order_id": order_id,
+        "source": source,
+    }
 
 
 class BridgeCommandStore:
@@ -77,9 +108,28 @@ class BridgeCommandStore:
                 "CREATE INDEX IF NOT EXISTS idx_bridge_commands_status_seq "
                 "ON bridge_commands(status, seq)"
             )
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS bridge_order_close_operations (
+                    exchange_name TEXT NOT NULL,
+                    order_id TEXT NOT NULL,
+                    command_id TEXT NOT NULL UNIQUE,
+                    source TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (exchange_name, order_id),
+                    FOREIGN KEY (command_id) REFERENCES bridge_commands(command_id)
+                )
+            """)
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_bridge_order_close_state "
+                "ON bridge_order_close_operations(state, updated_at)"
+            )
             connection.commit()
 
     def enqueue(self, command_type="diagnostics.ping", params=None, ttl_seconds=60):
+        if command_type != "diagnostics.ping":
+            raise ValueError("Use enqueue_order_cancel for order cancellation commands")
         params = validate_command(command_type, params)
         if type(ttl_seconds) is not int or not 5 <= ttl_seconds <= MAX_COMMAND_TTL_SECONDS:
             raise ValueError("ttl_seconds must be between 5 and 300")
@@ -101,6 +151,182 @@ class BridgeCommandStore:
             ).fetchone()
             connection.commit()
         return self._row_to_dict(row)
+
+    def enqueue_order_cancel(self, exchange_name, order_id, source, ttl_seconds=300):
+        """Create one durable cancel command per order; unresolved operations are reused."""
+        params = validate_command("orders.cancel", {
+            "exchange_name": exchange_name,
+            "order_id": order_id,
+            "source": source,
+        })
+        if type(ttl_seconds) is not int or not 5 <= ttl_seconds <= MAX_COMMAND_TTL_SECONDS:
+            raise ValueError("ttl_seconds must be between 5 and 300")
+
+        now = utc_now()
+        with self._lock, closing(self._connect()) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            existing = connection.execute("""
+                SELECT command.*,
+                    operation.exchange_name AS close_exchange_name,
+                    operation.order_id AS close_order_id,
+                    operation.source AS close_source,
+                    operation.state AS close_state,
+                    operation.created_at AS close_created_at,
+                    operation.updated_at AS close_updated_at
+                FROM bridge_order_close_operations AS operation
+                JOIN bridge_commands AS command
+                  ON command.command_id = operation.command_id
+                WHERE operation.exchange_name = ? AND operation.order_id = ?
+            """, (params["exchange_name"], params["order_id"])).fetchone()
+            if existing is not None and existing["close_state"] != "rejected":
+                connection.commit()
+                return {
+                    "created": False,
+                    "operation": {
+                        "exchange_name": existing["close_exchange_name"],
+                        "order_id": existing["close_order_id"],
+                        "command_id": existing["command_id"],
+                        "source": existing["close_source"],
+                        "state": existing["close_state"],
+                        "created_at": existing["close_created_at"],
+                        "updated_at": existing["close_updated_at"],
+                    },
+                    "command": self._row_to_dict(existing),
+                }
+
+            command_id = str(uuid.uuid4())
+            cursor = connection.execute("""
+                INSERT INTO bridge_commands (
+                    command_id, command_type, params_json, status,
+                    created_at, expires_at, updated_at
+                ) VALUES (?, 'orders.cancel', ?, 'queued', ?, ?, ?)
+            """, (
+                command_id,
+                json.dumps(params, separators=(",", ":")),
+                now,
+                time.time() + ttl_seconds,
+                now,
+            ))
+            if existing is None:
+                connection.execute("""
+                    INSERT INTO bridge_order_close_operations (
+                        exchange_name, order_id, command_id, source, state,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, 'queued', ?, ?)
+                """, (
+                    params["exchange_name"], params["order_id"], command_id,
+                    params["source"], now, now,
+                ))
+            else:
+                # A rejected result is only used for explicit pre-DELETE failures.
+                # Keep the old command in bridge_commands for audit, but let the
+                # operation point to a fresh command after the user retries.
+                connection.execute("""
+                    UPDATE bridge_order_close_operations
+                    SET command_id = ?, source = ?, state = 'queued',
+                        created_at = ?, updated_at = ?
+                    WHERE exchange_name = ? AND order_id = ?
+                      AND state = 'rejected'
+                """, (
+                    command_id, params["source"], now, now,
+                    params["exchange_name"], params["order_id"],
+                ))
+            row = connection.execute(
+                "SELECT * FROM bridge_commands WHERE seq = ?", (cursor.lastrowid,)
+            ).fetchone()
+            operation = connection.execute("""
+                SELECT * FROM bridge_order_close_operations
+                WHERE exchange_name = ? AND order_id = ?
+            """, (params["exchange_name"], params["order_id"])).fetchone()
+            connection.commit()
+        return {
+            "created": True,
+            "operation": {
+                "exchange_name": operation["exchange_name"],
+                "order_id": operation["order_id"],
+                "command_id": operation["command_id"],
+                "source": operation["source"],
+                "state": operation["state"],
+                "created_at": operation["created_at"],
+                "updated_at": operation["updated_at"],
+            },
+            "command": self._row_to_dict(row),
+        }
+
+    def update_order_close_state(self, exchange_name, order_id, state):
+        allowed_states = {
+            "queued", "running", "awaiting_verification", "uncertain",
+            "confirmed", "resolved_other", "rejected",
+        }
+        if state not in allowed_states:
+            raise ValueError("Invalid order close operation state")
+        now = utc_now()
+        with self._lock, closing(self._connect()) as connection:
+            cursor = connection.execute("""
+                UPDATE bridge_order_close_operations
+                SET state = ?, updated_at = ?
+                WHERE exchange_name = ? AND order_id = ?
+                  AND state NOT IN ('confirmed', 'resolved_other')
+            """, (state, now, exchange_name, str(order_id)))
+            connection.commit()
+            return cursor.rowcount == 1
+
+    def _reconcile_pre_delete_rejections(self, connection):
+        errors = sorted(PRE_DELETE_REJECTION_ERRORS)
+        placeholders = ", ".join("?" for _ in errors)
+        connection.execute(f"""
+            UPDATE bridge_order_close_operations
+            SET state = 'rejected', updated_at = ?
+            WHERE state = 'uncertain'
+              AND command_id IN (
+                  SELECT command_id FROM bridge_commands
+                  WHERE command_type = 'orders.cancel'
+                    AND status = 'failed'
+                    AND error IN ({placeholders})
+              )
+        """, (utc_now(), *errors))
+
+    def list_order_close_operations(self):
+        # Expire stale queued/running commands even while the Bridge is offline.
+        self.pending(after_seq=0, limit=1)
+        with self._lock, closing(self._connect()) as connection:
+            self._reconcile_pre_delete_rejections(connection)
+            connection.commit()
+            rows = connection.execute("""
+                SELECT * FROM bridge_order_close_operations
+                ORDER BY updated_at DESC
+            """).fetchall()
+        return [{
+            "exchange_name": row["exchange_name"],
+            "order_id": row["order_id"],
+            "command_id": row["command_id"],
+            "source": row["source"],
+            "state": row["state"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        } for row in rows]
+
+    def get_order_close_operation(self, exchange_name, order_id):
+        # Keep operation status accurate for API callers when no Bridge socket is connected.
+        self.pending(after_seq=0, limit=1)
+        with self._lock, closing(self._connect()) as connection:
+            self._reconcile_pre_delete_rejections(connection)
+            connection.commit()
+            row = connection.execute("""
+                SELECT * FROM bridge_order_close_operations
+                WHERE exchange_name = ? AND order_id = ?
+            """, (exchange_name, str(order_id))).fetchone()
+        if row is None:
+            return None
+        return {
+            "exchange_name": row["exchange_name"],
+            "order_id": row["order_id"],
+            "command_id": row["command_id"],
+            "source": row["source"],
+            "state": row["state"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
 
     @staticmethod
     def _row_to_dict(row):
@@ -130,11 +356,21 @@ class BridgeCommandStore:
             raise ValueError("Invalid pending command limit")
         now = time.time()
         with self._lock, closing(self._connect()) as connection:
+            expired_at = utc_now()
             connection.execute("""
                 UPDATE bridge_commands
                 SET status = 'expired', updated_at = ?
                 WHERE expires_at <= ? AND status IN ('queued', 'sent', 'received', 'running')
-            """, (utc_now(), now))
+            """, (expired_at, now))
+            connection.execute("""
+                UPDATE bridge_order_close_operations
+                SET state = 'uncertain', updated_at = ?
+                WHERE state NOT IN ('confirmed', 'resolved_other', 'rejected') AND command_id IN (
+                    SELECT command_id FROM bridge_commands
+                    WHERE command_type = 'orders.cancel'
+                      AND status = 'expired' AND result_json IS NULL
+                )
+            """, (expired_at,))
             rows = connection.execute("""
                 SELECT * FROM bridge_commands
                 WHERE seq > ? AND status IN ('queued', 'sent', 'received', 'running')
@@ -166,11 +402,18 @@ class BridgeCommandStore:
                     WHERE command_id = ? AND status IN ('queued', 'sent', 'received')
                 """, (now, now, command_id))
             else:
-                connection.execute("""
+                cursor = connection.execute("""
                     UPDATE bridge_commands SET status = 'failed',
                         error = ?, completed_at = ?, updated_at = ?
                     WHERE command_id = ? AND status NOT IN ('succeeded', 'failed', 'expired')
                 """, (str(reason or "rejected")[:500], now, now, command_id))
+                if cursor.rowcount == 1:
+                    connection.execute("""
+                        UPDATE bridge_order_close_operations
+                        SET state = 'rejected', updated_at = ?
+                        WHERE command_id = ?
+                          AND state NOT IN ('confirmed', 'resolved_other')
+                    """, (now, command_id))
             connection.commit()
 
     def apply_status(self, command_id, status):
@@ -178,11 +421,18 @@ class BridgeCommandStore:
             raise ValueError("Unsupported command status")
         now = utc_now()
         with self._lock, closing(self._connect()) as connection:
-            connection.execute("""
+            cursor = connection.execute("""
                 UPDATE bridge_commands SET status = 'running',
                     started_at = COALESCE(started_at, ?), updated_at = ?
                 WHERE command_id = ? AND status IN ('received', 'running')
             """, (now, now, command_id))
+            if cursor.rowcount == 1:
+                connection.execute("""
+                    UPDATE bridge_order_close_operations
+                    SET state = 'running', updated_at = ?
+                    WHERE command_id = ?
+                      AND state NOT IN ('confirmed', 'resolved_other')
+                """, (now, command_id))
             connection.commit()
 
     def apply_result(self, command_id, status, result=None, error=None):
@@ -199,13 +449,46 @@ class BridgeCommandStore:
         with self._lock, closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
-                "SELECT status, result_json, error FROM bridge_commands WHERE command_id = ?",
+                "SELECT status, command_type, result_json, error FROM bridge_commands WHERE command_id = ?",
                 (command_id,),
             ).fetchone()
 
             if row is None:
                 connection.commit()
                 return False
+
+            if row["status"] == "expired" and row["command_type"] == "orders.cancel":
+                saved_result = (
+                    json.loads(row["result_json"])
+                    if row["result_json"] is not None else None
+                )
+                if row["result_json"] is not None:
+                    identical = saved_result == result and row["error"] == error_value
+                    connection.commit()
+                    return identical
+                cursor = connection.execute("""
+                    UPDATE bridge_commands
+                    SET result_json = ?, error = ?, completed_at = ?, updated_at = ?
+                    WHERE command_id = ? AND status = 'expired'
+                """, (result_json, error_value, now, now, command_id))
+                if cursor.rowcount == 1:
+                    operation_state = "uncertain"
+                    if status == "failed" and error_value in PRE_DELETE_REJECTION_ERRORS:
+                        operation_state = "rejected"
+                    elif status == "succeeded":
+                        result_data = result if isinstance(result, dict) else {}
+                        operation_state = (
+                            "uncertain" if result_data.get("outcome") == "uncertain"
+                            else "awaiting_verification"
+                        )
+                    connection.execute("""
+                        UPDATE bridge_order_close_operations
+                        SET state = ?, updated_at = ?
+                        WHERE command_id = ?
+                          AND state NOT IN ('confirmed', 'resolved_other')
+                    """, (operation_state, now, command_id))
+                connection.commit()
+                return cursor.rowcount == 1
 
             if row["status"] in ("succeeded", "failed", "expired"):
                 saved_result = (
@@ -228,6 +511,22 @@ class BridgeCommandStore:
             """, (
                 status, result_json, error_value, now, now, command_id
             ))
+            if cursor.rowcount == 1:
+                operation_state = "uncertain"
+                if status == "failed" and error_value in PRE_DELETE_REJECTION_ERRORS:
+                    operation_state = "rejected"
+                elif status == "succeeded":
+                    result_data = result if isinstance(result, dict) else {}
+                    operation_state = (
+                        "uncertain" if result_data.get("outcome") == "uncertain"
+                        else "awaiting_verification"
+                    )
+                connection.execute("""
+                    UPDATE bridge_order_close_operations
+                    SET state = ?, updated_at = ?
+                    WHERE command_id = ?
+                      AND state NOT IN ('confirmed', 'resolved_other')
+                """, (operation_state, now, command_id))
             connection.commit()
             return cursor.rowcount == 1
 

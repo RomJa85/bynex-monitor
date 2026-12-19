@@ -47,6 +47,7 @@ WALLET_API_PATHS = (
     "/api/bynex-connection",
     "/api/orders/snapshot",
     "/api/orders/transactions",
+    "/api/orders/history",
 )
 
 
@@ -120,6 +121,7 @@ orders_state = {
     "open": {},
     "pending": {},
     "closed": [],
+    "history_records": {},
     "progress_notifications": [],
     "updated_at": None,
 }
@@ -670,6 +672,29 @@ def order_notification_text(order):
         format_order_closed_at(order.get("closed_at"))
     )
 
+def order_exchange_name(order):
+    """Return the canonical exchange identifier; legacy records belong to BYNEX."""
+    value = str(order.get("exchange_name") or "Bynex").strip()
+    if value != "Bynex":
+        raise ValueError("Неподдерживаемая биржа: " + value)
+    return value
+
+
+def order_storage_key(exchange_name, order_id):
+    return "{}:{}".format(exchange_name, str(order_id))
+
+
+def order_history_key(exchange_name, category, record):
+    order = record.get("order") if isinstance(record.get("order"), dict) else {}
+    order_id = str(order.get("id") or "").strip()
+    guid = str(record.get("guid") or "").strip()
+    if guid:
+        identity = "guid:" + guid
+    else:
+        identity = "close:" + str(record.get("closeDate") or "")
+    return "{}:{}:{}:{}".format(exchange_name, order_id, category, identity)
+
+
 def persist_orders_state():
     # Snapshot и запись выполняются последовательно: более старый snapshot
     # не сможет завершить запись после более нового.
@@ -686,9 +711,14 @@ def retry_order_notifications():
         for item in orders_state["closed"]:
             if item.get("notification_sent"):
                 continue
-            if decimal_value(item.get("executed_amount", "0")) <= 0:
-                # Отмена без исполнения выполняется пользователем вручную:
-                # фиксируем событие как обработанное, не отправляя Telegram.
+            # Пользователь отменяет ордера вручную: Telegram не отправляем
+            # для отмены ни без исполнения, ни после частичного исполнения.
+            is_cancellation = (
+                item.get("history_category") == "canceled"
+                or "остаток отменён" in str(item.get("final_status", "")).lower()
+                or str(item.get("final_status", "")).lower() == "отменён без исполнения"
+            )
+            if is_cancellation or decimal_value(item.get("executed_amount", "0")) <= 0:
                 item["notification_sent"] = True
                 skipped_cancellation_notifications = True
                 continue
@@ -738,14 +768,11 @@ def retry_order_notifications():
                 persist_orders_state()
 
 
-def process_order_transactions(order_id, transactions):
-    with lock:
-        pending = orders_state["pending"].get(order_id)
-        if pending is None:
-            return None
-        original = dict(pending)
-
-    transaction_amounts = []
+def process_order_transactions(order_id, transactions, open_order_absent=False):
+    """Store transaction diagnostics and confirm command cancellations via fresh open-list + empty transactions."""
+    order_id = str(order_id)
+    if not isinstance(transactions, list):
+        raise ValueError("Ожидался список транзакций")
     for item in transactions:
         if not isinstance(item, dict) or item.get("amount") is None:
             raise ValueError("В транзакции отсутствует сумма исполнения")
@@ -755,47 +782,223 @@ def process_order_transactions(order_id, transactions):
             raise ValueError("Некорректная сумма исполнения в транзакции")
         if not transaction_amount.is_finite() or transaction_amount <= 0:
             raise ValueError("Сумма исполнения в транзакции должна быть положительной")
-        transaction_amounts.append(transaction_amount)
 
-    executed = sum(transaction_amounts, Decimal("0"))
-    amount = decimal_value(original.get("amount"))
-    if amount <= 0:
-        raise ValueError("Исходный объём ордера должен быть положительным")
-    if executed < 0:
-        raise ValueError("Отрицательный объём исполнения")
-    if amount > 0 and executed > amount:
-        raise ValueError("Исполненный объём превышает исходный")
-
-    if executed == 0:
-        final_status = "Отменён без исполнения"
-    elif amount > 0 and executed < amount:
-        final_status = "Частично исполнен, остаток отменён"
-    else:
-        final_status = "Исполнен полностью"
-
-    percent = (executed / amount * Decimal("100")) if amount > 0 else Decimal("0")
-    result = {
-        **original,
-        "state": "closed",
-        "final_status": final_status,
-        "executed_amount": format(executed, "f"),
-        "remaining_amount": format(max(Decimal("0"), amount - executed), "f"),
-        "execution_percent": format(percent.quantize(Decimal("0.01")), "f"),
-        "transaction_count": len(transactions),
-        "closed_at": utc_now(),
-        "notification_sent": False,
-    }
+    storage_key = order_storage_key("Bynex", order_id)
+    close_confirmed = False
     with lock:
-        orders_state["pending"].pop(order_id, None)
-        orders_state["closed"] = [
-            item for item in orders_state["closed"] if item.get("id") != order_id
-        ]
-        orders_state["closed"].insert(0, result)
-        orders_state["closed"] = orders_state["closed"][:500]
-        orders_state["updated_at"] = utc_now()
-    persist_orders_state()
-    retry_order_notifications()
+        pending = orders_state["pending"].get(storage_key)
+        operation = (
+            bridge_command_store.get_order_close_operation("Bynex", order_id)
+            if bridge_command_store is not None else None
+        )
+        if pending is None and operation is None:
+            return None
+        if pending is not None:
+            pending["transaction_count"] = len(transactions)
+            pending["transactions_checked_at"] = utc_now()
+            result = dict(pending)
+        else:
+            result = {"id": order_id, "exchange_name": "Bynex"}
+        # The empty transaction response is meaningful only after the Bridge
+        # has independently fetched a fresh BYNEX open-order list and verified
+        # that this exact order is absent. Non-empty transactions are left to
+        # the normal history reconciliation because they may represent fills.
+        if open_order_absent and not transactions and operation is not None:
+            operation_state = operation.get("state")
+            if operation_state == "confirmed":
+                close_confirmed = True
+            elif operation_state in ("queued", "running", "awaiting_verification", "uncertain"):
+                close_confirmed = bridge_command_store.update_order_close_state(
+                    "Bynex", order_id, "confirmed"
+                ) is True
+        if close_confirmed:
+            # Publish the fast result in the same closed-orders collection used
+            # by the UI. A later real history record replaces this provisional
+            # record with authoritative execution details.
+            current = (
+                pending
+                or orders_state["open"].get(storage_key)
+                or {}
+            )
+            amount = str(current.get("amount", "0"))
+            closed = {
+                **current,
+                "id": order_id,
+                "exchange_name": "Bynex",
+                "amount": amount,
+                "rest": amount,
+                "executed_amount": "0",
+                "remaining_amount": amount,
+                "execution_percent": "0",
+                "state": "closed",
+                "final_status": "Отменён без исполнения",
+                "close_confirmation_source": "transactions",
+                "closed_at": utc_now(),
+                "notification_sent": True,
+            }
+            orders_state["open"].pop(storage_key, None)
+            orders_state["pending"].pop(storage_key, None)
+            orders_state["closed"] = [
+                item for item in orders_state["closed"]
+                if order_storage_key(item.get("exchange_name", "Bynex"), item.get("id")) != storage_key
+            ]
+            orders_state["closed"].insert(0, closed)
+            orders_state["closed"] = orders_state["closed"][:500]
+            result = {**closed, "close_confirmed": True}
+        else:
+            result["close_confirmed"] = False
+        if pending is not None or close_confirmed:
+            orders_state["updated_at"] = utc_now()
+    if pending is not None or close_confirmed:
+        persist_orders_state()
     return result
+
+
+def process_order_history(exchange_name, category, record):
+    """Apply an authoritative BYNEX history record idempotently."""
+    if exchange_name != "Bynex":
+        raise ValueError("Неподдерживаемая биржа")
+    if category not in ("canceled", "partlyCompleted", "completed"):
+        raise ValueError("Неизвестная категория истории")
+    if not isinstance(record, dict) or not isinstance(record.get("order"), dict):
+        raise ValueError("Некорректная запись истории BYNEX")
+
+    source = record["order"]
+    order_id = str(source.get("id", "")).strip()
+    if not order_id or len(order_id) > 80:
+        raise ValueError("Некорректный идентификатор ордера")
+
+    try:
+        amount = Decimal(str(source.get("amount", "0")))
+        executed = Decimal(str(record.get("sum", "0")))
+        remaining = Decimal(str(source.get("rest", max(Decimal("0"), amount - executed))))
+    except (InvalidOperation, ValueError, TypeError):
+        raise ValueError("Некорректные объёмы в записи истории")
+    if (not amount.is_finite() or not executed.is_finite() or
+            not remaining.is_finite() or amount <= 0 or executed < 0 or
+            remaining < 0 or executed > amount):
+        raise ValueError("Недопустимые объёмы в записи истории")
+
+    expected_status = {
+        "canceled": (
+            "Отменён без исполнения" if executed == 0
+            else "Частично исполнен, остаток отменён"
+        ),
+        "partlyCompleted": "Частично исполнен, остаток закрыт",
+        "completed": "Исполнен полностью",
+    }[category]
+    percent_value = source.get("executionPercent")
+    try:
+        percent = Decimal(str(percent_value)) if percent_value is not None else (
+            executed / amount * Decimal("100")
+        )
+    except (InvalidOperation, ValueError, TypeError):
+        raise ValueError("Некорректный процент исполнения")
+    if not percent.is_finite() or percent < 0 or percent > 100:
+        raise ValueError("Недопустимый процент исполнения")
+
+    storage_key = order_storage_key(exchange_name, order_id)
+    history_key = order_history_key(exchange_name, category, record)
+    now = utc_now()
+    was_tracked = False
+
+    with lock:
+        records = orders_state.setdefault("history_records", {})
+        if history_key in records:
+            existing = next(
+                (item for item in orders_state["closed"]
+                 if order_storage_key(item.get("exchange_name", "Bynex"), item.get("id")) == storage_key),
+                None,
+            )
+            # Reconcile the durable close operation even when the order-history
+            # snapshot was persisted before a previous process interruption.
+            if bridge_command_store is not None:
+                close_state = "confirmed" if category == "canceled" else "resolved_other"
+                bridge_command_store.update_order_close_state(
+                    exchange_name, order_id, close_state
+                )
+            return dict(existing) if existing else None
+
+        conflicting = [
+            item for item in records.values()
+            if item.get("exchange_name", "Bynex") == exchange_name
+            and str(item.get("order_id")) == order_id
+            and item.get("category") != category
+        ]
+        records[history_key] = {
+            "exchange_name": exchange_name,
+            "order_id": order_id,
+            "category": category,
+            "guid": record.get("guid"),
+            "close_date": record.get("closeDate"),
+            "received_at": now,
+            "record": record,
+        }
+        if conflicting:
+            # Keep the raw conflicting evidence for diagnostics, but do not
+            # replace an already established business result.
+            existing = next(
+                (item for item in orders_state["closed"]
+                 if order_storage_key(item.get("exchange_name", "Bynex"), item.get("id")) == storage_key),
+                None,
+            )
+            if existing:
+                existing["history_conflict"] = True
+            orders_state["updated_at"] = now
+            result = dict(existing) if existing else None
+        else:
+            was_tracked = (
+                storage_key in orders_state["open"]
+                or storage_key in orders_state["pending"]
+            )
+            current = orders_state["open"].get(storage_key) or orders_state["pending"].get(storage_key) or {}
+            order_type = str(source.get("orderType", current.get("order_type", "")))
+            side = (
+                "Покупка" if "buy" in order_type.lower()
+                else "Продажа" if "sell" in order_type.lower()
+                else current.get("side", "—")
+            )
+            result = {
+                **current,
+                "id": order_id,
+                "exchange_name": exchange_name,
+                "pair": str(source.get("currencyPair", current.get("pair", ""))).upper(),
+                "side": side,
+                "order_type": order_type,
+                "price": str(source.get("price", current.get("price", ""))),
+                "amount": format(amount, "f"),
+                "rest": format(remaining, "f"),
+                "executed_amount": format(executed, "f"),
+                "remaining_amount": format(remaining, "f"),
+                "execution_percent": format(percent.quantize(Decimal("0.01")), "f"),
+                "state": "closed",
+                "final_status": expected_status,
+                "history_category": category,
+                "history_data": record,
+                "history_confirmed_at": now,
+                "closed_at": record.get("closeDate") or now,
+                # Backfilled history for an untracked order is reconciliation, not a new close event.
+                "notification_sent": category == "canceled" or not was_tracked,
+            }
+            orders_state["open"].pop(storage_key, None)
+            orders_state["pending"].pop(storage_key, None)
+            orders_state["closed"] = [
+                item for item in orders_state["closed"]
+                if order_storage_key(item.get("exchange_name", "Bynex"), item.get("id")) != storage_key
+            ]
+            orders_state["closed"].insert(0, result)
+            orders_state["closed"] = orders_state["closed"][:500]
+            orders_state["updated_at"] = now
+
+    persist_orders_state()
+    if bridge_command_store is not None:
+        close_state = "confirmed" if category == "canceled" else "resolved_other"
+        bridge_command_store.update_order_close_state(
+            exchange_name, order_id, close_state
+        )
+    if category != "canceled" and was_tracked:
+        retry_order_notifications()
+    return dict(result) if result is not None else None
 
 
 def accept_open_orders_snapshot(raw_orders):
@@ -815,8 +1018,11 @@ def accept_open_orders_snapshot(raw_orders):
         percent = decimal_value(item.get("executionPercent"))
         if percent == 0 and decimal_value(amount) > 0 and executed > 0:
             percent = executed / decimal_value(amount) * Decimal("100")
-        incoming[order_id] = {
+        exchange_name = "Bynex"
+        storage_key = order_storage_key(exchange_name, order_id)
+        incoming[storage_key] = {
             "id": order_id,
+            "exchange_name": exchange_name,
             "pair": pair,
             "side": side,
             "order_type": order_type,
@@ -831,28 +1037,39 @@ def accept_open_orders_snapshot(raw_orders):
         }
 
     with lock:
+        confirmed_keys = {
+            order_storage_key(item.get("exchange_name", "Bynex"), item.get("id"))
+            for item in orders_state["closed"]
+        }
+        for key in list(incoming):
+            if key in confirmed_keys:
+                incoming.pop(key, None)
+
         if not orders_state["initialized"]:
-            for order_id, current in incoming.items():
+            for current in incoming.values():
                 current["last_progress_signature"] = current["executed_amount"] + "|" + current["rest"]
             orders_state["open"] = incoming
             orders_state["initialized"] = True
         else:
             previous = orders_state["open"]
-            for order_id, old_order in previous.items():
-                if order_id not in incoming:
-                    orders_state["pending"].setdefault(order_id, {
+            for storage_key, old_order in previous.items():
+                if storage_key not in incoming:
+                    orders_state["pending"].setdefault(storage_key, {
                         **old_order,
                         "state": "pending_verification",
                         "disappeared_at": utc_now(),
                     })
-            for order_id, current in incoming.items():
-                if order_id in previous:
-                    previous_state = previous[order_id]
+            for storage_key, current in incoming.items():
+                # If the order reappears before history confirms closure,
+                # clear its temporary pending-verification state.
+                orders_state["pending"].pop(storage_key, None)
+                if storage_key in previous:
+                    previous_state = previous[storage_key]
                     old_executed = decimal_value(previous_state.get("executed_amount"))
                     new_executed = decimal_value(current.get("executed_amount"))
                     signature = current["executed_amount"] + "|" + current["rest"]
                     if new_executed > old_executed and new_executed > 0:
-                        event_id = order_id + ":" + signature
+                        event_id = storage_key + ":" + signature
                         if not any(event.get("event_id") == event_id for event in orders_state["progress_notifications"]):
                             orders_state["progress_notifications"].append({
                                 **current,
@@ -869,23 +1086,70 @@ def accept_open_orders_snapshot(raw_orders):
             orders_state["progress_notifications"] = orders_state["progress_notifications"][-500:]
             orders_state["open"] = incoming
         orders_state["updated_at"] = utc_now()
-        pending_ids = list(orders_state["pending"].keys())
+        pending_ids = [item.get("id") for item in orders_state["pending"].values()]
     persist_orders_state()
     return pending_ids
+
+def request_order_close(exchange_name, order_id, source="manual"):
+    """Shared server entry point for manual and monitoring-triggered close requests."""
+    if exchange_name != "Bynex":
+        raise ValueError("Неподдерживаемая биржа")
+    order_id = str(order_id).strip()
+    if not order_id or len(order_id) > 80 or not order_id.isdigit():
+        raise ValueError("Некорректный идентификатор ордера")
+    if source not in ("manual", "monitor_event"):
+        raise ValueError("Некорректный источник закрытия")
+    if bridge_command_store is None:
+        raise RuntimeError("Канал Bridge не инициализирован")
+
+    storage_key = order_storage_key(exchange_name, order_id)
+    # Reserve the operation while holding the same state lock used by history
+    # reconciliation, so a just-closed order cannot race into the DELETE queue.
+    with lock:
+        existing = bridge_command_store.get_order_close_operation(
+            exchange_name, order_id
+        )
+        if existing is not None and existing.get("state") != "rejected":
+            return {"created": False, "operation": existing}
+
+        order = orders_state["open"].get(storage_key)
+        if order is None:
+            raise ValueError("Ордер отсутствует среди открытых ордеров")
+        if order.get("state") not in ("open", "partially_filled_open"):
+            raise ValueError("Текущее состояние ордера не допускает отмену")
+
+        return bridge_command_store.enqueue_order_cancel(
+            exchange_name, order_id, source
+        )
 
 
 def get_orders_snapshot():
     with lock:
-        open_orders = list(orders_state["open"].values())
-        closed_orders = list(orders_state["closed"])
-        pending_ids = list(orders_state["pending"].keys())
+        open_orders = [dict(item) for item in orders_state["open"].values()]
+        closed_orders = [dict(item) for item in orders_state["closed"]]
+        pending_orders = [
+            {"exchange_name": item.get("exchange_name", "Bynex"), "id": item.get("id")}
+            for item in orders_state["pending"].values()
+        ]
+        pending_ids = [item["id"] for item in pending_orders]
+        initialized = orders_state["initialized"]
         updated_at = orders_state["updated_at"]
+    if bridge_command_store is not None:
+        close_operations = {
+            (item["exchange_name"], item["order_id"]): item
+            for item in bridge_command_store.list_order_close_operations()
+        }
+        for order in open_orders:
+            order["close_operation"] = close_operations.get((
+                order.get("exchange_name", "Bynex"), str(order.get("id"))
+            ))
     return {
-        "initialized": orders_state["initialized"],
+        "initialized": initialized,
         "open": open_orders,
         "closed": closed_orders,
         "pending_count": len(pending_ids),
         "pending_ids": pending_ids,
+        "pending_orders": pending_orders,
         "updated_at": updated_at,
     }
 
@@ -1795,6 +2059,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             "/api/orders",
             "/api/orders/snapshot",
             "/api/orders/transactions",
+            "/api/orders/close",
             "/api/arbitrage/history",
             "/api/arbitrage/history/export",
             "/api/arbitrage/calculate",
@@ -2678,6 +2943,34 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 self.send_json(400, {"error": str(error)})
             return
 
+        if parsed.path == "/api/orders/close":
+            if self.headers.get("Origin") not in (
+                GITHUB_ORIGIN, "http://127.0.0.1:8000", "http://localhost:8000"
+            ):
+                self.send_json(403, {"error": "Origin not allowed"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 4096:
+                    raise ValueError("Некорректный размер запроса")
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("Ожидался JSON-объект")
+                exchange_name = str(payload.get("exchange_name", "Bynex")).strip()
+                order_id = str(payload.get("order_id", "")).strip()
+                result = request_order_close(
+                    exchange_name, order_id, source="manual"
+                )
+                status = 202 if result.get("created") else 200
+                self.send_json(status, result)
+            except ValueError as error:
+                self.send_json(400, {"error": str(error)})
+            except RuntimeError as error:
+                self.send_json(503, {"error": str(error)})
+            except (TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
+                self.send_json(400, {"error": str(error)})
+            return
+
         if parsed.path == "/api/orders/snapshot":
             if not wallet_origin_allowed(self.headers.get("Origin"), parsed.path):
                 self.send_json(403, {"error": "Origin not allowed"})
@@ -2698,6 +2991,48 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 self.send_json(400, {"error": str(error)})
             return
 
+        if parsed.path == "/api/orders/history":
+            if not wallet_origin_allowed(self.headers.get("Origin"), parsed.path):
+                self.send_json(403, {"error": "Origin not allowed"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 1024 * 1024:
+                    self.send_json(400, {"error": "Некорректный размер запроса"})
+                    return
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("Ожидался объект истории ордеров")
+                exchange_name = str(payload.get("exchange_name", "Bynex")).strip()
+                category = str(payload.get("category", "")).strip()
+                records = payload.get("records")
+                if exchange_name != "Bynex":
+                    raise ValueError("Неподдерживаемая биржа")
+                if category not in ("canceled", "partlyCompleted", "completed"):
+                    raise ValueError("Некорректная категория истории")
+                if not isinstance(records, list) or len(records) > 500:
+                    raise ValueError("Ожидался список записей истории (до 500)")
+                processed = []
+                for record in records:
+                    result = process_order_history(exchange_name, category, record)
+                    if result is not None:
+                        processed.append({
+                            "id": result.get("id"),
+                            "exchange_name": result.get("exchange_name", exchange_name),
+                            "state": result.get("state"),
+                            "final_status": result.get("final_status"),
+                        })
+                self.send_json(200, {
+                    "ok": True,
+                    "received": len(records),
+                    "processed": processed,
+                })
+            except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
+                self.send_json(400, {"error": str(error)})
+            except Exception as error:
+                self.send_json(500, {"error": str(error)})
+            return
+
         if parsed.path == "/api/orders/transactions":
             if not wallet_origin_allowed(self.headers.get("Origin"), parsed.path):
                 self.send_json(403, {"error": "Origin not allowed"})
@@ -2712,12 +3047,22 @@ class BynexHandler(SimpleHTTPRequestHandler):
                     raise ValueError("Ожидался объект результата транзакций")
                 order_id = str(payload.get("order_id", "")).strip()
                 transactions = payload.get("transactions")
+                open_order_absent = payload.get("open_order_absent", False)
+                if not isinstance(open_order_absent, bool):
+                    raise ValueError("Некорректный признак отсутствия ордера в открытых")
                 if not order_id or len(order_id) > 80 or not isinstance(transactions, list):
                     raise ValueError("Некорректные данные транзакций")
                 if len(transactions) > 10000:
                     raise ValueError("Слишком много транзакций")
-                result = process_order_transactions(order_id, transactions)
-                self.send_json(200, {"ok": True, "processed": result is not None, "order": result})
+                result = process_order_transactions(
+                    order_id, transactions, open_order_absent=open_order_absent
+                )
+                self.send_json(200, {
+                    "ok": True,
+                    "processed": result is not None,
+                    "close_confirmed": bool(result and result.get("close_confirmed")),
+                    "order": result,
+                })
             except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
                 self.send_json(400, {"error": str(error)})
             return
@@ -2993,9 +3338,31 @@ def main():
 
     loaded_orders = read_json(ORDERS_STATE_FILE, {})
     if isinstance(loaded_orders, dict):
-        for key in ("initialized", "open", "pending", "closed", "progress_notifications", "updated_at"):
+        for key in ("initialized", "open", "pending", "closed", "history_records", "progress_notifications", "updated_at"):
             if key in loaded_orders:
                 orders_state[key] = loaded_orders[key]
+        # Normalize optional fields and migrate legacy maps keyed by order ID.
+        for collection_name in ("open", "pending"):
+            collection = orders_state.get(collection_name)
+            if not isinstance(collection, dict):
+                collection = {}
+            migrated = {}
+            for old_key, item in collection.items():
+                if not isinstance(item, dict):
+                    continue
+                item.setdefault("exchange_name", "Bynex")
+                migrated[order_storage_key(item["exchange_name"], item.get("id", old_key))] = item
+            orders_state[collection_name] = migrated
+        if not isinstance(orders_state.get("closed"), list):
+            orders_state["closed"] = []
+        if not isinstance(orders_state.get("history_records"), dict):
+            orders_state["history_records"] = {}
+        if not isinstance(orders_state.get("progress_notifications"), list):
+            orders_state["progress_notifications"] = []
+        for collection_name in ("closed", "progress_notifications"):
+            for item in orders_state[collection_name]:
+                if isinstance(item, dict):
+                    item.setdefault("exchange_name", "Bynex")
 
     secrets_data = load_secrets()
     if not secrets_data["telegram_token"] or not secrets_data["chat_id"]:

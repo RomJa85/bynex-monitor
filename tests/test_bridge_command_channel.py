@@ -20,15 +20,62 @@ class BridgeCommandChannelTests(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
-    def test_only_diagnostics_ping_can_be_queued(self):
+    def test_diagnostics_ping_and_order_cancel_are_explicitly_allowed(self):
         command = self.store.enqueue()
         self.assertEqual(command["command_type"], "diagnostics.ping")
         self.assertEqual(command["status"], "queued")
         self.assertEqual(command["attempt"], 1)
         with self.assertRaises(ValueError):
-            self.store.enqueue("orders.cancel", {"order_id": "123"})
+            self.store.enqueue("orders.cancel", {
+                "exchange_name": "Bynex",
+                "order_id": "123",
+                "source": "manual",
+            })
         with self.assertRaises(ValueError):
             self.store.enqueue("diagnostics.ping", {"unexpected": True})
+
+    def test_order_cancel_is_deduplicated_by_exchange_and_order_id(self):
+        first = self.store.enqueue_order_cancel("Bynex", "5852669117", "manual")
+        second = self.store.enqueue_order_cancel("Bynex", "5852669117", "monitor_event")
+
+        self.assertTrue(first["created"])
+        self.assertFalse(second["created"])
+        self.assertEqual(
+            first["operation"]["command_id"],
+            second["operation"]["command_id"],
+        )
+        self.assertEqual(first["command"]["command_type"], "orders.cancel")
+        self.assertEqual(first["command"]["params"], {
+            "exchange_name": "Bynex",
+            "order_id": "5852669117",
+            "source": "manual",
+        })
+        self.assertEqual(len(self.store.pending()), 1)
+
+    def test_unresolved_order_cancel_remains_deduplicated(self):
+        first = self.store.enqueue_order_cancel("Bynex", "5852669117", "manual")
+        self.store.update_order_close_state("Bynex", "5852669117", "uncertain")
+        second = self.store.enqueue_order_cancel("Bynex", "5852669117", "monitor_event")
+
+        self.assertFalse(second["created"])
+        self.assertEqual(second["operation"]["state"], "uncertain")
+        self.assertEqual(first["operation"]["command_id"], second["operation"]["command_id"])
+        self.assertEqual(self.store.pending(), [first["command"]])
+
+    def test_order_cancel_validates_exchange_order_and_source(self):
+        with self.assertRaises(ValueError):
+            self.store.enqueue_order_cancel("Other", "123", "manual")
+        with self.assertRaises(ValueError):
+            self.store.enqueue_order_cancel("Bynex", "abc", "manual")
+        with self.assertRaises(ValueError):
+            self.store.enqueue_order_cancel("Bynex", "123", "unknown")
+
+    def test_order_close_state_can_be_confirmed_and_read(self):
+        self.store.enqueue_order_cancel("Bynex", "123", "manual")
+        self.assertTrue(self.store.update_order_close_state("Bynex", "123", "confirmed"))
+        operation = self.store.get_order_close_operation("Bynex", "123")
+        self.assertEqual(operation["state"], "confirmed")
+        self.assertFalse(self.store.update_order_close_state("Bynex", "missing", "confirmed"))
 
     def test_command_lifecycle_is_persisted(self):
         command = self.store.enqueue()
@@ -63,6 +110,124 @@ class BridgeCommandChannelTests(unittest.TestCase):
         self.assertEqual(self.store.pending(), [])
         self.assertEqual(self.store.get(command["command_id"])["status"], "expired")
 
+    def test_late_bridge_result_cannot_overwrite_history_confirmation(self):
+        operation = self.store.enqueue_order_cancel("Bynex", "123", "manual")
+        command_id = operation["operation"]["command_id"]
+        self.store.apply_status(command_id, "running")
+        self.store.update_order_close_state("Bynex", "123", "confirmed")
+
+        self.store.apply_result(
+            command_id, "succeeded",
+            result={"outcome": "request_sent", "delete_http_status": 202},
+        )
+        self.store.apply_status(command_id, "running")
+        self.store.apply_ack(command_id, "rejected", reason="late rejection")
+
+        self.assertEqual(
+            self.store.get_order_close_operation("Bynex", "123")["state"],
+            "confirmed",
+        )
+
+    def test_late_rejected_ack_cannot_override_sent_cancel_request(self):
+        operation = self.store.enqueue_order_cancel("Bynex", "123", "manual")
+        command_id = operation["operation"]["command_id"]
+        self.store.apply_ack(command_id, "received")
+        self.store.apply_status(command_id, "running")
+        self.store.apply_result(
+            command_id, "succeeded",
+            result={"outcome": "request_sent", "delete_http_status": 202},
+        )
+        self.store.apply_ack(command_id, "rejected", reason="late rejection")
+
+        self.assertEqual(
+            self.store.get_order_close_operation("Bynex", "123")["state"],
+            "awaiting_verification",
+        )
+
+    def test_uncertain_cancel_result_does_not_claim_verification(self):
+        operation = self.store.enqueue_order_cancel("Bynex", "123", "manual")
+        command_id = operation["operation"]["command_id"]
+        self.store.apply_ack(command_id, "received")
+        self.store.apply_status(command_id, "running")
+        self.store.apply_result(
+            command_id, "succeeded",
+            result={"outcome": "uncertain", "delete_http_status": None},
+        )
+
+        self.assertEqual(
+            self.store.get_order_close_operation("Bynex", "123")["state"],
+            "uncertain",
+        )
+
+    def test_pre_delete_auth_failure_is_rejected_and_can_be_retried(self):
+        first = self.store.enqueue_order_cancel("Bynex", "123", "manual")
+        first_id = first["operation"]["command_id"]
+        self.store.apply_ack(first_id, "received")
+        self.store.apply_status(first_id, "running")
+
+        self.assertTrue(self.store.apply_result(
+            first_id, "failed", error="auth_token_unavailable"
+        ))
+        self.assertEqual(
+            self.store.get_order_close_operation("Bynex", "123")["state"],
+            "rejected",
+        )
+
+        second = self.store.enqueue_order_cancel("Bynex", "123", "manual")
+        self.assertTrue(second["created"])
+        self.assertNotEqual(second["operation"]["command_id"], first_id)
+        self.assertEqual(second["operation"]["state"], "queued")
+        self.assertEqual(self.store.get(first_id)["status"], "failed")
+        self.assertEqual(
+            [item["command_id"] for item in self.store.pending()],
+            [second["operation"]["command_id"]],
+        )
+
+    def test_existing_auth_preflight_failure_is_reconciled_to_rejected(self):
+        operation = self.store.enqueue_order_cancel("Bynex", "123", "manual")
+        command_id = operation["operation"]["command_id"]
+        self.store.apply_result(
+            command_id, "failed", error="auth_token_unavailable"
+        )
+
+        # Simulate a row written by the previous implementation, which stored
+        # this known preflight failure as uncertain.
+        connection = sqlite3.connect(self.database)
+        try:
+            connection.execute("""
+                UPDATE bridge_order_close_operations
+                SET state = 'uncertain'
+                WHERE exchange_name = 'Bynex' AND order_id = '123'
+            """)
+            connection.commit()
+        finally:
+            connection.close()
+
+        recovered = self.store.get_order_close_operation("Bynex", "123")
+        self.assertEqual(recovered["state"], "rejected")
+        # The server entry point reads the operation before enqueueing a retry.
+        retry = self.store.enqueue_order_cancel("Bynex", "123", "manual")
+        self.assertTrue(retry["created"])
+        self.assertNotEqual(retry["operation"]["command_id"], command_id)
+
+    def test_transport_failure_after_command_start_remains_uncertain_and_deduplicated(self):
+        first = self.store.enqueue_order_cancel("Bynex", "123", "manual")
+        command_id = first["operation"]["command_id"]
+        self.store.apply_ack(command_id, "received")
+        self.store.apply_status(command_id, "running")
+
+        self.assertTrue(self.store.apply_result(
+            command_id, "failed", error="Receiving end does not exist"
+        ))
+        self.assertEqual(
+            self.store.get_order_close_operation("Bynex", "123")["state"],
+            "uncertain",
+        )
+        retry = self.store.enqueue_order_cancel("Bynex", "123", "manual")
+        self.assertFalse(retry["created"])
+        self.assertEqual(retry["operation"]["command_id"], command_id)
+        self.assertEqual(self.store.pending(), [])
+
     def test_ticket_is_short_lived_and_single_use(self):
         tickets = BridgeTicketStore()
         ticket = tickets.issue()
@@ -89,6 +254,51 @@ class BridgeCommandChannelTests(unittest.TestCase):
         self.assertEqual(frame[0], 0x81)
         self.assertEqual(frame[1] & 0x80, 0)
         self.assertIn(b'"type":"ping"', frame)
+
+    def test_expired_cancel_command_becomes_uncertain(self):
+        operation = self.store.enqueue_order_cancel("Bynex", "123", "manual")
+        command_id = operation["operation"]["command_id"]
+        connection = sqlite3.connect(self.database)
+        try:
+            connection.execute(
+                "UPDATE bridge_commands SET expires_at = 0 WHERE command_id = ?",
+                (command_id,),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        self.assertEqual(self.store.pending(), [])
+        self.assertEqual(
+            self.store.get_order_close_operation("Bynex", "123")["state"],
+            "uncertain",
+        )
+
+    def test_late_cancel_result_after_expiry_is_saved_for_ack(self):
+        operation = self.store.enqueue_order_cancel("Bynex", "123", "manual")
+        command_id = operation["operation"]["command_id"]
+        connection = sqlite3.connect(self.database)
+        try:
+            connection.execute(
+                "UPDATE bridge_commands SET expires_at = 0 WHERE command_id = ?",
+                (command_id,),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        self.store.pending()
+        saved = self.store.apply_result(
+            command_id, "succeeded",
+            result={"outcome": "request_sent", "delete_http_status": 202},
+        )
+
+        self.assertTrue(saved)
+        self.assertEqual(self.store.get(command_id)["status"], "expired")
+        self.assertEqual(
+            self.store.get_order_close_operation("Bynex", "123")["state"],
+            "awaiting_verification",
+        )
 
     def test_expired_running_command_is_not_pending(self):
         command = self.store.enqueue(ttl_seconds=5)

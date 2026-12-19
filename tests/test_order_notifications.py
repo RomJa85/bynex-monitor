@@ -40,16 +40,16 @@ class OrderNotificationTests(unittest.TestCase):
         self.assertIn("Исполнен полностью", send.call_args.args[0])
         self.assertTrue(state["closed"][0]["notification_sent"])
 
-    def test_partially_executed_then_cancelled_order_sends_notification(self):
+    def test_partially_executed_then_cancelled_order_is_not_notified(self):
         order = self.make_order(
             "partial-1", "1.25", "Частично исполнен, остаток отменён"
         )
-        state, send, _ = self.run_notification_retry([order])
+        order["history_category"] = "canceled"
+        state, send, persist = self.run_notification_retry([order])
 
-        send.assert_called_once()
-        self.assertIn("Частично исполнен, остаток отменён", send.call_args.args[0])
-        self.assertIn("Исполнено: 1.25 (62.50%)", send.call_args.args[0])
+        send.assert_not_called()
         self.assertTrue(state["closed"][0]["notification_sent"])
+        persist.assert_called_once()
 
     def test_cancelled_without_execution_is_not_sent_and_marked_processed(self):
         order = self.make_order("cancelled-1", "0", "Отменён без исполнения")

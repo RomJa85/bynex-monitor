@@ -56,7 +56,7 @@ SECTIONS = {
         "orders_interval_ms",
     ]),
     "3": ("Перезагрузка и синхронизация", [
-        "reload_interval_minutes",
+        "order_history_days", "order_history_page_size", "reload_interval_minutes",
     ]),
 }
 

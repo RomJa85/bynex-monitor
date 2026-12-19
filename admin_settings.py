@@ -23,6 +23,8 @@ DEFAULT_SETTINGS = {
         "connection_heartbeat_ms": 15000,
         "extended_balances_interval_ms": 60000,
         "orders_interval_ms": 12000,
+        "order_history_days": 7,
+        "order_history_page_size": 50,
         "reload_interval_minutes": 10,
     },
     "server": {
@@ -88,6 +90,16 @@ SETTING_DEFINITIONS = {
         "title": "Интервал проверки ордеров",
         "description": "Период получения списка открытых ордеров и передачи снимка серверу.",
         "min": 5000, "max": 120000, "unit": "мс",
+    },
+    "order_history_days": {
+        "title": "Глубина истории ордеров",
+        "description": "Количество последних дней истории BYNEX, загружаемых для проверки закрытия ордеров.",
+        "min": 1, "max": 30, "unit": "дней",
+    },
+    "order_history_page_size": {
+        "title": "Количество записей истории ордеров на страницу",
+        "description": "Размер одной страницы при загрузке истории ордеров BYNEX.",
+        "min": 10, "max": 100, "unit": "записей",
     },
     "reload_interval_minutes": {
         "title": "Интервал перезагрузки вкладки BYNEX",
