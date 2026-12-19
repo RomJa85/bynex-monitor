@@ -26,7 +26,11 @@ class BridgeCommandChannelTests(unittest.TestCase):
         self.assertEqual(command["status"], "queued")
         self.assertEqual(command["attempt"], 1)
         with self.assertRaises(ValueError):
-            self.store.enqueue("orders.cancel", {"order_id": "123"})
+            self.store.enqueue("orders.cancel", {
+                "exchange_name": "Bynex",
+                "order_id": "123",
+                "source": "manual",
+            })
         with self.assertRaises(ValueError):
             self.store.enqueue("diagnostics.ping", {"unexpected": True})
 
