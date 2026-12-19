@@ -1,4 +1,7 @@
 import unittest
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
 
 import server
 
@@ -39,6 +42,23 @@ class TelegramNotificationSettingsTests(unittest.TestCase):
             server.validate_telegram_notification_settings({
                 "manual_test": False,
             })
+
+    def test_settings_are_persisted_and_loaded_with_defaults(self):
+        with tempfile.TemporaryDirectory() as directory:
+            settings_path = Path(directory) / "telegram_notifications.json"
+            with patch.object(server, "TELEGRAM_NOTIFICATIONS_FILE", str(settings_path)):
+                server.atomic_write_json(str(settings_path), {
+                    "arbitrage": False,
+                    "balance_warning": False,
+                })
+                loaded = server.load_telegram_notification_settings()
+
+        self.assertFalse(loaded["arbitrage"])
+        self.assertFalse(loaded["balance_warning"])
+        self.assertTrue(loaded["price_control"])
+        self.assertTrue(loaded["order_closed"])
+        self.assertTrue(loaded["order_progress"])
+        self.assertTrue(loaded["balance_snapshot"])
 
     def test_balance_notification_kinds_map_to_independent_settings(self):
         original = server.telegram_notification_settings
