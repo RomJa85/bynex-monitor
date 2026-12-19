@@ -166,6 +166,25 @@ class BridgeCommandChannelTests(unittest.TestCase):
         self.assertEqual(frame[1] & 0x80, 0)
         self.assertIn(b'"type":"ping"', frame)
 
+    def test_expired_cancel_command_becomes_uncertain(self):
+        operation = self.store.enqueue_order_cancel("Bynex", "123", "manual")
+        command_id = operation["operation"]["command_id"]
+        connection = sqlite3.connect(self.database)
+        try:
+            connection.execute(
+                "UPDATE bridge_commands SET expires_at = 0 WHERE command_id = ?",
+                (command_id,),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        self.assertEqual(self.store.pending(), [])
+        self.assertEqual(
+            self.store.get_order_close_operation("Bynex", "123")["state"],
+            "uncertain",
+        )
+
     def test_expired_running_command_is_not_pending(self):
         command = self.store.enqueue(ttl_seconds=5)
         command_id = command["command_id"]
