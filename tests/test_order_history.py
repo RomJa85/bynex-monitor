@@ -132,6 +132,30 @@ class OrderHistoryTests(unittest.TestCase):
         self.assertEqual(len(state["history_records"]), 1)
         self.assertEqual(len(state["closed"]), 1)
 
+    def test_duplicate_history_delivery_reconciles_close_operation(self):
+        class CloseStore:
+            def __init__(self):
+                self.updated = []
+
+            def update_order_close_state(self, exchange_name, order_id, state):
+                self.updated.append((exchange_name, order_id, state))
+                return True
+
+        state = self.empty_state()
+        store = CloseStore()
+        record = self.make_record(order_id="101")
+        with patch.object(server, "orders_state", state), \
+             patch.object(server, "persist_orders_state"), \
+             patch.object(server, "retry_order_notifications"), \
+             patch.object(server, "bridge_command_store", store):
+            server.process_order_history("Bynex", "canceled", record)
+            server.process_order_history("Bynex", "canceled", record)
+
+        self.assertEqual(
+            store.updated,
+            [("Bynex", "101", "confirmed"), ("Bynex", "101", "confirmed")],
+        )
+
     def test_conflicting_categories_do_not_replace_confirmed_result(self):
         state = self.empty_state()
         with patch.object(server, "orders_state", state), \
