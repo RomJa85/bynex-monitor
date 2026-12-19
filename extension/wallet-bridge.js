@@ -762,7 +762,7 @@
         }
         const endpoint = new URL(activeInstance.apiUrl);
         endpoint.pathname = endpoint.pathname.replace(
-            /\\/api\\/wallet-balance$/,
+            /\/api\/wallet-balance$/,
             "/api/orders/transactions"
         );
         const result = await sendOrderTransactions(
@@ -848,7 +848,13 @@
             for (const orderId of pendingIds) {
                 if (instance !== activeInstance || activeInstance.stopped) return;
                 try {
-                    await sendOrderTransactions(orderId, token, transactionEndpoint.toString());
+                    // The just-uploaded open-order snapshot is authoritative for this
+                    // exact check: pendingIds contains orders absent from the fresh list.
+                    // Only command-created close operations can be confirmed by the server.
+                    await sendOrderTransactions(
+                        orderId, token, transactionEndpoint.toString(),
+                        { openOrderAbsent: true }
+                    );
                 } catch (error) {
                     bridgeLogger.warn("Итоговая проверка ордера " + orderId + " отложена:", error.message);
                 }
@@ -1066,17 +1072,11 @@
             }
         }
 
-        let historySyncCompleted = false;
-        let historySyncError = null;
-        if (!fastVerificationCompleted) {
-            try {
-                historySyncCompleted = await syncOrderHistory(
-                    token, activeInstance, { orderId }
-                );
-            } catch (error) {
-                historySyncError = String(error?.message || error).slice(0, 300);
-            }
-        }
+        // If the order is still open, the next regular poll will retry the
+        // targeted transaction check after a fresh open-order snapshot.
+        // Full history synchronization remains on its independent background cycle.
+        const historySyncCompleted = false;
+        const historySyncError = null;
 
         return {
             ok: true,
