@@ -1,7 +1,7 @@
 """Durable command queue and minimal RFC 6455 framing for the Bridge channel.
 
-The first transport slice intentionally exposes only diagnostics.ping. No
-trading or arbitrary-code command can be enqueued through this module.
+Trading commands are explicitly allow-listed and order-close operations are
+deduplicated by (exchange_name, order_id) in SQLite.
 """
 import base64
 import hashlib
@@ -18,7 +18,7 @@ import uuid
 from datetime import datetime, timezone
 
 PROTOCOL_VERSION = "1.0"
-ALLOWED_COMMANDS = {"diagnostics.ping"}
+ALLOWED_COMMANDS = {"diagnostics.ping", "orders.cancel"}
 MAX_MESSAGE_BYTES = 64 * 1024
 MAX_COMMAND_TTL_SECONDS = 300
 
@@ -30,9 +30,28 @@ def utc_now():
 def validate_command(command_type, params):
     if command_type not in ALLOWED_COMMANDS:
         raise ValueError("Unsupported Bridge command type")
-    if command_type == "diagnostics.ping" and params not in ({}, None):
-        raise ValueError("diagnostics.ping does not accept parameters")
-    return {}
+    if command_type == "diagnostics.ping":
+        if params not in ({}, None):
+            raise ValueError("diagnostics.ping does not accept parameters")
+        return {}
+    if not isinstance(params, dict) or set(params) != {
+        "exchange_name", "order_id", "source"
+    }:
+        raise ValueError("orders.cancel requires exchange_name, order_id and source")
+    exchange_name = str(params.get("exchange_name", "")).strip()
+    order_id = str(params.get("order_id", "")).strip()
+    source = str(params.get("source", "")).strip()
+    if exchange_name != "Bynex":
+        raise ValueError("Unsupported exchange")
+    if not order_id or len(order_id) > 80 or not order_id.isdigit():
+        raise ValueError("Invalid order_id")
+    if source not in ("manual", "monitor_event"):
+        raise ValueError("Invalid close source")
+    return {
+        "exchange_name": exchange_name,
+        "order_id": order_id,
+        "source": source,
+    }
 
 
 class BridgeCommandStore:
@@ -77,6 +96,23 @@ class BridgeCommandStore:
                 "CREATE INDEX IF NOT EXISTS idx_bridge_commands_status_seq "
                 "ON bridge_commands(status, seq)"
             )
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS bridge_order_close_operations (
+                    exchange_name TEXT NOT NULL,
+                    order_id TEXT NOT NULL,
+                    command_id TEXT NOT NULL UNIQUE,
+                    source TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (exchange_name, order_id),
+                    FOREIGN KEY (command_id) REFERENCES bridge_commands(command_id)
+                )
+            """)
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_bridge_order_close_state "
+                "ON bridge_order_close_operations(state, updated_at)"
+            )
             connection.commit()
 
     def enqueue(self, command_type="diagnostics.ping", params=None, ttl_seconds=60):
@@ -101,6 +137,121 @@ class BridgeCommandStore:
             ).fetchone()
             connection.commit()
         return self._row_to_dict(row)
+
+    def enqueue_order_cancel(self, exchange_name, order_id, source, ttl_seconds=300):
+        """Create one durable cancel command per order; unresolved operations are reused."""
+        params = validate_command("orders.cancel", {
+            "exchange_name": exchange_name,
+            "order_id": order_id,
+            "source": source,
+        })
+        if type(ttl_seconds) is not int or not 5 <= ttl_seconds <= MAX_COMMAND_TTL_SECONDS:
+            raise ValueError("ttl_seconds must be between 5 and 300")
+
+        now = utc_now()
+        with self._lock, closing(self._connect()) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            existing = connection.execute("""
+                SELECT operation.*, command.*
+                FROM bridge_order_close_operations AS operation
+                JOIN bridge_commands AS command
+                  ON command.command_id = operation.command_id
+                WHERE operation.exchange_name = ? AND operation.order_id = ?
+            """, (params["exchange_name"], params["order_id"])).fetchone()
+            if existing is not None:
+                connection.commit()
+                return {
+                    "created": False,
+                    "operation": {
+                        "exchange_name": existing["exchange_name"],
+                        "order_id": existing["order_id"],
+                        "command_id": existing["command_id"],
+                        "source": existing["source"],
+                        "state": existing["state"],
+                        "created_at": existing["created_at"],
+                        "updated_at": existing["updated_at"],
+                    },
+                    "command": self._row_to_dict(existing),
+                }
+
+            command_id = str(uuid.uuid4())
+            cursor = connection.execute("""
+                INSERT INTO bridge_commands (
+                    command_id, command_type, params_json, status,
+                    created_at, expires_at, updated_at
+                ) VALUES (?, 'orders.cancel', ?, 'queued', ?, ?, ?)
+            """, (
+                command_id,
+                json.dumps(params, separators=(",", ":")),
+                now,
+                time.time() + ttl_seconds,
+                now,
+            ))
+            connection.execute("""
+                INSERT INTO bridge_order_close_operations (
+                    exchange_name, order_id, command_id, source, state,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, 'queued', ?, ?)
+            """, (
+                params["exchange_name"], params["order_id"], command_id,
+                params["source"], now, now,
+            ))
+            row = connection.execute(
+                "SELECT * FROM bridge_commands WHERE seq = ?", (cursor.lastrowid,)
+            ).fetchone()
+            operation = connection.execute("""
+                SELECT * FROM bridge_order_close_operations
+                WHERE exchange_name = ? AND order_id = ?
+            """, (params["exchange_name"], params["order_id"])).fetchone()
+            connection.commit()
+        return {
+            "created": True,
+            "operation": {
+                "exchange_name": operation["exchange_name"],
+                "order_id": operation["order_id"],
+                "command_id": operation["command_id"],
+                "source": operation["source"],
+                "state": operation["state"],
+                "created_at": operation["created_at"],
+                "updated_at": operation["updated_at"],
+            },
+            "command": self._row_to_dict(row),
+        }
+
+    def update_order_close_state(self, exchange_name, order_id, state):
+        allowed_states = {
+            "queued", "running", "awaiting_verification", "uncertain",
+            "confirmed", "rejected",
+        }
+        if state not in allowed_states:
+            raise ValueError("Invalid order close operation state")
+        now = utc_now()
+        with self._lock, closing(self._connect()) as connection:
+            cursor = connection.execute("""
+                UPDATE bridge_order_close_operations
+                SET state = ?, updated_at = ?
+                WHERE exchange_name = ? AND order_id = ?
+            """, (state, now, exchange_name, str(order_id)))
+            connection.commit()
+            return cursor.rowcount == 1
+
+    def get_order_close_operation(self, exchange_name, order_id):
+        with self._lock, closing(self._connect()) as connection:
+            row = connection.execute("""
+                SELECT * FROM bridge_order_close_operations
+                WHERE exchange_name = ? AND order_id = ?
+            """, (exchange_name, str(order_id))).fetchone()
+        if row is None:
+            return None
+        return {
+            "exchange_name": row["exchange_name"],
+            "order_id": row["order_id"],
+            "command_id": row["command_id"],
+            "source": row["source"],
+            "state": row["state"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
 
     @staticmethod
     def _row_to_dict(row):
