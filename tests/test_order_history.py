@@ -373,6 +373,29 @@ class OrderHistoryTests(unittest.TestCase):
         self.assertEqual(store.updated, [])
         self.assertEqual(result["transaction_count"], 1)
 
+    def test_fast_transaction_check_does_not_regress_other_terminal_outcome(self):
+        class CloseStore:
+            def __init__(self):
+                self.updated = []
+
+            def get_order_close_operation(self, exchange_name, order_id):
+                return {"state": "resolved_other"}
+
+            def update_order_close_state(self, exchange_name, order_id, state):
+                self.updated.append((exchange_name, order_id, state))
+                return False
+
+        store = CloseStore()
+        with patch.object(server, "orders_state", self.empty_state()), \
+             patch.object(server, "bridge_command_store", store):
+            result = server.process_order_transactions(
+                "101", [], open_order_absent=True
+            )
+
+        self.assertFalse(result["close_confirmed"])
+        self.assertEqual(store.updated, [])
+        self.assertEqual(server.orders_state["closed"], [])
+
     def test_open_order_contains_exchange_name_and_exchange_qualified_key(self):
         state = self.empty_state()
         state["initialized"] = False
