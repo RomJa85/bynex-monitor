@@ -183,6 +183,32 @@ class BridgeCommandChannelTests(unittest.TestCase):
             [second["operation"]["command_id"]],
         )
 
+    def test_existing_auth_preflight_failure_is_reconciled_to_rejected(self):
+        operation = self.store.enqueue_order_cancel("Bynex", "123", "manual")
+        command_id = operation["operation"]["command_id"]
+        self.store.apply_result(
+            command_id, "failed", error="auth_token_unavailable"
+        )
+
+        # Simulate a row written by the previous implementation, which stored
+        # this known preflight failure as uncertain.
+        connection = sqlite3.connect(self.database)
+        try:
+            connection.execute("""
+                UPDATE bridge_order_close_operations
+                SET state = 'uncertain'
+                WHERE exchange_name = 'Bynex' AND order_id = '123'
+            """)
+            connection.commit()
+        finally:
+            connection.close()
+
+        recovered = self.store.get_order_close_operation("Bynex", "123")
+        self.assertEqual(recovered["state"], "rejected")
+        retry = self.store.enqueue_order_cancel("Bynex", "123", "manual")
+        self.assertTrue(retry["created"])
+        self.assertNotEqual(retry["operation"]["command_id"], command_id)
+
     def test_transport_failure_after_command_start_remains_uncertain_and_deduplicated(self):
         first = self.store.enqueue_order_cancel("Bynex", "123", "manual")
         command_id = first["operation"]["command_id"]
