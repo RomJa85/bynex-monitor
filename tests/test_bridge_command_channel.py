@@ -20,7 +20,7 @@ class BridgeCommandChannelTests(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
-    def test_only_diagnostics_ping_can_be_queued(self):
+    def test_diagnostics_ping_and_order_cancel_are_explicitly_allowed(self):
         command = self.store.enqueue()
         self.assertEqual(command["command_type"], "diagnostics.ping")
         self.assertEqual(command["status"], "queued")
@@ -29,6 +29,49 @@ class BridgeCommandChannelTests(unittest.TestCase):
             self.store.enqueue("orders.cancel", {"order_id": "123"})
         with self.assertRaises(ValueError):
             self.store.enqueue("diagnostics.ping", {"unexpected": True})
+
+    def test_order_cancel_is_deduplicated_by_exchange_and_order_id(self):
+        first = self.store.enqueue_order_cancel("Bynex", "5852669117", "manual")
+        second = self.store.enqueue_order_cancel("Bynex", "5852669117", "monitor_event")
+
+        self.assertTrue(first["created"])
+        self.assertFalse(second["created"])
+        self.assertEqual(
+            first["operation"]["command_id"],
+            second["operation"]["command_id"],
+        )
+        self.assertEqual(first["command"]["command_type"], "orders.cancel")
+        self.assertEqual(first["command"]["params"], {
+            "exchange_name": "Bynex",
+            "order_id": "5852669117",
+            "source": "manual",
+        })
+        self.assertEqual(len(self.store.pending()), 1)
+
+    def test_unresolved_order_cancel_remains_deduplicated(self):
+        first = self.store.enqueue_order_cancel("Bynex", "5852669117", "manual")
+        self.store.update_order_close_state("Bynex", "5852669117", "uncertain")
+        second = self.store.enqueue_order_cancel("Bynex", "5852669117", "monitor_event")
+
+        self.assertFalse(second["created"])
+        self.assertEqual(second["operation"]["state"], "uncertain")
+        self.assertEqual(first["operation"]["command_id"], second["operation"]["command_id"])
+        self.assertEqual(self.store.pending(), [first["command"]])
+
+    def test_order_cancel_validates_exchange_order_and_source(self):
+        with self.assertRaises(ValueError):
+            self.store.enqueue_order_cancel("Other", "123", "manual")
+        with self.assertRaises(ValueError):
+            self.store.enqueue_order_cancel("Bynex", "abc", "manual")
+        with self.assertRaises(ValueError):
+            self.store.enqueue_order_cancel("Bynex", "123", "unknown")
+
+    def test_order_close_state_can_be_confirmed_and_read(self):
+        self.store.enqueue_order_cancel("Bynex", "123", "manual")
+        self.assertTrue(self.store.update_order_close_state("Bynex", "123", "confirmed"))
+        operation = self.store.get_order_close_operation("Bynex", "123")
+        self.assertEqual(operation["state"], "confirmed")
+        self.assertFalse(self.store.update_order_close_state("Bynex", "missing", "confirmed"))
 
     def test_command_lifecycle_is_persisted(self):
         command = self.store.enqueue()
