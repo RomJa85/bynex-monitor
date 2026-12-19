@@ -150,9 +150,19 @@ async function cacheCommandResult(commandId, result) {
 
 
 async function executeBridgeCommandOnce(command) {
+    const validCancel = command?.command_type === "orders.cancel" &&
+        command.params && typeof command.params === "object" &&
+        command.params.exchange_name === "Bynex" &&
+        typeof command.params.order_id === "string" &&
+        /^\\d{1,80}$/.test(command.params.order_id) &&
+        ["manual", "monitor_event"].includes(command.params.source);
     if (!command || typeof command.command_id !== "string" ||
         command.command_id.length === 0 || command.command_id.length > 128 ||
-        command.command_type !== "diagnostics.ping" || !Number.isInteger(command.seq)) {
+        !["diagnostics.ping", "orders.cancel"].includes(command.command_type) ||
+        (command.command_type === "orders.cancel" && !validCancel) ||
+        (command.command_type === "diagnostics.ping" &&
+            command.params && Object.keys(command.params).length !== 0) ||
+        !Number.isInteger(command.seq)) {
         return;
     }
 
@@ -180,13 +190,26 @@ async function executeBridgeCommandOnce(command) {
     }
 
     const markerKey = "bridgeCommandInFlight:" + command.command_id;
+    const previousMarker = await chrome.storage.local.get({ [markerKey]: null });
+    if (command.command_type === "orders.cancel" && previousMarker[markerKey]) {
+        // A cancel may have reached BYNEX before the worker stopped. Never
+        // repeat DELETE when its outcome was not durably recorded.
+        result = {
+            command_id: command.command_id,
+            status: "failed",
+            completed_at: new Date().toISOString(),
+            error: "execution_outcome_unknown"
+        };
+        await cacheCommandResult(command.command_id, result);
+        await sendCommandSocketMessage("result", result);
+        return;
+    }
 
-    // Маркер нужен для диагностики восстановления после перезапуска SW.
-    // Сам по себе он не блокирует повторную доставку: content script
-    // должен иметь возможность вернуть уже выполняющийся результат.
+    // This durable marker is written before the command reaches the wallet tab.
     await chrome.storage.local.set({
         [markerKey]: {
             command_id: command.command_id,
+            command_type: command.command_type,
             seq: command.seq,
             started_at: new Date().toISOString()
         }
