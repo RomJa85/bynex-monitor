@@ -2886,9 +2886,18 @@ function orderFormat(value) {
     return Number.isFinite(number) ? number.toLocaleString("ru-RU", { maximumFractionDigits: 10 }) : "—";
 }
 function orderVolumeFormat(value, pair) {
-    const number = Number(value);
+    const raw = String(value ?? "").trim();
+    const number = Number(raw);
     if (!Number.isFinite(number)) return "—";
     const baseCurrency = String(pair || "").split("-")[0].toUpperCase();
+    if (baseCurrency === "BTC") {
+        const match = raw.match(/^(-?)(\\d+)(?:\\.(\\d+))?$/);
+        if (match) {
+            const integer = match[2].replace(/\\B(?=(\\d{3})+(?!\\d))/g, "\\u00a0");
+            return match[1] + integer + (match[3] ? "," + match[3] : "");
+        }
+        return raw.replace(".", ",");
+    }
     const precision = { ETH: 4, LTC: 3, SOL: 3, USD: 2, USDT: 2, BYN: 2 };
     const digits = precision[baseCurrency];
     return number.toLocaleString("ru-RU", digits == null
