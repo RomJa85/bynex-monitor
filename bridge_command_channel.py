@@ -390,7 +390,13 @@ class BridgeCommandStore:
                 status, result_json, error_value, now, now, command_id
             ))
             if cursor.rowcount == 1:
-                operation_state = "awaiting_verification" if status == "succeeded" else "uncertain"
+                operation_state = "uncertain"
+                if status == "succeeded":
+                    result_data = result if isinstance(result, dict) else {}
+                    operation_state = (
+                        "uncertain" if result_data.get("outcome") == "uncertain"
+                        else "awaiting_verification"
+                    )
                 connection.execute("""
                     UPDATE bridge_order_close_operations
                     SET state = ?, updated_at = ?
