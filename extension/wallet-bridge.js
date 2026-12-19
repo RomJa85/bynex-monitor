@@ -465,6 +465,154 @@
         };
     }
 
+    const ORDER_HISTORY_CATEGORIES = ["canceled", "partlyCompleted", "completed"];
+    const ORDER_HISTORY_CURSOR_KEY = "bynex_monitor_order_history_cursor_v1";
+    const ORDER_HISTORY_INITIAL_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+    const ORDER_HISTORY_OVERLAP_MS = 5 * 60 * 1000;
+    const ORDER_HISTORY_PAGE_SIZE = 10;
+    const ORDER_HISTORY_MAX_PAGES = 100;
+
+    function extractOrderHistoryList(payload, depth = 0) {
+        if (depth > 6) return null;
+        if (Array.isArray(payload)) {
+            if (payload.length === 0) return payload;
+            if (payload.some(item =>
+                item && typeof item === "object" &&
+                item.order && typeof item.order === "object" &&
+                item.order.id != null
+            )) return payload;
+            return null;
+        }
+        if (!payload || typeof payload !== "object") return null;
+        for (const key of [
+            "deals", "orders", "items", "content", "list",
+            "rows", "records", "result", "data"
+        ]) {
+            if (Object.prototype.hasOwnProperty.call(payload, key)) {
+                const found = extractOrderHistoryList(payload[key], depth + 1);
+                if (found !== null) return found;
+            }
+        }
+        return null;
+    }
+
+    async function fetchOrderHistoryCategory(token, category, from, to, activeInstance) {
+        const records = [];
+        let completed = false;
+
+        for (let page = 1; page <= ORDER_HISTORY_MAX_PAGES; page += 1) {
+            if (instance !== activeInstance || activeInstance.stopped) {
+                throw new Error("Bridge остановлен во время загрузки истории ордеров");
+            }
+            const url = "https://bynex.io/trading/ru/api/deals/null/" +
+                from + "/" + to + "/" + page + "/" + ORDER_HISTORY_PAGE_SIZE +
+                "/list/" + category + ",trading";
+            const response = await fetch(url, {
+                method: "GET",
+                headers: {
+                    "Accept": "application/json, text/plain, */*",
+                    "Authorization": "Bearer " + token
+                },
+                referrer: "https://bynex.io/trading/ru/wallets",
+                mode: "cors",
+                credentials: "include",
+                cache: "no-store"
+            });
+            if (!response.ok) {
+                throw new Error("История ордеров " + category + ": HTTP " + response.status);
+            }
+            const payload = await response.json();
+            const pageRecords = extractOrderHistoryList(payload);
+            if (pageRecords === null) {
+                throw new Error("Не удалось распознать формат истории ордеров " + category);
+            }
+            records.push(...pageRecords);
+            if (pageRecords.length < ORDER_HISTORY_PAGE_SIZE) {
+                completed = true;
+                break;
+            }
+        }
+
+        if (!completed) {
+            throw new Error(
+                "Достигнут предел страниц истории ордеров " + category +
+                "; курсор не обновлён"
+            );
+        }
+        return records;
+    }
+
+    async function uploadOrderHistory(category, records, activeInstance) {
+        for (let offset = 0; offset < records.length; offset += 500) {
+            if (instance !== activeInstance || activeInstance.stopped) {
+                throw new Error("Bridge остановлен до передачи истории ордеров");
+            }
+            const batch = records.slice(offset, offset + 500);
+            const response = await localApi("/api/orders/history", {
+                exchange_name: "Bynex",
+                category,
+                records: batch
+            });
+            if (!response.ok || response.body?.ok !== true) {
+                throw new Error(
+                    response.error || response.body?.error ||
+                    "Сервер не подтвердил импорт истории " + category
+                );
+            }
+        }
+    }
+
+    async function syncOrderHistory(token, activeInstance, options = {}) {
+        if (activeInstance.orderHistorySyncing) return false;
+        activeInstance.orderHistorySyncing = true;
+        const now = Date.now();
+        const targetOrderId = options.orderId == null ? null : String(options.orderId);
+
+        try {
+            const stored = await chrome.storage.local.get({
+                [ORDER_HISTORY_CURSOR_KEY]: {}
+            });
+            const cursors = stored[ORDER_HISTORY_CURSOR_KEY] &&
+                typeof stored[ORDER_HISTORY_CURSOR_KEY] === "object"
+                ? { ...stored[ORDER_HISTORY_CURSOR_KEY] } : {};
+
+            for (const category of ORDER_HISTORY_CATEGORIES) {
+                const cursor = Number(cursors[category]);
+                const from = targetOrderId
+                    ? now - ORDER_HISTORY_INITIAL_WINDOW_MS
+                    : Math.max(
+                        now - ORDER_HISTORY_INITIAL_WINDOW_MS,
+                        (Number.isFinite(cursor) && cursor > 0 ? cursor : now - ORDER_HISTORY_INITIAL_WINDOW_MS) -
+                            ORDER_HISTORY_OVERLAP_MS
+                    );
+                const records = await fetchOrderHistoryCategory(
+                    token, category, from, now, activeInstance
+                );
+                const selected = targetOrderId
+                    ? records.filter(item =>
+                        String(item?.order?.id ?? "") === targetOrderId
+                    )
+                    : records;
+
+                if (selected.length > 0) {
+                    await uploadOrderHistory(category, selected, activeInstance);
+                }
+
+                // Targeted verification must never move the background cursor.
+                if (!targetOrderId) cursors[category] = now;
+            }
+
+            if (!targetOrderId && instance === activeInstance && !activeInstance.stopped) {
+                await chrome.storage.local.set({
+                    [ORDER_HISTORY_CURSOR_KEY]: cursors
+                });
+            }
+            return true;
+        } finally {
+            activeInstance.orderHistorySyncing = false;
+        }
+    }
+
     async function sendOrderTransactions(orderId, token, endpoint) {
         const response = await fetch(
             "https://bynex.io/trading/ru/api/order/transactions/" + encodeURIComponent(orderId),
@@ -515,7 +663,11 @@
 
     async function pollOrders() {
         const activeInstance = instance;
-        if (!activeInstance || activeInstance.stopped || !activeInstance.apiUrl || activeInstance.ordersPolling) return;
+        if (!activeInstance || activeInstance.stopped || !activeInstance.apiUrl) return;
+        if (activeInstance.ordersPolling) {
+            activeInstance.ordersPollPending = true;
+            return;
+        }
         const pollStartedAt = Date.now();
         const previousPollAt = activeInstance.lastOrdersPollAt;
         const actualIntervalMs = previousPollAt === null ? null : pollStartedAt - previousPollAt;
@@ -591,6 +743,13 @@
                     bridgeLogger.warn("Итоговая проверка ордера " + orderId + " отложена:", error.message);
                 }
             }
+
+            try {
+                await syncOrderHistory(token, activeInstance);
+            } catch (historyError) {
+                bridgeLogger.warn("История ордеров: синхронизация отложена:", historyError.message);
+            }
+
             const durationMs = Date.now() - pollStartedAt;
             log(
                 "Мониторинг ордеров: проверка завершена;",
@@ -610,6 +769,11 @@
             );
         } finally {
             activeInstance.ordersPolling = false;
+            if (activeInstance.ordersPollPending &&
+                instance === activeInstance && !activeInstance.stopped) {
+                activeInstance.ordersPollPending = false;
+                setTimeout(pollOrders, 0);
+            }
         }
     }
 
@@ -695,6 +859,8 @@
             extendedBalancesTimer: null,
             ordersTimer: null,
             ordersPolling: false,
+            ordersPollPending: false,
+            orderHistorySyncing: false,
             lastOrdersPollAt: null,
             connectionHeartbeatTimer: null
         };
