@@ -2988,7 +2988,7 @@ function renderOrders(data) {
             const actionCell = document.createElement("td");
             if (!order._closed) {
                 const closeOperation = order.close_operation;
-                if (closeOperation) {
+                if (closeOperation && closeOperation.state !== "rejected") {
                     const operationStateLabels = {
                         queued: "Запрос в очереди",
                         running: "Отправка запроса",
