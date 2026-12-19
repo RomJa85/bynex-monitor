@@ -271,10 +271,26 @@ class BridgeCommandStore:
             connection.commit()
             return cursor.rowcount == 1
 
+    def _reconcile_pre_delete_rejections(self, connection):
+        errors = sorted(PRE_DELETE_REJECTION_ERRORS)
+        placeholders = ", ".join("?" for _ in errors)
+        connection.execute(f"""
+            UPDATE bridge_order_close_operations
+            SET state = 'rejected', updated_at = ?
+            WHERE state = 'uncertain'
+              AND command_id IN (
+                  SELECT command_id FROM bridge_commands
+                  WHERE command_type = 'orders.cancel'
+                    AND status = 'failed'
+                    AND error IN ({placeholders})
+              )
+        """, (utc_now(), *errors))
+
     def list_order_close_operations(self):
         # Expire stale queued/running commands even while the Bridge is offline.
         self.pending(after_seq=0, limit=1)
         with self._lock, closing(self._connect()) as connection:
+            self._reconcile_pre_delete_rejections(connection)
             rows = connection.execute("""
                 SELECT * FROM bridge_order_close_operations
                 ORDER BY updated_at DESC
@@ -293,6 +309,7 @@ class BridgeCommandStore:
         # Keep operation status accurate for API callers when no Bridge socket is connected.
         self.pending(after_seq=0, limit=1)
         with self._lock, closing(self._connect()) as connection:
+            self._reconcile_pre_delete_rejections(connection)
             row = connection.execute("""
                 SELECT * FROM bridge_order_close_operations
                 WHERE exchange_name = ? AND order_id = ?
