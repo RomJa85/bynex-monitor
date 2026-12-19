@@ -694,6 +694,20 @@ function createRealServiceWorkerCommand(commandId, seq = 1) {
     };
 }
 
+function createCancelCommand(commandId, seq = 1) {
+    return {
+        command_id: commandId,
+        command_type: 'orders.cancel',
+        seq,
+        params: {
+            exchange_name: 'Bynex',
+            order_id: '5852669117',
+            source: 'manual',
+        },
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+    };
+}
+
 async function waitForCondition(predicate, description) {
     for (let i = 0; i < 100; i += 1) {
         if (predicate()) return;
@@ -702,6 +716,50 @@ async function waitForCondition(predicate, description) {
 
     assert.fail(`Timed out waiting for: ${description}`);
 }
+
+test('service worker does not repeat DELETE after an interrupted cancel execution', async () => {
+    const command = createCancelCommand('sw-cancel-restart-001');
+    const markerKey = `bridgeCommandInFlight:${command.command_id}`;
+    const storageState = {
+        enabled: true,
+        apiUrl: 'http://127.0.0.1:8000/api/wallet-balance',
+        [markerKey]: {
+            command_id: command.command_id,
+            command_type: 'orders.cancel',
+            seq: command.seq,
+            started_at: new Date().toISOString(),
+        },
+    };
+    let tabDeliveries = 0;
+    const harness = createServiceWorkerRuntimeHarness({
+        storageState,
+        sendTabMessage: async () => {
+            tabDeliveries += 1;
+            return { ok: true, result: {} };
+        },
+    });
+    const socket = await harness.start();
+
+    await socket.receive('command', command);
+    await waitForCondition(
+        () => !!storageState.bridgeCommandResults?.[command.command_id],
+        'uncertain cancel result to be cached'
+    );
+
+    const result = storageState.bridgeCommandResults[command.command_id].result;
+    assert.equal(tabDeliveries, 0);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.error, 'execution_outcome_unknown');
+    assert.ok(storageState[markerKey]);
+
+    await socket.receive('server_ack', {
+        command_id: command.command_id,
+        stored: true,
+    });
+    assert.equal(storageState[markerKey], undefined);
+    assert.equal(storageState.bridgeCommandResults[command.command_id], undefined);
+    harness.dispose();
+});
 
 test('real service worker deduplicates parallel WebSocket commands', async () => {
     const response = createDeferred();
