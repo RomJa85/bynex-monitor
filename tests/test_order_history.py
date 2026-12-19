@@ -75,7 +75,7 @@ class OrderHistoryTests(unittest.TestCase):
         self.assertTrue(result["notification_sent"])
         retry.assert_not_called()
 
-    def test_partly_completed_uses_its_history_category(self):
+    def test_historical_partly_completed_order_is_not_notified(self):
         with patch.object(server, "orders_state", self.empty_state()), \
              patch.object(server, "persist_orders_state"), \
              patch.object(server, "retry_order_notifications") as retry:
@@ -85,8 +85,8 @@ class OrderHistoryTests(unittest.TestCase):
 
         self.assertEqual(result["history_category"], "partlyCompleted")
         self.assertEqual(result["final_status"], "Частично исполнен, остаток закрыт")
-        self.assertFalse(result["notification_sent"])
-        retry.assert_called_once()
+        self.assertTrue(result["notification_sent"])
+        retry.assert_not_called()
 
     def test_completed_uses_completed_category(self):
         result, _ = self.apply(self.make_record(executed="2"), "completed")
