@@ -189,6 +189,32 @@ class BridgeCommandChannelTests(unittest.TestCase):
             "uncertain",
         )
 
+    def test_late_cancel_result_after_expiry_is_saved_for_ack(self):
+        operation = self.store.enqueue_order_cancel("Bynex", "123", "manual")
+        command_id = operation["operation"]["command_id"]
+        connection = sqlite3.connect(self.database)
+        try:
+            connection.execute(
+                "UPDATE bridge_commands SET expires_at = 0 WHERE command_id = ?",
+                (command_id,),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        self.store.pending()
+        saved = self.store.apply_result(
+            command_id, "succeeded",
+            result={"outcome": "request_sent", "delete_http_status": 202},
+        )
+
+        self.assertTrue(saved)
+        self.assertEqual(self.store.get(command_id)["status"], "expired")
+        self.assertEqual(
+            self.store.get_order_close_operation("Bynex", "123")["state"],
+            "awaiting_verification",
+        )
+
     def test_expired_running_command_is_not_pending(self):
         command = self.store.enqueue(ttl_seconds=5)
         command_id = command["command_id"]
