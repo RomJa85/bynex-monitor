@@ -1,4 +1,5 @@
 import unittest
+from decimal import Decimal
 from unittest.mock import patch
 
 import server
@@ -56,7 +57,7 @@ class OrderHistoryTests(unittest.TestCase):
         self.assertEqual(result["exchange_name"], "Bynex")
         self.assertEqual(result["history_category"], "canceled")
         self.assertEqual(result["final_status"], "Отменён без исполнения")
-        self.assertEqual(result["executed_amount"], "0")
+        self.assertEqual(Decimal(result["executed_amount"]), Decimal("0"))
         self.assertTrue(result["notification_sent"])
         self.assertEqual(len(state["history_records"]), 1)
 
