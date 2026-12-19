@@ -81,6 +81,7 @@ DEFAULT_CONFIG = {
     "revision": 0,
     "auto_enabled": False,
     "interval": 2,
+    "orders_closed_limit": 50,
     "cards": [
         {
             "id": "1",
@@ -1220,6 +1221,16 @@ def validate_config(candidate):
     if not isinstance(auto_enabled, bool):
         raise ValueError("Некорректное значение автообновления")
 
+    orders_closed_limit = candidate.get("orders_closed_limit", 50)
+    if (
+        isinstance(orders_closed_limit, bool)
+        or not isinstance(orders_closed_limit, (int, float))
+        or not math.isfinite(orders_closed_limit)
+        or int(orders_closed_limit) != orders_closed_limit
+        or not 1 <= int(orders_closed_limit) <= 5000
+    ):
+        raise ValueError("Количество закрытых ордеров должно быть от 1 до 5000")
+
     cards = candidate.get("cards", [])
     if not isinstance(cards, list) or len(cards) > 100:
         raise ValueError("Некорректный список карточек")
@@ -1260,6 +1271,7 @@ def validate_config(candidate):
         "revision": int(candidate.get("revision", 0)),
         "auto_enabled": auto_enabled,
         "interval": int(interval),
+        "orders_closed_limit": int(orders_closed_limit),
         "cards": cleaned_cards,
     }
 

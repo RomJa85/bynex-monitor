@@ -770,7 +770,7 @@ input[type="checkbox"] {
 .orders-toolbar label { display: flex; align-items: center; gap: 7px; color: #aab6c5; font-size: 12px; }
 .orders-toolbar select { min-height: 34px; padding: 5px 8px; border: 1px solid #40536a; border-radius: 6px; background: #202e3e; color: #e8edf5; }
 .orders-table-wrap { width: 100%; overflow-x: auto; border: 1px solid #35465b; border-radius: 8px; }
-.orders-table { width: 100%; min-width: 850px; border-collapse: collapse; font-size: 12px; }
+.orders-table { width: 100%; min-width: 1080px; border-collapse: collapse; font-size: 12px; }
 .orders-table th, .orders-table td { padding: 10px 9px; border-bottom: 1px solid #2b394b; text-align: left; white-space: nowrap; }
 .orders-table th { color: #aab6c5; background: #202e3e; font-weight: 600; }
 .orders-sort-button { padding: 0; border: 0; border-radius: 0; background: transparent; color: inherit; font: inherit; text-align: inherit; }
@@ -938,6 +938,9 @@ input[type="checkbox"] {
                     <option value="all">Все</option><option value="open">Открытые</option><option value="closed">Закрытые</option>
                 </select>
             </label>
+            <label>Закрытых ордеров
+                <input type="number" id="ordersClosedLimit" value="50" min="1" max="5000" step="1" aria-label="Максимальное количество отображаемых закрытых ордеров">
+            </label>
         </div>
         <div class="orders-table-wrap">
             <table class="orders-table">
@@ -945,6 +948,8 @@ input[type="checkbox"] {
                     <th scope="col"><button type="button" class="orders-sort-button" data-sort-key="pair">Пара</button></th>
                     <th scope="col"><button type="button" class="orders-sort-button" data-sort-key="side">Тип</button></th>
                     <th scope="col" class="numeric"><button type="button" class="orders-sort-button" data-sort-key="price">Цена</button></th>
+                    <th scope="col" class="numeric">Лучшая цена</th>
+                    <th scope="col" class="numeric">Объём до моего ордера</th>
                     <th scope="col" class="numeric"><button type="button" class="orders-sort-button" data-sort-key="amount">Объём</button></th>
                     <th scope="col" class="numeric"><button type="button" class="orders-sort-button" data-sort-key="executed_amount">Исполнено</button></th>
                     <th scope="col" class="numeric"><button type="button" class="orders-sort-button" data-sort-key="remaining_amount">Остаток</button></th>
@@ -953,7 +958,7 @@ input[type="checkbox"] {
                     <th scope="col"><button type="button" class="orders-sort-button" data-sort-key="date">Дата</button></th>
                     <th scope="col">Действие</th>
                 </tr></thead>
-                <tbody id="ordersTableBody"><tr><td colspan="10" class="orders-empty">Ожидание данных от BYNEX</td></tr></tbody>
+                <tbody id="ordersTableBody"><tr><td colspan="12" class="orders-empty">Ожидание данных от BYNEX</td></tr></tbody>
             </table>
         </div>
         <div id="ordersMeta" class="orders-meta">Ожидание первого снимка открытых ордеров</div>
@@ -2406,6 +2411,7 @@ function buildCurrentConfig() {
         revision: configRevision,
         auto_enabled: autoCheckbox.checked,
         interval: Number(intervalInput.value),
+        orders_closed_limit: Number(document.getElementById("ordersClosedLimit")?.value ?? 50),
         cards,
         arbitrage: {
             enabled: Boolean(document.getElementById("autoArbitrage")?.checked),
@@ -2460,6 +2466,12 @@ function applyServerConfig(config) {
         intervalInput.value = Number.isFinite(interval) && interval >= 1 && interval <= 3600
             ? interval
             : 2;
+
+        const ordersClosedLimit = Number(config.orders_closed_limit);
+        document.getElementById("ordersClosedLimit").value =
+            Number.isInteger(ordersClosedLimit) && ordersClosedLimit >= 1 && ordersClosedLimit <= 5000
+                ? ordersClosedLimit
+                : 50;
 
         // Восстанавливаем настройки арбитража с сервера
         const arb = config.arbitrage || {};
@@ -2848,7 +2860,13 @@ async function pollWalletAssets() {
 const ordersTableBody = document.getElementById("ordersTableBody");
 const ordersPairFilter = document.getElementById("ordersPairFilter");
 const ordersStatusFilter = document.getElementById("ordersStatusFilter");
+const ordersClosedLimitInput = document.getElementById("ordersClosedLimit");
 const ordersMeta = document.getElementById("ordersMeta");
+const DEFAULT_ORDERS_CLOSED_LIMIT = 50;
+const ORDER_BOOK_METRICS_CACHE_MS = 4500;
+const orderBookMetricsCache = new Map();
+const orderBookMetricsInFlight = new Map();
+let ordersRenderVersion = 0;
 const ordersSortButtons = Array.from(document.querySelectorAll(".orders-sort-button"));
 const ORDERS_STATUS_FILTER_STORAGE_KEY = "bynexMonitor.ordersStatusFilter.v1";
 let latestOrdersSnapshot = { open: [], closed: [], pending_count: 0, updated_at: null };
@@ -2867,10 +2885,106 @@ function orderFormat(value) {
     const number = Number(value);
     return Number.isFinite(number) ? number.toLocaleString("ru-RU", { maximumFractionDigits: 10 }) : "—";
 }
+function orderVolumeFormat(value, pair) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return "—";
+    const baseCurrency = String(pair || "").split("-")[0].toUpperCase();
+    const precision = { ETH: 4, LTC: 3, SOL: 3, USD: 2, USDT: 2, BYN: 2 };
+    const digits = precision[baseCurrency];
+    return number.toLocaleString("ru-RU", digits == null
+        ? { minimumFractionDigits: 0, maximumFractionDigits: 20 }
+        : { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
 function orderDate(value) {
     if (!value) return "—";
     const date = new Date(value);
     return Number.isFinite(date.getTime()) ? date.toLocaleString("ru-RU") : "—";
+}
+function orderBookSide(order) {
+    const side = String(order?.side || "").toLowerCase();
+    if (side.includes("покуп") || side.includes("buy")) return "bid";
+    if (side.includes("прод") || side.includes("sell")) return "ask";
+    return null;
+}
+async function getOrderBookForMetrics(pair) {
+    const now = Date.now();
+    const cached = orderBookMetricsCache.get(pair);
+    if (cached && now - cached.updatedAt < ORDER_BOOK_METRICS_CACHE_MS) {
+        return cached.book;
+    }
+    if (orderBookMetricsInFlight.has(pair)) {
+        return orderBookMetricsInFlight.get(pair);
+    }
+    const request = fetchOrderBookData(pair).then(book => {
+        orderBookMetricsCache.set(pair, { book, updatedAt: Date.now() });
+        return book;
+    }).finally(() => {
+        if (orderBookMetricsInFlight.get(pair) === request) {
+            orderBookMetricsInFlight.delete(pair);
+        }
+    });
+    orderBookMetricsInFlight.set(pair, request);
+    return request;
+}
+function calculateOrderQueueMetrics(order, book) {
+    const side = orderBookSide(order);
+    const orderPrice = Number(order?.price);
+    if (!side || !Number.isFinite(orderPrice)) return null;
+    const levels = ((side === "bid" ? book?.bids : book?.asks) || [])
+        .map(level => ({ price: Number(level.price), volume: Number(level.volume) }))
+        .filter(level => Number.isFinite(level.price) && Number.isFinite(level.volume) && level.volume > 0);
+    if (!levels.length) return null;
+    const bestPrice = side === "bid"
+        ? Math.max(...levels.map(level => level.price))
+        : Math.min(...levels.map(level => level.price));
+    const volumeAhead = levels.reduce((sum, level) => {
+        const betterPrice = side === "bid"
+            ? level.price > orderPrice
+            : level.price < orderPrice;
+        return sum + (betterPrice ? level.volume : 0);
+    }, 0);
+    return { bestPrice, volumeAhead };
+}
+async function updateOrderBookMetricsForRows(renderVersion) {
+    const rows = Array.from(ordersTableBody.querySelectorAll("tr[data-order-pair]"));
+    const rowsByPair = new Map();
+    rows.forEach(row => {
+        const pair = row.dataset.orderPair;
+        if (!rowsByPair.has(pair)) rowsByPair.set(pair, []);
+        rowsByPair.get(pair).push(row);
+    });
+    await Promise.all(Array.from(rowsByPair.entries()).map(async ([pair, pairRows]) => {
+        try {
+            const book = await getOrderBookForMetrics(pair);
+            if (renderVersion !== ordersRenderVersion) return;
+            pairRows.forEach(row => {
+                if (!row.isConnected) return;
+                const order = {
+                    side: row.dataset.orderSide,
+                    price: row.dataset.orderPrice
+                };
+                const metrics = calculateOrderQueueMetrics(order, book);
+                const bestCell = row.querySelector(".order-best-price");
+                const aheadCell = row.querySelector(".order-volume-ahead");
+                if (!metrics) {
+                    bestCell.textContent = "—";
+                    aheadCell.textContent = "—";
+                    return;
+                }
+                bestCell.textContent = orderFormat(metrics.bestPrice);
+                aheadCell.textContent = orderVolumeFormat(metrics.volumeAhead, pair);
+            });
+        } catch (error) {
+            if (renderVersion !== ordersRenderVersion) return;
+            pairRows.forEach(row => {
+                const bestCell = row.querySelector(".order-best-price");
+                const aheadCell = row.querySelector(".order-volume-ahead");
+                if (bestCell) bestCell.textContent = "—";
+                if (aheadCell) aheadCell.textContent = "—";
+            });
+            console.warn("BYNEX order queue metrics " + pair + ":", error);
+        }
+    }));
 }
 function orderStatusClass(order, isClosed) {
     if (!isClosed && order.state === "partially_filled_open") return "partial";
@@ -2947,10 +3061,24 @@ function renderOrders(data) {
     updateOrdersPairOptions(allOrders);
     const pairFilter = ordersPairFilter.value;
     const statusFilter = ordersStatusFilter.value;
-    const filtered = allOrders.filter(order =>
-        (pairFilter === "all" || order.pair === pairFilter) &&
-        (statusFilter === "all" || (statusFilter === "open" ? !order._closed : order._closed))
+    const pairFiltered = allOrders.filter(order =>
+        pairFilter === "all" || order.pair === pairFilter
     );
+    const openFiltered = pairFiltered.filter(order =>
+        !order._closed && (statusFilter === "all" || statusFilter === "open")
+    );
+    const closedFiltered = pairFiltered
+        .filter(order => order._closed && (statusFilter === "all" || statusFilter === "closed"))
+        .sort((a, b) => {
+            const aDate = new Date(a.closed_at || 0).getTime() || 0;
+            const bDate = new Date(b.closed_at || 0).getTime() || 0;
+            return bDate - aDate;
+        });
+    const configuredLimit = Number(ordersClosedLimitInput.value);
+    const closedLimit = Number.isInteger(configuredLimit) && configuredLimit >= 1 && configuredLimit <= 5000
+        ? configuredLimit
+        : DEFAULT_ORDERS_CLOSED_LIMIT;
+    const filtered = [...openFiltered, ...closedFiltered.slice(0, closedLimit)];
     filtered.sort((a, b) => compareOrders(a, b, ordersSort.key, ordersSort.direction));
     updateOrdersSortIndicators();
 
@@ -2958,18 +3086,40 @@ function renderOrders(data) {
     if (filtered.length === 0) {
         const row = document.createElement("tr");
         const cell = document.createElement("td");
-        cell.colSpan = 10; cell.className = "orders-empty";
+        cell.colSpan = 12; cell.className = "orders-empty";
         cell.textContent = data?.initialized ? "Нет ордеров, соответствующих фильтрам" : "Ожидание первого снимка открытых ордеров";
         row.append(cell); ordersTableBody.append(row);
     } else {
         filtered.forEach(order => {
             const row = document.createElement("tr");
+            row.dataset.orderPair = String(order.pair || "");
+            row.dataset.orderSide = String(order.side || "");
+            row.dataset.orderPrice = String(order.price ?? "");
             const percent = Math.max(0, Math.min(100, Number(order.execution_percent) || 0));
-            const values = [order.pair || "—", order.side || "—", orderFormat(order.price), orderFormat(order.amount),
-                orderFormat(order.executed_amount), orderFormat(order._closed ? order.remaining_amount : order.rest)];
-            values.forEach((value, index) => {
-                const cell = document.createElement("td"); cell.textContent = value;
-                if (index >= 2) cell.className = "numeric";
+            const identityCellValues = [order.pair || "—", order.side || "—", orderFormat(order.price)];
+            identityCellValues.forEach((value, index) => {
+                const cell = document.createElement("td");
+                cell.textContent = value;
+                if (index === 2) cell.className = "numeric";
+                row.append(cell);
+            });
+            const bestPriceCell = document.createElement("td");
+            bestPriceCell.className = "numeric order-best-price";
+            bestPriceCell.textContent = "…";
+            row.append(bestPriceCell);
+            const volumeAheadCell = document.createElement("td");
+            volumeAheadCell.className = "numeric order-volume-ahead";
+            volumeAheadCell.textContent = "…";
+            row.append(volumeAheadCell);
+            const volumeValues = [
+                orderVolumeFormat(order.amount, order.pair),
+                orderVolumeFormat(order.executed_amount, order.pair),
+                orderVolumeFormat(order._closed ? order.remaining_amount : order.rest, order.pair)
+            ];
+            volumeValues.forEach(value => {
+                const cell = document.createElement("td");
+                cell.className = "numeric";
+                cell.textContent = value;
                 row.append(cell);
             });
             const progressCell = document.createElement("td");
@@ -3018,6 +3168,8 @@ function renderOrders(data) {
             ordersTableBody.append(row);
         });
     }
+    const renderVersion = ++ordersRenderVersion;
+    updateOrderBookMetricsForRows(renderVersion);
     ordersMeta.textContent = "Последнее обновление: " + (data?.updated_at ? orderDate(data.updated_at) : "—") +
         " · Ожидают итоговой проверки: " + (Number(data?.pending_count) || 0);
 }
@@ -3039,6 +3191,13 @@ ordersStatusFilter.addEventListener("change", () => {
     } catch (error) {
         console.warn("Не удалось сохранить фильтр ордеров:", error);
     }
+    renderOrders(latestOrdersSnapshot);
+});
+ordersClosedLimitInput.addEventListener("change", () => {
+    const value = Number(ordersClosedLimitInput.value);
+    const valid = Number.isInteger(value) && value >= 1 && value <= 5000;
+    ordersClosedLimitInput.value = String(valid ? value : DEFAULT_ORDERS_CLOSED_LIMIT);
+    scheduleConfigSave();
     renderOrders(latestOrdersSnapshot);
 });
 async function requestOrderClose(order, button) {
