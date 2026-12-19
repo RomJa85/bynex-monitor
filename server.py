@@ -881,7 +881,10 @@ def process_order_history(exchange_name, category, record):
             orders_state["updated_at"] = now
             result = dict(existing) if existing else None
         else:
-            was_tracked = (storage_key in orders_state["open"] or storage_key in orders_state["pending"])
+            was_tracked = (
+                storage_key in orders_state["open"]
+                or storage_key in orders_state["pending"]
+            )
             current = orders_state["open"].get(storage_key) or orders_state["pending"].get(storage_key) or {}
             order_type = str(source.get("orderType", current.get("order_type", "")))
             side = (
