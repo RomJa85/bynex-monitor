@@ -806,7 +806,10 @@ def retry_order_notifications():
         order_id = str(item.get("id", ""))
         sent = False
         try:
-            sent = send_telegram_message(order_notification_text(item))
+            if telegram_notification_enabled("order_closed"):
+                sent = send_telegram_message(order_notification_text(item))
+            else:
+                sent = True
         finally:
             with lock:
                 orders_notification_inflight.discard(order_id)
@@ -837,7 +840,10 @@ def retry_order_notifications():
         event_key = "progress:" + str(event.get("event_id", ""))
         sent = False
         try:
-            sent = send_telegram_message(progress_notification_text(event))
+            if telegram_notification_enabled("order_progress"):
+                sent = send_telegram_message(progress_notification_text(event))
+            else:
+                sent = True
         finally:
             with lock:
                 orders_notification_inflight.discard(event_key)
@@ -3367,7 +3373,10 @@ class BynexHandler(SimpleHTTPRequestHandler):
                     atomic_write_json(TELEGRAM_NOTIFICATIONS_FILE, candidate)
                     telegram_notification_settings.clear()
                     telegram_notification_settings.update(candidate)
-                discard_disabled_order_notifications()
+                try:
+                    discard_disabled_order_notifications()
+                except Exception as error:
+                    print("Order notification cleanup failed: {}".format(type(error).__name__))
                 if balance_history is not None:
                     try:
                         balance_history.discard_disabled_notifications()
