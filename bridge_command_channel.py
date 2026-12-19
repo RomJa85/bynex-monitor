@@ -326,6 +326,7 @@ class BridgeCommandStore:
                     UPDATE bridge_order_close_operations
                     SET state = 'rejected', updated_at = ?
                     WHERE command_id = ?
+                      AND state NOT IN ('confirmed', 'resolved_other')
                 """, (now, command_id))
             connection.commit()
 
@@ -401,6 +402,7 @@ class BridgeCommandStore:
                     UPDATE bridge_order_close_operations
                     SET state = ?, updated_at = ?
                     WHERE command_id = ?
+                      AND state NOT IN ('confirmed', 'resolved_other')
                 """, (operation_state, now, command_id))
             connection.commit()
             return cursor.rowcount == 1
