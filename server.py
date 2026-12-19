@@ -3350,6 +3350,9 @@ class BynexHandler(SimpleHTTPRequestHandler):
                     atomic_write_json(TELEGRAM_NOTIFICATIONS_FILE, candidate)
                     telegram_notification_settings.clear()
                     telegram_notification_settings.update(candidate)
+                if balance_history is not None:
+                    balance_history.discard_disabled_notifications()
+                with lock:
                     self.send_json(200, dict(telegram_notification_settings))
             except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
                 self.send_json(400, {"error": str(error)})
@@ -3392,7 +3395,7 @@ def main():
     global config, fired_state, monitor_thread, admin_settings
     global orderbook_upstream_semaphore, diagnostic_journal, diagnostic_event_store
     global DIAGNOSTICS_ROLLING, timing_samples, HTTP_DIAGNOSTICS_MAX_ROUTES
-    global EXTENSION_ORIGIN
+    global EXTENSION_ORIGIN, telegram_notification_settings
 
     stop_event.clear()
     wake_event.clear()
@@ -3428,7 +3431,6 @@ def main():
     except ValueError as error:
         print("WARNING: {}. Используются безопасные значения по умолчанию.".format(error))
         admin_settings = DEFAULT_SETTINGS
-    global telegram_notification_settings
     telegram_notification_settings = load_telegram_notification_settings()
     config = validate_config(read_json(CONFIG_FILE, DEFAULT_CONFIG))
     if not os.path.exists(CONFIG_FILE):
