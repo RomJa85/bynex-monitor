@@ -60,11 +60,8 @@ class OrderPlacementRulesTests(unittest.TestCase):
         })
 
     def test_minimum_checked_after_buy_conversion(self):
-        request = normalize_order_request("ETH-USDT", "BUY", "1000.00", "1")
         with self.assertRaisesRegex(ValueError, "Минимальный размер"):
-            prepare_bynex_payload(
-                request, available_base="0", available_quote="1"
-            )
+            normalize_order_request("ETH-USDT", "BUY", "1000.00", "1")
 
     def test_sell_cannot_exceed_available_base_balance(self):
         request = normalize_order_request("SOL-USDT", "SELL", "120.00", "0.02")
