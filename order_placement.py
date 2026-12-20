@@ -3,7 +3,8 @@
 This module is deliberately independent from HTTP/Bridge/UI so manual requests
 and future server triggers can use the same order preparation rules.
 """
-from decimal import Decimal, InvalidOperation, ROUND_DOWN
+import re
+from decimal import Decimal, InvalidOperation
 
 SUPPORTED_PAIRS = {
     "USDT-BYN": ("USDT", "BYN"),
@@ -61,13 +62,14 @@ def normalize_order_request(pair, side, price, amount, source="manual",
         raise ValueError("Допустимы только BUY и SELL")
     if source not in ("manual", "server_trigger"):
         raise ValueError("Недопустимый источник размещения")
-    price_value = _decimal(price, "Цена")
+    price_text = str(price).strip()
+    price_value = _decimal(price_text, "Цена")
     amount_value = _decimal(amount, "Сумма")
     fee = Decimal(str(taker_fee))
     if not fee.is_finite() or fee < 0 or fee >= 1:
         raise ValueError("Некорректная ставка комиссии taker")
     decimals = price_precision(pair)
-    if price_value != price_value.quantize(Decimal(1).scaleb(-decimals)):
+    if not re.fullmatch(r"\d+(?:\.\d+)?", price_text) or len(price_text.partition(".")[2]) > decimals:
         raise ValueError(f"Для {pair} цена должна содержать не более {decimals} знаков после запятой")
     base, quote = SUPPORTED_PAIRS[pair]
     base_amount = (
