@@ -84,6 +84,14 @@ class ExtensionOriginTests(unittest.TestCase):
         except HTTPError as exc:
             return exc.code, exc.read()
 
+    def _get_with_headers(self, path, origin):
+        req = Request(self.base + path, headers={"Origin": origin}, method="GET")
+        try:
+            with urlopen(req, timeout=5) as resp:
+                return resp.status, dict(resp.headers)
+        except HTTPError as exc:
+            return exc.code, dict(exc.headers)
+
     def _options(self, path, origin):
         req = Request(self.base + path, headers={"Origin": origin}, method="OPTIONS")
         try:
@@ -158,7 +166,7 @@ class ExtensionOriginTests(unittest.TestCase):
 
     def test_local_monitor_origin_allowed_for_order_placement(self):
         for origin in ("http://127.0.0.1:8000", "http://localhost:8000"):
-            for path in ("/api/orders/balance", "/api/orders/place"):
+            for path in ("/api/orders/balance", "/api/orders/place", "/api/orders/placement-status"):
                 status, headers = self._options(path, origin)
                 self.assertEqual(status, 204, (origin, path))
                 self.assertEqual(headers.get("Access-Control-Allow-Origin"), origin)
@@ -174,6 +182,16 @@ class ExtensionOriginTests(unittest.TestCase):
                     "/api/orders/balance", origin, {"pair": "LTC-USDT"}
                 )
                 self.assertEqual(status, 202)
+                self.assertEqual(headers.get("Access-Control-Allow-Origin"), origin)
+
+            with patch.object(
+                server.bridge_command_store, "get",
+                return_value={"command_id": "test-balance", "status": "pending"},
+            ):
+                status, headers = self._get_with_headers(
+                    "/api/orders/placement-status?command_id=test-balance", origin
+                )
+                self.assertEqual(status, 200)
                 self.assertEqual(headers.get("Access-Control-Allow-Origin"), origin)
 
         for origin in (OTHER_EXT, FOREIGN):
