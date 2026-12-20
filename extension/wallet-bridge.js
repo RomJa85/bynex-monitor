@@ -1111,26 +1111,26 @@
                 return { ok: false, error: "invalid_order_parameters" };
             }
             const price = Number(params.price);
-            const enteredAmount = Number(params.amount);
+            const baseAmountText = String(params.base_amount ?? "");
+            const baseAmount = Number(baseAmountText);
             const takerFee = Number(params.taker_fee);
             const priceDecimals = Number(params.price_decimals);
             const minimumBaseAmount = Number(params.min_base_amount);
             if (!Number.isFinite(price) || price <= 0 ||
-                !Number.isFinite(enteredAmount) || enteredAmount <= 0 ||
+                !/^(?:0|[1-9]\\d*)(?:\\.\\d+)?$/.test(baseAmountText) ||
+                !Number.isFinite(baseAmount) || baseAmount <= 0 ||
                 !Number.isFinite(takerFee) || takerFee < 0 || takerFee >= 1 ||
                 !Number.isInteger(priceDecimals) || priceDecimals < 0 || priceDecimals > 10 ||
                 !Number.isFinite(minimumBaseAmount) || minimumBaseAmount <= 0 ||
-                !/^\d+(?:\.\d+)?$/.test(String(params.price)) ||
+                !/^\\d+(?:\\.\\d+)?$/.test(String(params.price)) ||
                 (String(params.price).split(".")[1] || "").length > priceDecimals) {
                 return { ok: false, error: "invalid_order_precision_or_amount" };
             }
 
-            let baseAmount;
             if (params.side === "BUY") {
                 if (params.amount_currency !== quote) {
                     return { ok: false, error: "invalid_buy_amount_currency" };
                 }
-                baseAmount = enteredAmount / (price * (1 + takerFee));
                 const quoteCost = baseAmount * price * (1 + takerFee);
                 if (quoteCost > availableQuote + Math.max(1e-10, availableQuote * 1e-12)) {
                     return { ok: false, error: "insufficient_quote_balance" };
@@ -1139,7 +1139,6 @@
                 if (params.amount_currency !== base) {
                     return { ok: false, error: "invalid_sell_amount_currency" };
                 }
-                baseAmount = enteredAmount;
                 if (baseAmount > availableBase + Math.max(1e-10, availableBase * 1e-12)) {
                     return { ok: false, error: "insufficient_base_balance" };
                 }
@@ -1266,7 +1265,7 @@
                     order_id: orderId,
                     pair,
                     side: params.side,
-                    amount: String(baseAmount),
+                    amount: baseAmountText,
                     price: String(price),
                     verification_error: verificationError
                 }
