@@ -184,10 +184,10 @@ class ExtensionOriginTests(unittest.TestCase):
                 self.assertEqual(status, 202)
                 self.assertEqual(headers.get("Access-Control-Allow-Origin"), origin)
 
-            with patch.object(
-                server.bridge_command_store, "get",
-                return_value={"command_id": "test-balance", "status": "pending"},
-            ):
+            with patch.object(server, "bridge_command_store") as store:
+                store.get.return_value = {
+                    "command_id": "test-balance", "status": "pending"
+                }
                 status, headers = self._get_with_headers(
                     "/api/orders/placement-status?command_id=test-balance", origin
                 )
@@ -195,7 +195,7 @@ class ExtensionOriginTests(unittest.TestCase):
                 self.assertEqual(headers.get("Access-Control-Allow-Origin"), origin)
 
         for origin in (OTHER_EXT, FOREIGN):
-            for path in ("/api/orders/balance", "/api/orders/place"):
+            for path in ("/api/orders/balance", "/api/orders/place", "/api/orders/placement-status"):
                 status, _ = self._options(path, origin)
                 self.assertEqual(status, 403, (origin, path))
 
