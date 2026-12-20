@@ -84,6 +84,14 @@ class ExtensionOriginTests(unittest.TestCase):
         except HTTPError as exc:
             return exc.code, exc.read()
 
+    def _get_without_origin_with_headers(self, path):
+        req = Request(self.base + path, method="GET")
+        try:
+            with urlopen(req, timeout=5) as resp:
+                return resp.status, dict(resp.headers)
+        except HTTPError as exc:
+            return exc.code, dict(exc.headers)
+
     def _get_with_headers(self, path, origin):
         req = Request(self.base + path, headers={"Origin": origin}, method="GET")
         try:
@@ -193,6 +201,15 @@ class ExtensionOriginTests(unittest.TestCase):
                 )
                 self.assertEqual(status, 200)
                 self.assertEqual(headers.get("Access-Control-Allow-Origin"), origin)
+
+        with patch.object(server, "bridge_command_store") as store:
+            store.get.return_value = {
+                "command_id": "local-same-origin", "status": "pending"
+            }
+            status, _ = self._get_without_origin_with_headers(
+                "/api/orders/placement-status?command_id=local-same-origin"
+            )
+            self.assertEqual(status, 200)
 
         for origin in (OTHER_EXT, FOREIGN):
             for path in ("/api/orders/balance", "/api/orders/place", "/api/orders/placement-status"):
