@@ -13,6 +13,7 @@ import uuid
 from diagnostic_events import DiagnosticEventStore
 from diagnostic_journal import DiagnosticJournal
 from balance_history import BalanceHistory
+from order_placement import normalize_order_request, DEFAULT_TAKER_FEE
 from bridge_command_channel import (
     BridgeCommandStore, BridgeTicketStore, PROTOCOL_VERSION,
     encode_websocket_text, encode_websocket_control, receive_websocket_message,
@@ -1211,6 +1212,42 @@ def request_order_close(exchange_name, order_id, source="manual"):
         )
 
 
+def request_order_placement(pair, side, price, amount, request_id, source="manual"):
+    """Shared order-placement entry point for UI and future server triggers."""
+    if bridge_command_store is None:
+        raise RuntimeError("Канал Bridge не инициализирован")
+    normalized = normalize_order_request(pair, side, price, amount, source)
+    request_id = str(request_id or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", request_id):
+        raise ValueError("Некорректный идентификатор операции")
+    base, quote = normalized["pair"].split("-", 1)
+    params = {
+        "request_id": request_id,
+        "exchange_name": "Bynex",
+        "pair": normalized["pair"],
+        "side": normalized["side"],
+        "price": normalized["price"],
+        "amount": normalized["amount"],
+        "amount_currency": quote if normalized["side"] == "BUY" else base,
+        "taker_fee": format(DEFAULT_TAKER_FEE, "f"),
+        "source": source,
+    }
+    command = bridge_command_store.enqueue_order_placement(params)
+    return {
+        "created": command["status"] == "queued" and command["attempts"] == 0,
+        "request_id": request_id,
+        "command_id": command["command_id"],
+        "status": command["status"],
+    }
+
+
+def request_order_balance(pair):
+    if bridge_command_store is None:
+        raise RuntimeError("Канал Bridge не инициализирован")
+    pair = str(pair or "").upper().strip()
+    return bridge_command_store.enqueue_order_balance(pair)
+
+
 def get_orders_snapshot():
     with lock:
         open_orders = [dict(item) for item in orders_state["open"].values()]
@@ -2160,6 +2197,9 @@ class BynexHandler(SimpleHTTPRequestHandler):
             "/api/orders/snapshot",
             "/api/orders/transactions",
             "/api/orders/close",
+            "/api/orders/balance",
+            "/api/orders/place",
+            "/api/orders/placement-status",
             "/api/arbitrage/history",
             "/api/arbitrage/history/export",
             "/api/arbitrage/calculate",
@@ -2783,6 +2823,24 @@ class BynexHandler(SimpleHTTPRequestHandler):
             })
             return
 
+        if parsed.path == "/api/orders/placement-status":
+            if self.headers.get("Origin") not in (
+                GITHUB_ORIGIN, "http://127.0.0.1:8000", "http://localhost:8000"
+            ):
+                self.send_json(403, {"error": "Origin not allowed"})
+                return
+            params = parse_qs(parsed.query)
+            command_id = params.get("command_id", [""])[0]
+            if not command_id or len(command_id) > 128:
+                self.send_json(400, {"error": "Invalid command_id"})
+                return
+            item = bridge_command_store.get(command_id)
+            if item is None:
+                self.send_json(404, {"error": "Command not found"})
+            else:
+                self.send_json(200, item)
+            return
+
         if parsed.path == "/api/bridge-command-status":
             if self.client_address[0] not in ("127.0.0.1", "::1"):
                 self.send_json(403, {"error": "Loopback access required"})
@@ -3045,6 +3103,40 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 )
                 self.send_json(200, {"routes": routes, "received_pairs": [item["pair"] for item in validated_books]})
             except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
+                self.send_json(400, {"error": str(error)})
+            return
+
+        if parsed.path in ("/api/orders/balance", "/api/orders/place"):
+            if self.headers.get("Origin") not in (
+                GITHUB_ORIGIN, "http://127.0.0.1:8000", "http://localhost:8000"
+            ):
+                self.send_json(403, {"error": "Origin not allowed"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 4096:
+                    raise ValueError("Некорректный размер запроса")
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("Ожидался JSON-объект")
+                if parsed.path == "/api/orders/balance":
+                    command = request_order_balance(payload.get("pair"))
+                    self.send_json(202, {
+                        "command_id": command["command_id"],
+                        "status": command["status"],
+                    })
+                else:
+                    result = request_order_placement(
+                        payload.get("pair"), payload.get("side"),
+                        payload.get("price"), payload.get("amount"),
+                        payload.get("request_id"), source="manual"
+                    )
+                    self.send_json(202 if result["created"] else 200, result)
+            except ValueError as error:
+                self.send_json(400, {"error": str(error)})
+            except RuntimeError as error:
+                self.send_json(503, {"error": str(error)})
+            except (TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
                 self.send_json(400, {"error": str(error)})
             return
 
