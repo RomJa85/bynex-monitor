@@ -1199,7 +1199,7 @@
                     result: {
                         outcome: createResponse.status >= 500 ? "uncertain" : "rejected",
                         http_status: createResponse.status,
-                        reason: createResponse.status >= 500 ? "by­nex_server_error" : "by­nex_rejected",
+                        reason: createResponse.status >= 500 ? "bynex_server_error" : "bynex_rejected",
                         message: String(createData?.message || createData?.error || responseText || "BYNEX отклонил ордер").slice(0, 500)
                     }
                 };
