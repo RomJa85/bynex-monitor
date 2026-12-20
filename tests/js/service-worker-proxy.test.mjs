@@ -985,6 +985,8 @@ function createPlaceCommand(commandId, seq = 1) {
             amount: '100',
             amount_currency: 'USDT',
             taker_fee: '0.0025',
+            min_base_amount: '0.001',
+            price_decimals: 2,
             source: 'manual',
         },
         expires_at: new Date(Date.now() + 60_000).toISOString(),
