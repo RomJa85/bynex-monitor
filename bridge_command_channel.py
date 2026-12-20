@@ -104,7 +104,8 @@ def validate_command(command_type, params):
             raise ValueError("Invalid order amount")
         if not fee.is_finite() or fee < 0 or fee >= 1:
             raise ValueError("Invalid taker fee")
-        if side == "SELL" and amount < minimums[base]:
+        base_amount = amount if side == "SELL" else amount / (price * (Decimal(1) + fee))
+        if base_amount < minimums[base]:
             raise ValueError("Order amount is below the pair minimum")
         return {
             "request_id": request_id, "exchange_name": "Bynex",
