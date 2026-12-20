@@ -125,7 +125,7 @@ def normalize_order_request(pair, side, price, amount, source="manual",
 
 def prepare_bynex_payload(request, available_base, available_quote,
                           taker_fee=DEFAULT_TAKER_FEE):
-    """Convert normalized user amount to BYNEX API amount (always BASE units)."""
+    """Validate the server-calculated BASE amount and build the BYNEX payload."""
     pair = request["pair"]
     base, quote = SUPPORTED_PAIRS[pair]
     side = request["side"]
