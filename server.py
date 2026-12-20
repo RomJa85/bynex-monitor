@@ -2154,6 +2154,10 @@ class BynexHandler(SimpleHTTPRequestHandler):
         origin_allowed = (
             origin == GITHUB_ORIGIN
             or (
+                origin in ("http://127.0.0.1:8000", "http://localhost:8000")
+                and path in ("/api/orders/balance", "/api/orders/place")
+            )
+            or (
                 origin == "http://127.0.0.1:8000"
                 and path == "/api/diagnostics/events"
             )
@@ -2216,6 +2220,10 @@ class BynexHandler(SimpleHTTPRequestHandler):
         origin = self.headers.get("Origin")
         origin_allowed = (
             origin == GITHUB_ORIGIN
+            or (
+                origin in ("http://127.0.0.1:8000", "http://localhost:8000")
+                and parsed.path in ("/api/orders/balance", "/api/orders/place")
+            )
             or (
                 parsed.path == "/api/diagnostics/events"
                 and origin == "http://127.0.0.1:8000"
