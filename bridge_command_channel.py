@@ -15,10 +15,11 @@ import threading
 from contextlib import closing
 import time
 import uuid
+from decimal import Decimal, InvalidOperation
 from datetime import datetime, timezone
 
 PROTOCOL_VERSION = "1.0"
-ALLOWED_COMMANDS = {"diagnostics.ping", "orders.cancel"}
+ALLOWED_COMMANDS = {"diagnostics.ping", "orders.cancel", "orders.balance", "orders.place"}
 MAX_MESSAGE_BYTES = 64 * 1024
 MAX_COMMAND_TTL_SECONDS = 300
 
@@ -46,6 +47,72 @@ def validate_command(command_type, params):
         if params not in ({}, None):
             raise ValueError("diagnostics.ping does not accept parameters")
         return {}
+    if command_type == "orders.balance":
+        if not isinstance(params, dict) or set(params) != {"pair", "source"}:
+            raise ValueError("orders.balance requires pair and source")
+        pair = str(params.get("pair", "")).upper().strip()
+        source = str(params.get("source", "")).strip()
+        supported_pairs = {
+            "USDT-BYN", "USDT-USD", "ETH-USDT", "ETH-BYN", "ETH-USD",
+            "LTC-USDT", "LTC-BYN", "LTC-USD", "BTC-USDT", "BTC-BYN",
+            "BTC-USD", "SOL-USDT", "SOL-BYN", "SOL-USD",
+        }
+        if pair not in supported_pairs or source != "manual":
+            raise ValueError("Invalid balance request")
+        return {"pair": pair, "source": source}
+    if command_type == "orders.place":
+        required = {
+            "request_id", "exchange_name", "pair", "side", "price",
+            "amount", "amount_currency", "taker_fee", "source"
+        }
+        if not isinstance(params, dict) or set(params) != required:
+            raise ValueError("orders.place parameters are incomplete")
+        pair = str(params.get("pair", "")).upper().strip()
+        side = str(params.get("side", "")).upper().strip()
+        source = str(params.get("source", "")).strip()
+        base, quote = pair.split("-", 1) if "-" in pair else ("", "")
+        minimums = {
+            "USDT": Decimal("1"), "ETH": Decimal("0.001"),
+            "LTC": Decimal("0.1"), "BTC": Decimal("0.0001"),
+            "SOL": Decimal("0.01"),
+        }
+        supported_pairs = {
+            "USDT-BYN", "USDT-USD", "ETH-USDT", "ETH-BYN", "ETH-USD",
+            "LTC-USDT", "LTC-BYN", "LTC-USD", "BTC-USDT", "BTC-BYN",
+            "BTC-USD", "SOL-USDT", "SOL-BYN", "SOL-USD",
+        }
+        if params.get("exchange_name") != "Bynex" or pair not in supported_pairs:
+            raise ValueError("Unsupported exchange or pair")
+        if side not in ("BUY", "SELL") or source not in ("manual", "server_trigger"):
+            raise ValueError("Invalid order side or source")
+        if params.get("amount_currency") != (quote if side == "BUY" else base):
+            raise ValueError("Invalid amount currency")
+        request_id = str(params.get("request_id", "")).strip()
+        if not request_id or len(request_id) > 128:
+            raise ValueError("Invalid request_id")
+        try:
+            price = Decimal(str(params.get("price")))
+            amount = Decimal(str(params.get("amount")))
+            fee = Decimal(str(params.get("taker_fee")))
+        except (InvalidOperation, ValueError):
+            raise ValueError("Invalid price, amount or fee") from None
+        price_decimals = 5 if base == "USDT" else 2
+        if (not price.is_finite() or price <= 0 or
+                price != price.quantize(Decimal(1).scaleb(-price_decimals))):
+            raise ValueError("Invalid order price precision")
+        if not amount.is_finite() or amount <= 0:
+            raise ValueError("Invalid order amount")
+        if not fee.is_finite() or fee < 0 or fee >= 1:
+            raise ValueError("Invalid taker fee")
+        if side == "SELL" and amount < minimums[base]:
+            raise ValueError("Order amount is below the pair minimum")
+        return {
+            "request_id": request_id, "exchange_name": "Bynex",
+            "pair": pair, "side": side,
+            "price": format(price, "f"), "amount": format(amount, "f"),
+            "amount_currency": params["amount_currency"],
+            "taker_fee": format(fee, "f"), "source": source,
+        }
     if not isinstance(params, dict) or set(params) != {
         "exchange_name", "order_id", "source"
     }:
@@ -127,15 +194,25 @@ class BridgeCommandStore:
             )
             connection.commit()
 
-    def enqueue(self, command_type="diagnostics.ping", params=None, ttl_seconds=60):
-        if command_type != "diagnostics.ping":
-            raise ValueError("Use enqueue_order_cancel for order cancellation commands")
+    def enqueue(self, command_type="diagnostics.ping", params=None, ttl_seconds=60,
+                command_id=None):
         params = validate_command(command_type, params)
         if type(ttl_seconds) is not int or not 5 <= ttl_seconds <= MAX_COMMAND_TTL_SECONDS:
             raise ValueError("ttl_seconds must be between 5 and 300")
         now = utc_now()
-        command_id = str(uuid.uuid4())
+        command_id = str(command_id or uuid.uuid4())
+        if len(command_id) > 128:
+            raise ValueError("Invalid command_id")
         with self._lock, closing(self._connect()) as connection:
+            existing = connection.execute(
+                "SELECT * FROM bridge_commands WHERE command_id = ?", (command_id,)
+            ).fetchone()
+            if existing is not None:
+                if (existing["command_type"] != command_type or
+                        json.loads(existing["params_json"]) != params):
+                    raise ValueError("request_id is already used for a different command")
+                connection.commit()
+                return self._row_to_dict(existing)
             cursor = connection.execute("""
                 INSERT INTO bridge_commands (
                     command_id, command_type, params_json, status,
@@ -151,6 +228,19 @@ class BridgeCommandStore:
             ).fetchone()
             connection.commit()
         return self._row_to_dict(row)
+
+    def enqueue_order_placement(self, params, ttl_seconds=300):
+        validated = validate_command("orders.place", params)
+        return self.enqueue(
+            "orders.place", validated, ttl_seconds=ttl_seconds,
+            command_id=validated["request_id"]
+        )
+
+    def enqueue_order_balance(self, pair, ttl_seconds=60):
+        params = validate_command("orders.balance", {
+            "pair": pair, "source": "manual"
+        })
+        return self.enqueue("orders.balance", params, ttl_seconds=ttl_seconds)
 
     def enqueue_order_cancel(self, exchange_name, order_id, source, ttl_seconds=300):
         """Create one durable cancel command per order; unresolved operations are reused."""
