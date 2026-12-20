@@ -60,7 +60,7 @@ def validate_command(command_type, params):
     if command_type == "orders.place":
         required = {
             "request_id", "exchange_name", "pair", "side", "price",
-            "amount", "amount_currency", "taker_fee",
+            "base_amount", "amount_currency", "taker_fee",
             "min_base_amount", "price_decimals", "source"
         }
         if not isinstance(params, dict) or set(params) != required:
@@ -80,7 +80,7 @@ def validate_command(command_type, params):
             raise ValueError("Invalid request_id")
         try:
             price = Decimal(str(params.get("price")))
-            amount = Decimal(str(params.get("amount")))
+            base_amount = Decimal(str(params.get("base_amount")))
             fee = Decimal(str(params.get("taker_fee")))
         except (InvalidOperation, ValueError):
             raise ValueError("Invalid price, amount or fee") from None
@@ -94,17 +94,19 @@ def validate_command(command_type, params):
                 not re.fullmatch(r"\d+(?:\.\d+)?", price_text) or
                 len(price_text.partition(".")[2]) > price_decimals):
             raise ValueError("Invalid order price precision")
-        if not amount.is_finite() or amount <= 0:
-            raise ValueError("Invalid order amount")
+        if (not base_amount.is_finite() or base_amount <= 0 or
+                (base in {"ETH", "LTC", "BTC", "SOL"} and
+                 len(str(params.get("base_amount", "")).partition(".")[2]) > 8) or
+                not re.fullmatch(r"(?:0|[1-9]\d*)(?:\.\d+)?", str(params.get("base_amount", "")))):
+            raise ValueError("Invalid BASE order amount or precision")
         if not fee.is_finite() or fee < 0 or fee >= 1:
             raise ValueError("Invalid taker fee")
-        base_amount = amount if side == "SELL" else amount / (price * (Decimal(1) + fee))
         if base_amount < expected_minimum:
             raise ValueError("Order amount is below the pair minimum")
         return {
             "request_id": request_id, "exchange_name": "Bynex",
             "pair": pair, "side": side,
-            "price": format(price, "f"), "amount": format(amount, "f"),
+            "price": format(price, "f"), "base_amount": format(base_amount, "f"),
             "amount_currency": params["amount_currency"],
             "taker_fee": format(fee, "f"),
             "min_base_amount": format(expected_minimum, "f"),
