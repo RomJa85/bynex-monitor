@@ -4412,12 +4412,14 @@ async function openOrderPlacementDialog(card, side) {
             throw new Error("BYNEX не вернул доступный баланс для " + pair);
         }
         if (activeOrderPlacement?.card !== card || activeOrderPlacement?.pair !== pair) return;
-        orderPlacementAmount.value = String(available);
+        const balanceCurrency = side === "BUY" ? pair.split("-")[1] : pair.split("-")[0];
+        const formattedAvailable = walletAssetFormat(available, balanceCurrency);
+        orderPlacementAmount.value = formattedAvailable.replace(/\s/g, "").replace(",", ".");
         orderPlacementPrice.disabled = false;
         orderPlacementAmount.disabled = false;
         orderPlacementConfirm.disabled = !validateOrderDialogValues();
-        orderPlacementStatus.textContent = "Доступно: " + available + " " +
-            (side === "BUY" ? pair.split("-")[1] : pair.split("-")[0]) +
+        orderPlacementStatus.textContent = "Доступно: " + formattedAvailable + " " +
+            balanceCurrency +
             ". Открытые ордера не включены в доступный остаток.";
     } catch (error) {
         orderPlacementStatus.textContent = "Не удалось подготовить ордер: " +
