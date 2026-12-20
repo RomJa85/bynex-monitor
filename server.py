@@ -3124,6 +3124,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                     self.send_json(202, {
                         "command_id": command["command_id"],
                         "status": command["status"],
+                        "taker_fee": format(DEFAULT_TAKER_FEE, "f"),
                     })
                 else:
                     result = request_order_placement(
