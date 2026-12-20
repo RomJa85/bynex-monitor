@@ -970,3 +970,81 @@ test('real service worker restart redelivers to the still-running page operation
     firstWorker.dispose();
     secondWorker.dispose();
 });
+
+function createPlaceCommand(commandId, seq = 1) {
+    return {
+        command_id: commandId,
+        command_type: 'orders.place',
+        seq,
+        params: {
+            request_id: commandId,
+            exchange_name: 'Bynex',
+            pair: 'ETH-USDT',
+            side: 'BUY',
+            price: '1400.25',
+            amount: '100',
+            amount_currency: 'USDT',
+            taker_fee: '0.0025',
+            source: 'manual',
+        },
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+    };
+}
+
+test('service worker never repeats POST after an interrupted order placement', async () => {
+    const command = createPlaceCommand('sw-place-restart-001');
+    const markerKey = `bridgeCommandInFlight:${command.command_id}`;
+    const storageState = {
+        enabled: true,
+        apiUrl: 'http://127.0.0.1:8000/api/wallet-balance',
+        [markerKey]: {
+            command_id: command.command_id,
+            command_type: 'orders.place',
+            seq: command.seq,
+            started_at: new Date().toISOString(),
+        },
+    };
+    let tabDeliveries = 0;
+    const harness = createServiceWorkerRuntimeHarness({
+        storageState,
+        sendTabMessage: async () => {
+            tabDeliveries += 1;
+            return { ok: true, result: { outcome: 'confirmed', order_id: '123' } };
+        },
+    });
+    const socket = await harness.start();
+
+    await socket.receive('command', command);
+    await waitForCondition(
+        () => !!storageState.bridgeCommandResults?.[command.command_id],
+        'uncertain placement result to be cached'
+    );
+
+    const result = storageState.bridgeCommandResults[command.command_id].result;
+    assert.equal(tabDeliveries, 0);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.error, 'execution_outcome_unknown');
+    assert.ok(storageState[markerKey]);
+});
+
+test('service worker reports uncertain outcome if wallet response is lost during POST dispatch', async () => {
+    const command = createPlaceCommand('sw-place-disconnect-001');
+    const storageState = { enabled: true, apiUrl: 'http://127.0.0.1:8000/api/wallet-balance' };
+    const harness = createServiceWorkerRuntimeHarness({
+        storageState,
+        sendTabMessage: async () => {
+            throw new Error('The message port closed before a response was received');
+        },
+    });
+    const socket = await harness.start();
+
+    await socket.receive('command', command);
+    await waitForCondition(
+        () => !!storageState.bridgeCommandResults?.[command.command_id],
+        'uncertain dispatch result to be cached'
+    );
+
+    const result = storageState.bridgeCommandResults[command.command_id].result;
+    assert.equal(result.status, 'failed');
+    assert.equal(result.error, 'execution_outcome_unknown');
+});
