@@ -105,7 +105,10 @@ def validate_command(command_type, params):
             "pair": pair, "side": side,
             "price": format(price, "f"), "amount": format(amount, "f"),
             "amount_currency": params["amount_currency"],
-            "taker_fee": format(fee, "f"), "source": source,
+            "taker_fee": format(fee, "f"),
+            "min_base_amount": format(expected_minimum, "f"),
+            "price_decimals": price_decimals,
+            "source": source,
         }
     if not isinstance(params, dict) or set(params) != {
         "exchange_name", "order_id", "source"
