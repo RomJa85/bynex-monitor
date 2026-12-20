@@ -90,6 +90,13 @@ class OrderPlacementRulesTests(unittest.TestCase):
         )
         self.assertEqual(payload["amount"], "0.0011")
 
+    def test_buy_rounding_never_exceeds_entered_quote_budget(self):
+        request = normalize_order_request("BTC-USDT", "BUY", "12345.67", "100")
+        base_amount = Decimal(request["base_amount"])
+        quote_cost = base_amount * Decimal(request["price"]) * Decimal("1.0025")
+        self.assertLessEqual(quote_cost, Decimal("100"))
+        self.assertEqual(request["base_amount"], "0.0080798")
+
     def test_buy_base_amount_is_rounded_after_fee_conversion(self):
         request = normalize_order_request("BTC-USDT", "BUY", "90000.00", "100")
         payload = prepare_bynex_payload(
