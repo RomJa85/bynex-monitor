@@ -32,6 +32,19 @@ MIN_BASE_AMOUNT = {
 }
 PRICE_DECIMALS = {"USDT": 5, "DEFAULT": 2}
 DEFAULT_TAKER_FEE = Decimal("0.0025")
+BASE_AMOUNT_DECIMALS = {"ETH": 8, "LTC": 8, "BTC": 8, "SOL": 8}
+
+
+def _rounded_base_amount(value, base):
+    decimals = BASE_AMOUNT_DECIMALS.get(base)
+    if decimals is None:
+        return value
+    quantum = Decimal(1).scaleb(-decimals)
+    return value.quantize(quantum, rounding=ROUND_HALF_UP)
+
+
+def _format_amount(value):
+    return format(value, "f").rstrip("0").rstrip(".") if "." in format(value, "f") else format(value, "f")
 
 
 def _decimal(value, label):
@@ -88,6 +101,7 @@ def normalize_order_request(pair, side, price, amount, source="manual",
         amount_value / (price_value * (Decimal(1) + fee))
         if side == "BUY" else amount_value
     )
+    base_amount = _rounded_base_amount(base_amount, base)
     if base_amount < MIN_BASE_AMOUNT[base]:
         raise ValueError(
             f"Минимальный размер ордера для {pair}: {format(MIN_BASE_AMOUNT[base], 'f')} {base}"
@@ -120,11 +134,12 @@ def prepare_bynex_payload(request, available_base, available_quote,
     if side == "BUY":
         # User enters a QUOTE budget. Fee is paid on top of limit-price value.
         base_amount = entered_amount / (price * (Decimal(1) + fee))
+        base_amount = _rounded_base_amount(base_amount, base)
         quote_cost = base_amount * price * (Decimal(1) + fee)
         if quote_cost > available_quote:
             raise ValueError(f"Недостаточно доступного баланса {quote}")
     else:
-        base_amount = entered_amount
+        base_amount = _rounded_base_amount(entered_amount, base)
         if base_amount > available_base:
             raise ValueError(f"Недостаточно доступного баланса {base}")
 
@@ -135,7 +150,7 @@ def prepare_bynex_payload(request, available_base, available_quote,
         )
 
     return {
-        "amount": format(base_amount, "f"),
+        "amount": _format_amount(base_amount),
         "currencyPair": pair,
         "orderType": "buyLimitOrder" if side == "BUY" else "sellLimitOrder",
         "price": format(price, "f"),
