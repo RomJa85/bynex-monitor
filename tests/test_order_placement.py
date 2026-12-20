@@ -1,5 +1,5 @@
 import unittest
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from order_placement import (
     MIN_BASE_AMOUNT,
@@ -60,6 +60,34 @@ class OrderPlacementRulesTests(unittest.TestCase):
             "orderType": "sellLimitOrder",
             "price": "85.12",
         })
+
+    def test_crypto_base_amounts_are_rounded_to_eight_decimals(self):
+        request = normalize_order_request(
+            "ETH-USDT", "SELL", "1400.25", "0.12500000374470385"
+        )
+        payload = prepare_bynex_payload(
+            request, available_base="1", available_quote="0"
+        )
+        self.assertEqual(payload["amount"], "0.125")
+
+    def test_buy_base_amount_is_rounded_after_fee_conversion(self):
+        request = normalize_order_request("BTC-USDT", "BUY", "90000.00", "100")
+        payload = prepare_bynex_payload(
+            request, available_base="0", available_quote="100"
+        )
+        expected = (Decimal("100") / (Decimal("90000") * Decimal("1.0025"))).quantize(
+            Decimal("0.00000001"), rounding=ROUND_HALF_UP
+        )
+        self.assertEqual(Decimal(payload["amount"]), expected)
+
+    def test_minimum_is_checked_after_base_amount_rounding(self):
+        request = normalize_order_request(
+            "SOL-USDT", "SELL", "120.00", "0.009999999"
+        )
+        with self.assertRaisesRegex(ValueError, "Минимальный размер"):
+            prepare_bynex_payload(
+                request, available_base="1", available_quote="0"
+            )
 
     def test_minimum_checked_after_buy_conversion(self):
         with self.assertRaisesRegex(ValueError, "Минимальный размер"):
