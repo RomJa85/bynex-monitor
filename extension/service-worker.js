@@ -251,10 +251,12 @@ async function executeBridgeCommandOnce(command) {
             throw new Error("wallet_page_missing");
         }
 
+        let walletResponseReceived = false;
         const response = await chrome.tabs.sendMessage(walletTab.id, {
             type: "BYNEX_COMMAND",
             command
         });
+        walletResponseReceived = true;
 
         if (!response || response.ok !== true) {
             throw new Error(response?.error || "bridge_command_failed");
@@ -269,11 +271,15 @@ async function executeBridgeCommandOnce(command) {
             result: response.result || {}
         };
     } catch (error) {
+        const errorText = String(error?.message || error).slice(0, 500);
+        const errorIsUncertain = command.command_type === "orders.place" &&
+            typeof walletResponseReceived !== "undefined" &&
+            walletResponseReceived !== true;
         result = {
             command_id: command.command_id,
             status: "failed",
             completed_at: new Date().toISOString(),
-            error: String(error?.message || error).slice(0, 500)
+            error: errorIsUncertain ? "execution_outcome_unknown" : errorText
         };
     }
 
