@@ -1116,13 +1116,15 @@
             const takerFee = Number(params.taker_fee);
             const priceDecimals = Number(params.price_decimals);
             const minimumBaseAmount = Number(params.min_base_amount);
+            const amountDecimals = { ETH: 8, LTC: 8, BTC: 8, SOL: 8 }[base];
             if (!Number.isFinite(price) || price <= 0 ||
-                !/^(?:0|[1-9]\d*)(?:\\.\d+)?$/.test(baseAmountText) ||
+                !/^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(baseAmountText) ||
+                (amountDecimals != null && (baseAmountText.split(".")[1] || "").length > amountDecimals) ||
                 !Number.isFinite(baseAmount) || baseAmount <= 0 ||
                 !Number.isFinite(takerFee) || takerFee < 0 || takerFee >= 1 ||
                 !Number.isInteger(priceDecimals) || priceDecimals < 0 || priceDecimals > 10 ||
                 !Number.isFinite(minimumBaseAmount) || minimumBaseAmount <= 0 ||
-                !/^\d+(?:\\.\d+)?$/.test(String(params.price)) ||
+                !/^\d+(?:\.\d+)?$/.test(String(params.price)) ||
                 (String(params.price).split(".")[1] || "").length > priceDecimals) {
                 return { ok: false, error: "invalid_order_precision_or_amount" };
             }
