@@ -142,6 +142,31 @@ class ExtensionOriginTests(unittest.TestCase):
         status, _ = self._options("/api/status", EXTENSION)
         self.assertEqual(status, 403)
 
+    def test_local_monitor_origin_allowed_for_order_placement(self):
+        for origin in ("http://127.0.0.1:8000", "http://localhost:8000"):
+            for path in ("/api/orders/balance", "/api/orders/place"):
+                status, headers = self._options(path, origin)
+                self.assertEqual(status, 204, (origin, path))
+                self.assertEqual(headers.get("Access-Control-Allow-Origin"), origin)
+
+            with patch.object(
+                server, "request_order_balance",
+                return_value={"command_id": "test-balance", "status": "pending"},
+            ), patch.object(
+                server, "pair_rules",
+                return_value={"price_decimals": 2, "min_base_amount": "0.1"},
+            ):
+                status, headers = self._post(
+                    "/api/orders/balance", origin, {"pair": "LTC-USDT"}
+                )
+                self.assertEqual(status, 202)
+                self.assertEqual(headers.get("Access-Control-Allow-Origin"), origin)
+
+        for origin in (OTHER_EXT, FOREIGN):
+            for path in ("/api/orders/balance", "/api/orders/place"):
+                status, _ = self._options(path, origin)
+                self.assertEqual(status, 403, (origin, path))
+
     def test_invalid_payload_still_rejected(self):
         status, _ = self._post("/api/wallet-extended", EXTENSION, {"event_id": ""})
         self.assertGreaterEqual(status, 400)
