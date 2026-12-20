@@ -1167,7 +1167,8 @@
                             "Content-Type": "application/json"
                         },
                         body: JSON.stringify(orderPayload),
-                        referrer: "https://bynex.io/trading/ru/wallets",
+                        referrer: "https://bynex.io/trading/ru/" +
+                            base.toLowerCase() + "/" + quote.toLowerCase(),
                         mode: "cors",
                         credentials: "include",
                         cache: "no-store"
@@ -1220,7 +1221,7 @@
                         await new Promise(resolve => setTimeout(resolve, 400));
                     }
                     const listResponse = await fetch(
-                        "https://bynex.io/trading/ru/api/order/list/trading?page=1&pageSize=100&status=confirmed&status=notConfirmed",
+                        "https://bynex.io/trading/ru/api/order/list/trading?page=1&pageSize=25&status=confirmed&status=notConfirmed",
                         {
                             method: "GET",
                             headers: {
