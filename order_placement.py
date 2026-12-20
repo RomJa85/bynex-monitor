@@ -4,7 +4,7 @@ This module is deliberately independent from HTTP/Bridge/UI so manual requests
 and future server triggers can use the same order preparation rules.
 """
 import re
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 SUPPORTED_PAIRS = {
     "USDT-BYN": ("USDT", "BYN"),
