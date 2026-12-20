@@ -4345,6 +4345,32 @@ function validateOrderDialogValues() {
     return baseAmount >= minimumBaseAmount;
 }
 
+function orderPlacementErrorText(code, pair = "") {
+    const messages = {
+        wallet_page_missing: "Не найдена открытая страница BYNEX Wallets. Откройте кошелёк BYNEX в Chrome.",
+        auth_token_unavailable: "Сессия BYNEX отсутствует или истекла. Авторизуйтесь на BYNEX.",
+        invalid_auth_data: "Не удалось прочитать данные сессии BYNEX. Перезагрузите страницу кошелька.",
+        bridge_not_running: "Расширение BYNEX Monitor Bridge не запущено.",
+        unsupported_pair: "Эта торговая пара не поддерживается.",
+        pair_balance_missing: "BYNEX не вернул баланс одной из валют пары.",
+        invalid_balance_response: "BYNEX вернул баланс в неизвестном формате.",
+        insufficient_quote_balance: "Недостаточно доступного баланса котируемой валюты.",
+        insufficient_base_balance: "Недостаточно доступного баланса базовой валюты.",
+        below_minimum_order_amount: "Сумма ордера меньше минимального размера для " + pair + ".",
+        invalid_order_precision_or_amount: "Проверьте цену и сумму ордера.",
+        invalid_buy_amount_currency: "Некорректная единица суммы BUY.",
+        invalid_sell_amount_currency: "Некорректная единица суммы SELL.",
+        command_expired: "Команда размещения истекла до выполнения.",
+        execution_outcome_unknown: "Результат неопределён: запрос мог быть принят BYNEX. Не отправляйте ордер повторно до проверки открытых ордеров."
+    };
+    if (messages[code]) return messages[code];
+    if (String(code || "").startsWith("balance_api_http_")) {
+        return "BYNEX не смог предоставить актуальный баланс (HTTP " +
+            String(code).replace("balance_api_http_", "") + ").";
+    }
+    return String(code || "Неизвестная ошибка");
+}
+
 async function openOrderPlacementDialog(card, side) {
     const pair = card.querySelector(".pair-select").value;
     const bestPrice = side === "BUY" ? card.dataset.bestBid : card.dataset.bestAsk;
@@ -4378,7 +4404,7 @@ async function openOrderPlacementDialog(card, side) {
         const command = await waitForBridgeCommand(accepted.command_id);
         if (!command) throw new Error("Истекло ожидание ответа Bridge. Проверьте подключение BYNEX.");
         if (command.status !== "succeeded") {
-            throw new Error(command.error || "Не удалось получить баланс BYNEX");
+            throw new Error(orderPlacementErrorText(command.error || "Не удалось получить баланс BYNEX", pair));
         }
         const balances = command.result || {};
         const available = side === "BUY" ? balances.available_quote : balances.available_base;
