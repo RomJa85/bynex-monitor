@@ -102,6 +102,11 @@ def normalize_order_request(pair, side, price, amount, source="manual",
         if side == "BUY" else amount_value
     )
     base_amount = _rounded_base_amount(base_amount, base)
+    if side == "BUY" and base in BASE_AMOUNT_DECIMALS:
+        # Half-up rounding must never make the order exceed the user's QUOTE budget.
+        quote_cost = base_amount * price_value * (Decimal(1) + fee)
+        if quote_cost > amount_value:
+            base_amount -= Decimal(1).scaleb(-BASE_AMOUNT_DECIMALS[base])
     if base_amount < MIN_BASE_AMOUNT[base]:
         raise ValueError(
             f"Минимальный размер ордера для {pair}: {format(MIN_BASE_AMOUNT[base], 'f')} {base}"
