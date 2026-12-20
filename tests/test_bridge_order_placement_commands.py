@@ -24,6 +24,8 @@ class BridgeOrderPlacementCommandTests(unittest.TestCase):
             "amount": "996.67",
             "amount_currency": "BYN",
             "taker_fee": "0.0025",
+            "min_base_amount": "1",
+            "price_decimals": 5,
             "source": "manual",
         }
         normalized = validate_command("orders.place", params)
@@ -40,6 +42,8 @@ class BridgeOrderPlacementCommandTests(unittest.TestCase):
             "amount": "1",
             "amount_currency": "USDT",
             "taker_fee": "0.0025",
+            "min_base_amount": "0.001",
+            "price_decimals": 2,
             "source": "manual",
         }
         with self.assertRaisesRegex(ValueError, "minimum"):
@@ -55,6 +59,8 @@ class BridgeOrderPlacementCommandTests(unittest.TestCase):
             "amount": "0.1",
             "amount_currency": "LTC",
             "taker_fee": "0.0025",
+            "min_base_amount": "0.1",
+            "price_decimals": 2,
             "source": "manual",
         }
         self.assertEqual(validate_command("orders.place", params)["amount"], "0.1")
