@@ -50,7 +50,8 @@ def price_precision(pair):
     return PRICE_DECIMALS["USDT"] if base == "USDT" else PRICE_DECIMALS["DEFAULT"]
 
 
-def normalize_order_request(pair, side, price, amount, source="manual"):
+def normalize_order_request(pair, side, price, amount, source="manual",
+                           taker_fee=DEFAULT_TAKER_FEE):
     pair = str(pair or "").upper().strip()
     side = str(side or "").upper().strip()
     source = str(source or "").strip()
@@ -62,10 +63,21 @@ def normalize_order_request(pair, side, price, amount, source="manual"):
         raise ValueError("Недопустимый источник размещения")
     price_value = _decimal(price, "Цена")
     amount_value = _decimal(amount, "Сумма")
+    fee = Decimal(str(taker_fee))
+    if not fee.is_finite() or fee < 0 or fee >= 1:
+        raise ValueError("Некорректная ставка комиссии taker")
     decimals = price_precision(pair)
     if price_value != price_value.quantize(Decimal(1).scaleb(-decimals)):
         raise ValueError(f"Для {pair} цена должна содержать не более {decimals} знаков после запятой")
     base, quote = SUPPORTED_PAIRS[pair]
+    base_amount = (
+        amount_value / (price_value * (Decimal(1) + fee))
+        if side == "BUY" else amount_value
+    )
+    if base_amount < MIN_BASE_AMOUNT[base]:
+        raise ValueError(
+            f"Минимальный размер ордера для {pair}: {format(MIN_BASE_AMOUNT[base], 'f')} {base}"
+        )
     return {
         "exchange_name": "Bynex",
         "pair": pair,
