@@ -112,6 +112,7 @@ def normalize_order_request(pair, side, price, amount, source="manual",
         "side": side,
         "price": format(price_value, "f"),
         "amount": format(amount_value, "f"),
+        "base_amount": _format_amount(base_amount),
         "amount_currency": quote if side == "BUY" else base,
         "source": source,
     }
@@ -124,7 +125,7 @@ def prepare_bynex_payload(request, available_base, available_quote,
     base, quote = SUPPORTED_PAIRS[pair]
     side = request["side"]
     price = _decimal(request["price"], "Цена")
-    entered_amount = _decimal(request["amount"], "Сумма")
+    base_amount = _decimal(request["base_amount"], "Сумма BASE")
     available_base = Decimal(str(available_base))
     available_quote = Decimal(str(available_quote))
     fee = _decimal(taker_fee, "Комиссия") if Decimal(str(taker_fee)) != 0 else Decimal(0)
@@ -132,14 +133,11 @@ def prepare_bynex_payload(request, available_base, available_quote,
         raise ValueError("Некорректная ставка комиссии taker")
 
     if side == "BUY":
-        # User enters a QUOTE budget. Fee is paid on top of limit-price value.
-        base_amount = entered_amount / (price * (Decimal(1) + fee))
-        base_amount = _rounded_base_amount(base_amount, base)
+        # BASE quantity is calculated and rounded once by normalize_order_request.
         quote_cost = base_amount * price * (Decimal(1) + fee)
         if quote_cost > available_quote:
             raise ValueError(f"Недостаточно доступного баланса {quote}")
     else:
-        base_amount = _rounded_base_amount(entered_amount, base)
         if base_amount > available_base:
             raise ValueError(f"Недостаточно доступного баланса {base}")
 
