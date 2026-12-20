@@ -4324,10 +4324,6 @@ async function waitForBridgeCommand(commandId, timeoutMs = 60000) {
     return null;
 }
 
-function getOrderPriceDecimals(pair) {
-    return pair.split("-")[0] === "USDT" ? 5 : 2;
-}
-
 function validateOrderDialogValues() {
     if (!activeOrderPlacement) return false;
     const { pair, side } = activeOrderPlacement;
@@ -4335,17 +4331,18 @@ function validateOrderDialogValues() {
     const amountText = orderPlacementAmount.value.trim();
     const price = Number(priceText);
     const amount = Number(amountText);
-    const decimals = getOrderPriceDecimals(pair);
-    const base = pair.split("-")[0];
+    const decimals = Number(activeOrderPlacement.priceDecimals);
+    const minimumBaseAmount = Number(activeOrderPlacement.minBaseAmount);
     const takerFee = Number(activeOrderPlacement.takerFee ?? 0.0025);
-    const minimums = { USDT: 1, ETH: 0.001, LTC: 0.1, BTC: 0.0001, SOL: 0.01 };
-    if (!Number.isFinite(price) || price <= 0 ||
+    if (!Number.isInteger(decimals) || decimals < 0 ||
+        !Number.isFinite(minimumBaseAmount) || minimumBaseAmount <= 0 ||
+        !Number.isFinite(price) || price <= 0 ||
         !Number.isFinite(amount) || amount <= 0 ||
         (priceText.split(".")[1] || "").length > decimals) {
         return false;
     }
     const baseAmount = side === "BUY" ? amount / (price * (1 + takerFee)) : amount;
-    return baseAmount >= minimums[base];
+    return baseAmount >= minimumBaseAmount;
 }
 
 async function openOrderPlacementDialog(card, side) {
@@ -4355,7 +4352,7 @@ async function openOrderPlacementDialog(card, side) {
         alert("Сначала дождитесь обновления стакана для " + pair);
         return;
     }
-    activeOrderPlacement = { card, pair, side, takerFee: 0.0025 };
+    activeOrderPlacement = { card, pair, side, takerFee: 0.0025, priceDecimals: null, minBaseAmount: null };
     orderPlacementTitle.textContent = side === "BUY" ? "Лимитная покупка" : "Лимитная продажа";
     orderPlacementMeta.textContent = pair + " · " + (side === "BUY" ? "BUY" : "SELL");
     orderPlacementPrice.value = bestPrice;
@@ -4376,6 +4373,8 @@ async function openOrderPlacementDialog(card, side) {
             body: JSON.stringify({ pair })
         });
         activeOrderPlacement.takerFee = Number(accepted.taker_fee ?? 0.0025);
+        activeOrderPlacement.priceDecimals = Number(accepted.price_decimals);
+        activeOrderPlacement.minBaseAmount = String(accepted.min_base_amount);
         const command = await waitForBridgeCommand(accepted.command_id);
         if (!command) throw new Error("Истекло ожидание ответа Bridge. Проверьте подключение BYNEX.");
         if (command.status !== "succeeded") {
