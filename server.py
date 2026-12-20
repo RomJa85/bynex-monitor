@@ -2834,9 +2834,11 @@ class BynexHandler(SimpleHTTPRequestHandler):
             return
 
         if parsed.path == "/api/orders/placement-status":
-            if self.headers.get("Origin") not in (
+            origin = self.headers.get("Origin")
+            local_client = self.client_address[0] in ("127.0.0.1", "::1")
+            if origin not in (
                 GITHUB_ORIGIN, "http://127.0.0.1:8000", "http://localhost:8000"
-            ):
+            ) and not (origin is None and local_client):
                 self.send_json(403, {"error": "Origin not allowed"})
                 return
             params = parse_qs(parsed.query)
