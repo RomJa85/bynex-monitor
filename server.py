@@ -1227,7 +1227,6 @@ def request_order_placement(pair, side, price, amount, request_id, source="manua
         "pair": normalized["pair"],
         "side": normalized["side"],
         "price": normalized["price"],
-        "amount": normalized["amount"],
         "base_amount": normalized["base_amount"],
         "amount_currency": quote if normalized["side"] == "BUY" else base,
         "taker_fee": format(DEFAULT_TAKER_FEE, "f"),
