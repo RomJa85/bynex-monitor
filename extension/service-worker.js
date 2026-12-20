@@ -240,6 +240,7 @@ async function executeBridgeCommandOnce(command) {
     });
 
     let result;
+    let walletResponseReceived = false;
 
     try {
         const tabs = await chrome.tabs.query({ url: WALLET_URL_PATTERN });
@@ -251,7 +252,6 @@ async function executeBridgeCommandOnce(command) {
             throw new Error("wallet_page_missing");
         }
 
-        let walletResponseReceived = false;
         const response = await chrome.tabs.sendMessage(walletTab.id, {
             type: "BYNEX_COMMAND",
             command
@@ -273,7 +273,6 @@ async function executeBridgeCommandOnce(command) {
     } catch (error) {
         const errorText = String(error?.message || error).slice(0, 500);
         const errorIsUncertain = command.command_type === "orders.place" &&
-            typeof walletResponseReceived !== "undefined" &&
             walletResponseReceived !== true;
         result = {
             command_id: command.command_id,
