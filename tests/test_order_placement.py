@@ -23,6 +23,8 @@ class OrderPlacementRulesTests(unittest.TestCase):
             normalize_order_request("USDT-BYN", "BUY", "3.072781", "10")
         with self.assertRaisesRegex(ValueError, "не более 2"):
             normalize_order_request("ETH-USDT", "BUY", "1400.251", "10")
+        with self.assertRaisesRegex(ValueError, "не более 2"):
+            normalize_order_request("ETH-USDT", "BUY", "1400.250", "10")
 
     def test_supported_pairs_and_minimums(self):
         self.assertEqual(len(MIN_BASE_AMOUNT), 5)
