@@ -78,6 +78,8 @@ class BridgeOrderPlacementCommandTests(unittest.TestCase):
             "amount": "0.01",
             "amount_currency": "ETH",
             "taker_fee": "0.0025",
+            "min_base_amount": "0.001",
+            "price_decimals": 2,
             "source": "manual",
         }
         with tempfile.TemporaryDirectory() as directory:
