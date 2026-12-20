@@ -196,7 +196,10 @@ class BridgeCommandStore:
             connection.commit()
 
     def enqueue(self, command_type="diagnostics.ping", params=None, ttl_seconds=60,
-                command_id=None):
+                command_id=None, _allow_order_placement=False):
+        if command_type not in ("diagnostics.ping", "orders.balance") and not (
+                _allow_order_placement and command_type == "orders.place"):
+            raise ValueError("Use the dedicated method for trading commands")
         params = validate_command(command_type, params)
         if type(ttl_seconds) is not int or not 5 <= ttl_seconds <= MAX_COMMAND_TTL_SECONDS:
             raise ValueError("ttl_seconds must be between 5 and 300")
@@ -234,7 +237,7 @@ class BridgeCommandStore:
         validated = validate_command("orders.place", params)
         return self.enqueue(
             "orders.place", validated, ttl_seconds=ttl_seconds,
-            command_id=validated["request_id"]
+            command_id=validated["request_id"], _allow_order_placement=True
         )
 
     def enqueue_order_balance(self, pair, ttl_seconds=60):
