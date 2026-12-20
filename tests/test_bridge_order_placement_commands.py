@@ -21,7 +21,7 @@ class BridgeOrderPlacementCommandTests(unittest.TestCase):
             "pair": "USDT-BYN",
             "side": "BUY",
             "price": "3.07278",
-            "amount": "996.67",
+            "base_amount": "324.36",
             "amount_currency": "BYN",
             "taker_fee": "0.0025",
             "min_base_amount": "1",
@@ -39,7 +39,7 @@ class BridgeOrderPlacementCommandTests(unittest.TestCase):
             "pair": "ETH-USDT",
             "side": "BUY",
             "price": "1000.00",
-            "amount": "1",
+            "base_amount": "0.00099999",
             "amount_currency": "USDT",
             "taker_fee": "0.0025",
             "min_base_amount": "0.001",
@@ -56,7 +56,7 @@ class BridgeOrderPlacementCommandTests(unittest.TestCase):
             "pair": "LTC-USDT",
             "side": "SELL",
             "price": "85.12",
-            "amount": "0.1",
+            "base_amount": "0.1",
             "amount_currency": "LTC",
             "taker_fee": "0.0025",
             "min_base_amount": "0.1",
@@ -64,7 +64,7 @@ class BridgeOrderPlacementCommandTests(unittest.TestCase):
             "source": "manual",
         }
         self.assertEqual(validate_command("orders.place", params)["amount"], "0.1")
-        params["amount"] = "0.099"
+        params["base_amount"] = "0.099"
         with self.assertRaises(ValueError):
             validate_command("orders.place", params)
 
@@ -75,7 +75,7 @@ class BridgeOrderPlacementCommandTests(unittest.TestCase):
             "pair": "ETH-USDT",
             "side": "SELL",
             "price": "1400.25",
-            "amount": "0.01",
+            "base_amount": "0.01",
             "amount_currency": "ETH",
             "taker_fee": "0.0025",
             "min_base_amount": "0.001",
