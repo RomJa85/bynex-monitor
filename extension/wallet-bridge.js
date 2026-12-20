@@ -1247,7 +1247,14 @@
 
             if (found) {
                 // Refresh the server-side open-order snapshot before reporting success.
-                await pollOrders();
+                try {
+                    await pollOrders();
+                } catch (error) {
+                    bridgeLogger.warn(
+                        "Ордер подтверждён BYNEX, но снимок открытых ордеров не обновлён:",
+                        error?.message || String(error)
+                    );
+                }
             }
 
             return {
