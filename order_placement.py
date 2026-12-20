@@ -51,6 +51,18 @@ def price_precision(pair):
     return PRICE_DECIMALS["USDT"] if base == "USDT" else PRICE_DECIMALS["DEFAULT"]
 
 
+def pair_rules(pair):
+    if pair not in SUPPORTED_PAIRS:
+        raise ValueError("Неподдерживаемая торговая пара")
+    base, quote = SUPPORTED_PAIRS[pair]
+    return {
+        "base_currency": base,
+        "quote_currency": quote,
+        "min_base_amount": format(MIN_BASE_AMOUNT[base], "f"),
+        "price_decimals": price_precision(pair),
+    }
+
+
 def normalize_order_request(pair, side, price, amount, source="manual",
                            taker_fee=DEFAULT_TAKER_FEE):
     pair = str(pair or "").upper().strip()
