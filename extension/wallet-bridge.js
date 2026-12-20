@@ -1013,6 +1013,252 @@
                 }
             };
         }
+        const commandType = command?.command_type;
+        if (commandType === "orders.balance" || commandType === "orders.place") {
+            const params = command.params || {};
+            const pair = String(params.pair || "").toUpperCase();
+            const pairParts = pair.split("-");
+            const supportedPairs = new Set([
+                "USDT-BYN", "USDT-USD", "ETH-USDT", "ETH-BYN", "ETH-USD",
+                "LTC-USDT", "LTC-BYN", "LTC-USD", "BTC-USDT", "BTC-BYN",
+                "BTC-USD", "SOL-USDT", "SOL-BYN", "SOL-USD"
+            ]);
+            if (!supportedPairs.has(pair) || pairParts.length !== 2) {
+                return { ok: false, error: "unsupported_pair" };
+            }
+            if (command.expires_at && Date.parse(command.expires_at) <= Date.now()) {
+                return { ok: false, error: "command_expired" };
+            }
+            const activeInstance = instance;
+            if (!activeInstance || activeInstance.stopped) {
+                return { ok: false, error: "bridge_not_running" };
+            }
+            let authData;
+            try {
+                authData = JSON.parse(localStorage.getItem("bynex_token") || "null");
+            } catch {
+                return { ok: false, error: "invalid_auth_data" };
+            }
+            const token = typeof authData?.token === "string" ? authData.token : "";
+            if (!token) return { ok: false, error: "auth_token_unavailable" };
+
+            const [base, quote] = pairParts;
+            const balanceResponse = await fetch(
+                "https://bynex.io/trading/ru/api/balance/extended/currency/" +
+                    encodeURIComponent(base) + "," + encodeURIComponent(quote),
+                {
+                    method: "GET",
+                    headers: {
+                        "Accept": "application/json, text/plain, */*",
+                        "Authorization": "Bearer " + token
+                    },
+                    referrer: "https://bynex.io/trading/ru/wallets",
+                    mode: "cors",
+                    credentials: "include",
+                    cache: "no-store"
+                }
+            );
+            if (!balanceResponse.ok) {
+                return {
+                    ok: false,
+                    error: balanceResponse.status === 401 || balanceResponse.status === 403
+                        ? "auth_token_unavailable" : "balance_api_http_" + balanceResponse.status
+                };
+            }
+            const balanceRows = await balanceResponse.json();
+            if (!Array.isArray(balanceRows)) {
+                return { ok: false, error: "invalid_balance_response" };
+            }
+            const baseRow = balanceRows.find(item =>
+                String(item?.currency || "").toUpperCase() === base
+            );
+            const quoteRow = balanceRows.find(item =>
+                String(item?.currency || "").toUpperCase() === quote
+            );
+            if (!baseRow || !quoteRow) {
+                return { ok: false, error: "pair_balance_missing" };
+            }
+            const availableBase = Number(baseRow.balance);
+            const availableQuote = Number(quoteRow.balance);
+            if (!Number.isFinite(availableBase) || !Number.isFinite(availableQuote) ||
+                availableBase < 0 || availableQuote < 0) {
+                return { ok: false, error: "invalid_available_balance" };
+            }
+
+            if (commandType === "orders.balance") {
+                if (params.source !== "manual") {
+                    return { ok: false, error: "invalid_balance_source" };
+                }
+                return {
+                    ok: true,
+                    started_at: startedAt,
+                    duration_ms: Math.max(0, Math.round(performance.now() - started)),
+                    result: {
+                        pair,
+                        base_currency: base,
+                        quote_currency: quote,
+                        available_base: String(baseRow.balance),
+                        available_quote: String(quoteRow.balance)
+                    }
+                };
+            }
+
+            if (params.exchange_name !== "Bynex" ||
+                !["BUY", "SELL"].includes(params.side) ||
+                !["manual", "server_trigger"].includes(params.source) ||
+                typeof params.request_id !== "string" ||
+                params.request_id !== command.command_id) {
+                return { ok: false, error: "invalid_order_parameters" };
+            }
+            const price = Number(params.price);
+            const enteredAmount = Number(params.amount);
+            const takerFee = Number(params.taker_fee);
+            const priceDecimals = base === "USDT" ? 5 : 2;
+            const minimums = {
+                USDT: 1, ETH: 0.001, LTC: 0.1, BTC: 0.0001, SOL: 0.01
+            };
+            if (!Number.isFinite(price) || price <= 0 ||
+                !Number.isFinite(enteredAmount) || enteredAmount <= 0 ||
+                !Number.isFinite(takerFee) || takerFee < 0 || takerFee >= 1 ||
+                !/^\d+(?:\.\d+)?$/.test(String(params.price)) ||
+                (String(params.price).split(".")[1] || "").length > priceDecimals) {
+                return { ok: false, error: "invalid_order_precision_or_amount" };
+            }
+
+            let baseAmount;
+            if (params.side === "BUY") {
+                if (params.amount_currency !== quote) {
+                    return { ok: false, error: "invalid_buy_amount_currency" };
+                }
+                baseAmount = enteredAmount / (price * (1 + takerFee));
+                const quoteCost = baseAmount * price * (1 + takerFee);
+                if (quoteCost > availableQuote + Math.max(1e-10, availableQuote * 1e-12)) {
+                    return { ok: false, error: "insufficient_quote_balance" };
+                }
+            } else {
+                if (params.amount_currency !== base) {
+                    return { ok: false, error: "invalid_sell_amount_currency" };
+                }
+                baseAmount = enteredAmount;
+                if (baseAmount > availableBase + Math.max(1e-10, availableBase * 1e-12)) {
+                    return { ok: false, error: "insufficient_base_balance" };
+                }
+            }
+            if (baseAmount < minimums[base]) {
+                return { ok: false, error: "below_minimum_order_amount" };
+            }
+
+            const orderPayload = {
+                amount: baseAmount,
+                currencyPair: pair,
+                orderType: params.side === "BUY" ? "buyLimitOrder" : "sellLimitOrder",
+                price
+            };
+            let createResponse;
+            let responseText = "";
+            try {
+                createResponse = await fetch(
+                    "https://bynex.io/trading/ru/api/order",
+                    {
+                        method: "POST",
+                        headers: {
+                            "Accept": "application/json, text/plain, */*",
+                            "Authorization": "Bearer " + token,
+                            "Content-Type": "application/json"
+                        },
+                        body: JSON.stringify(orderPayload),
+                        referrer: "https://bynex.io/trading/ru/wallets",
+                        mode: "cors",
+                        credentials: "include",
+                        cache: "no-store"
+                    }
+                );
+                responseText = await createResponse.text();
+            } catch (error) {
+                // POST may have reached BYNEX. Never retry it automatically.
+                return {
+                    ok: true,
+                    started_at: startedAt,
+                    duration_ms: Math.max(0, Math.round(performance.now() - started)),
+                    result: {
+                        outcome: "uncertain",
+                        reason: "post_transport_error",
+                        message: String(error?.message || error).slice(0, 250)
+                    }
+                };
+            }
+
+            let createData = null;
+            try { createData = responseText ? JSON.parse(responseText) : null; } catch {}
+            if (!createResponse.ok) {
+                return {
+                    ok: true,
+                    started_at: startedAt,
+                    duration_ms: Math.max(0, Math.round(performance.now() - started)),
+                    result: {
+                        outcome: "rejected",
+                        http_status: createResponse.status,
+                        message: String(createData?.message || createData?.error || responseText || "BYNEX отклонил ордер").slice(0, 500)
+                    }
+                };
+            }
+            const orderId = createData?.id == null ? "" : String(createData.id);
+            if (!/^\d{1,80}$/.test(orderId)) {
+                return {
+                    ok: true,
+                    started_at: startedAt,
+                    duration_ms: Math.max(0, Math.round(performance.now() - started)),
+                    result: { outcome: "uncertain", reason: "missing_order_id" }
+                };
+            }
+
+            let found = false;
+            let verificationError = null;
+            try {
+                for (let attempt = 0; attempt < 3 && !found; attempt += 1) {
+                    if (attempt > 0) {
+                        await new Promise(resolve => setTimeout(resolve, 400));
+                    }
+                    const listResponse = await fetch(
+                        "https://bynex.io/trading/ru/api/order/list/trading?page=1&pageSize=100&status=confirmed&status=notConfirmed",
+                        {
+                            method: "GET",
+                            headers: {
+                                "Accept": "application/json, text/plain, */*",
+                                "Authorization": "Bearer " + token
+                            },
+                            referrer: "https://bynex.io/trading/ru/wallets",
+                            mode: "cors",
+                            credentials: "include",
+                            cache: "no-store"
+                        }
+                    );
+                    if (!listResponse.ok) throw new Error("open_orders_http_" + listResponse.status);
+                    const listPayload = await listResponse.json();
+                    const openOrders = extractOrderList(listPayload);
+                    if (openOrders === null) throw new Error("invalid_open_orders_response");
+                    found = openOrders.some(item => String(item?.id ?? "") === orderId);
+                }
+            } catch (error) {
+                verificationError = String(error?.message || error).slice(0, 250);
+            }
+
+            return {
+                ok: true,
+                started_at: startedAt,
+                duration_ms: Math.max(0, Math.round(performance.now() - started)),
+                result: {
+                    outcome: found ? "confirmed" : "uncertain",
+                    order_id: orderId,
+                    pair,
+                    side: params.side,
+                    amount: String(baseAmount),
+                    price: String(price),
+                    verification_error: verificationError
+                }
+            };
+        }
+
         if (command?.command_type !== "orders.cancel" ||
             command.params?.exchange_name !== "Bynex" ||
             typeof command.params?.order_id !== "string" ||
