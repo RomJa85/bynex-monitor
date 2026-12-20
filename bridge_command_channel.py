@@ -97,8 +97,10 @@ def validate_command(command_type, params):
         except (InvalidOperation, ValueError):
             raise ValueError("Invalid price, amount or fee") from None
         price_decimals = 5 if base == "USDT" else 2
+        price_text = str(params.get("price", "")).strip()
         if (not price.is_finite() or price <= 0 or
-                price != price.quantize(Decimal(1).scaleb(-price_decimals))):
+                not re.fullmatch(r"\d+(?:\.\d+)?", price_text) or
+                len(price_text.partition(".")[2]) > price_decimals):
             raise ValueError("Invalid order price precision")
         if not amount.is_finite() or amount <= 0:
             raise ValueError("Invalid order amount")
