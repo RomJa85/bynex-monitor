@@ -17,6 +17,7 @@ import time
 import uuid
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, timezone
+from order_placement import MIN_BASE_AMOUNT, SUPPORTED_PAIRS, price_precision
 
 PROTOCOL_VERSION = "1.0"
 ALLOWED_COMMANDS = {"diagnostics.ping", "orders.cancel", "orders.balance", "orders.place"}
@@ -52,18 +53,14 @@ def validate_command(command_type, params):
             raise ValueError("orders.balance requires pair and source")
         pair = str(params.get("pair", "")).upper().strip()
         source = str(params.get("source", "")).strip()
-        supported_pairs = {
-            "USDT-BYN", "USDT-USD", "ETH-USDT", "ETH-BYN", "ETH-USD",
-            "LTC-USDT", "LTC-BYN", "LTC-USD", "BTC-USDT", "BTC-BYN",
-            "BTC-USD", "SOL-USDT", "SOL-BYN", "SOL-USD",
-        }
-        if pair not in supported_pairs or source != "manual":
+        if pair not in SUPPORTED_PAIRS or source != "manual":
             raise ValueError("Invalid balance request")
         return {"pair": pair, "source": source}
     if command_type == "orders.place":
         required = {
             "request_id", "exchange_name", "pair", "side", "price",
-            "amount", "amount_currency", "taker_fee", "source"
+            "amount", "amount_currency", "taker_fee",
+            "min_base_amount", "price_decimals", "source"
         }
         if not isinstance(params, dict) or set(params) != required:
             raise ValueError("orders.place parameters are incomplete")
@@ -71,17 +68,7 @@ def validate_command(command_type, params):
         side = str(params.get("side", "")).upper().strip()
         source = str(params.get("source", "")).strip()
         base, quote = pair.split("-", 1) if "-" in pair else ("", "")
-        minimums = {
-            "USDT": Decimal("1"), "ETH": Decimal("0.001"),
-            "LTC": Decimal("0.1"), "BTC": Decimal("0.0001"),
-            "SOL": Decimal("0.01"),
-        }
-        supported_pairs = {
-            "USDT-BYN", "USDT-USD", "ETH-USDT", "ETH-BYN", "ETH-USD",
-            "LTC-USDT", "LTC-BYN", "LTC-USD", "BTC-USDT", "BTC-BYN",
-            "BTC-USD", "SOL-USDT", "SOL-BYN", "SOL-USD",
-        }
-        if params.get("exchange_name") != "Bynex" or pair not in supported_pairs:
+        if params.get("exchange_name") != "Bynex" or pair not in SUPPORTED_PAIRS:
             raise ValueError("Unsupported exchange or pair")
         if side not in ("BUY", "SELL") or source not in ("manual", "server_trigger"):
             raise ValueError("Invalid order side or source")
@@ -96,8 +83,12 @@ def validate_command(command_type, params):
             fee = Decimal(str(params.get("taker_fee")))
         except (InvalidOperation, ValueError):
             raise ValueError("Invalid price, amount or fee") from None
-        price_decimals = 5 if base == "USDT" else 2
+        price_decimals = price_precision(pair)
+        expected_minimum = MIN_BASE_AMOUNT[base]
         price_text = str(params.get("price", "")).strip()
+        if (params.get("price_decimals") != price_decimals or
+                str(params.get("min_base_amount")) != format(expected_minimum, "f")):
+            raise ValueError("Trading rules do not match the supported pair")
         if (not price.is_finite() or price <= 0 or
                 not re.fullmatch(r"\d+(?:\.\d+)?", price_text) or
                 len(price_text.partition(".")[2]) > price_decimals):
@@ -107,7 +98,7 @@ def validate_command(command_type, params):
         if not fee.is_finite() or fee < 0 or fee >= 1:
             raise ValueError("Invalid taker fee")
         base_amount = amount if side == "SELL" else amount / (price * (Decimal(1) + fee))
-        if base_amount < minimums[base]:
+        if base_amount < expected_minimum:
             raise ValueError("Order amount is below the pair minimum")
         return {
             "request_id": request_id, "exchange_name": "Bynex",
