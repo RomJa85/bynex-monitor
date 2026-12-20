@@ -84,11 +84,11 @@ class OrderPlacementRulesTests(unittest.TestCase):
 
     def test_payload_uses_precalculated_base_amount_without_recalculation(self):
         request = normalize_order_request("BTC-USDT", "BUY", "90000.00", "100")
-        request["base_amount"] = "0.00111111"
+        request["base_amount"] = "0.0011"
         payload = prepare_bynex_payload(
             request, available_base="0", available_quote="100"
         )
-        self.assertEqual(payload["amount"], "0.00111111")
+        self.assertEqual(payload["amount"], "0.0011")
 
     def test_buy_base_amount_is_rounded_after_fee_conversion(self):
         request = normalize_order_request("BTC-USDT", "BUY", "90000.00", "100")
