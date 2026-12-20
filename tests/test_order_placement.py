@@ -70,6 +70,26 @@ class OrderPlacementRulesTests(unittest.TestCase):
         )
         self.assertEqual(payload["amount"], "0.125")
 
+    def test_normalized_request_contains_final_base_amount(self):
+        sell = normalize_order_request(
+            "ETH-USDT", "SELL", "1400.25", "0.12500000374470385"
+        )
+        self.assertEqual(sell["base_amount"], "0.125")
+
+        buy = normalize_order_request("BTC-USDT", "BUY", "90000.00", "100")
+        expected = (
+            Decimal("100") / (Decimal("90000") * Decimal("1.0025"))
+        ).quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP)
+        self.assertEqual(buy["base_amount"], format(expected, "f"))
+
+    def test_payload_uses_precalculated_base_amount_without_recalculation(self):
+        request = normalize_order_request("BTC-USDT", "BUY", "90000.00", "100")
+        request["base_amount"] = "0.00111111"
+        payload = prepare_bynex_payload(
+            request, available_base="0", available_quote="100"
+        )
+        self.assertEqual(payload["amount"], "0.00111111")
+
     def test_buy_base_amount_is_rounded_after_fee_conversion(self):
         request = normalize_order_request("BTC-USDT", "BUY", "90000.00", "100")
         payload = prepare_bynex_payload(
