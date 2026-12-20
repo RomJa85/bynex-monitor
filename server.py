@@ -1234,7 +1234,7 @@ def request_order_placement(pair, side, price, amount, request_id, source="manua
     }
     command = bridge_command_store.enqueue_order_placement(params)
     return {
-        "created": command["status"] == "queued" and command["attempts"] == 0,
+        "created": command["status"] == "queued" and command["attempt"] == 1,
         "request_id": request_id,
         "command_id": command["command_id"],
         "status": command["status"],
