@@ -13,7 +13,7 @@ import uuid
 from diagnostic_events import DiagnosticEventStore
 from diagnostic_journal import DiagnosticJournal
 from balance_history import BalanceHistory
-from order_placement import normalize_order_request, DEFAULT_TAKER_FEE
+from order_placement import normalize_order_request, DEFAULT_TAKER_FEE, pair_rules
 from bridge_command_channel import (
     BridgeCommandStore, BridgeTicketStore, PROTOCOL_VERSION,
     encode_websocket_text, encode_websocket_control, receive_websocket_message,
@@ -1230,6 +1230,8 @@ def request_order_placement(pair, side, price, amount, request_id, source="manua
         "amount": normalized["amount"],
         "amount_currency": quote if normalized["side"] == "BUY" else base,
         "taker_fee": format(DEFAULT_TAKER_FEE, "f"),
+        "min_base_amount": pair_rules(normalized["pair"])["min_base_amount"],
+        "price_decimals": pair_rules(normalized["pair"])["price_decimals"],
         "source": source,
     }
     command = bridge_command_store.enqueue_order_placement(params)
@@ -3125,6 +3127,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                         "command_id": command["command_id"],
                         "status": command["status"],
                         "taker_fee": format(DEFAULT_TAKER_FEE, "f"),
+                        **pair_rules(payload.get("pair").upper().strip()),
                     })
                 else:
                     result = request_order_placement(
