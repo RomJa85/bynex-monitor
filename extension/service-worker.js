@@ -170,7 +170,9 @@ async function executeBridgeCommandOnce(command) {
         typeof command.params.price === "string" &&
         typeof command.params.amount === "string" &&
         typeof command.params.amount_currency === "string" &&
-        typeof command.params.taker_fee === "string";
+        typeof command.params.taker_fee === "string" &&
+        typeof command.params.min_base_amount === "string" &&
+        Number.isInteger(command.params.price_decimals);
     if (!command || typeof command.command_id !== "string" ||
         command.command_id.length === 0 || command.command_id.length > 128 ||
         !["diagnostics.ping", "orders.cancel", "orders.balance", "orders.place"].includes(command.command_type) ||
