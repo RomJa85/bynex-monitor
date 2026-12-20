@@ -62,6 +62,20 @@ class ExtensionOriginTests(unittest.TestCase):
         except HTTPError as exc:
             return exc.code, exc.read()
 
+    def _post_with_headers(self, path, origin, payload=None):
+        data = json.dumps(payload if payload is not None else PAYLOADS[path]).encode()
+        req = Request(
+            self.base + path,
+            data=data,
+            headers={"Origin": origin, "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urlopen(req, timeout=5) as resp:
+                return resp.status, dict(resp.headers)
+        except HTTPError as exc:
+            return exc.code, dict(exc.headers)
+
     def _get(self, path, origin):
         req = Request(self.base + path, headers={"Origin": origin}, method="GET")
         try:
@@ -156,7 +170,7 @@ class ExtensionOriginTests(unittest.TestCase):
                 server, "pair_rules",
                 return_value={"price_decimals": 2, "min_base_amount": "0.1"},
             ):
-                status, headers = self._post(
+                status, headers = self._post_with_headers(
                     "/api/orders/balance", origin, {"pair": "LTC-USDT"}
                 )
                 self.assertEqual(status, 202)
