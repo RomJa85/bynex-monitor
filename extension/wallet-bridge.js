@@ -1245,6 +1245,11 @@
                 verificationError = String(error?.message || error).slice(0, 250);
             }
 
+            if (found) {
+                // Refresh the server-side open-order snapshot before reporting success.
+                await pollOrders();
+            }
+
             return {
                 ok: true,
                 started_at: startedAt,
