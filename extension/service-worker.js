@@ -156,10 +156,27 @@ async function executeBridgeCommandOnce(command) {
         typeof command.params.order_id === "string" &&
         /^\d{1,80}$/.test(command.params.order_id) &&
         ["manual", "monitor_event"].includes(command.params.source);
+    const validBalance = command?.command_type === "orders.balance" &&
+        command.params && typeof command.params === "object" &&
+        /^[A-Z0-9]{2,12}-[A-Z0-9]{2,12}$/.test(command.params.pair) &&
+        command.params.source === "manual";
+    const validPlace = command?.command_type === "orders.place" &&
+        command.params && typeof command.params === "object" &&
+        command.params.exchange_name === "Bynex" &&
+        command.params.request_id === command.command_id &&
+        /^[A-Z0-9]{2,12}-[A-Z0-9]{2,12}$/.test(command.params.pair) &&
+        ["BUY", "SELL"].includes(command.params.side) &&
+        ["manual", "server_trigger"].includes(command.params.source) &&
+        typeof command.params.price === "string" &&
+        typeof command.params.amount === "string" &&
+        typeof command.params.amount_currency === "string" &&
+        typeof command.params.taker_fee === "string";
     if (!command || typeof command.command_id !== "string" ||
         command.command_id.length === 0 || command.command_id.length > 128 ||
-        !["diagnostics.ping", "orders.cancel"].includes(command.command_type) ||
+        !["diagnostics.ping", "orders.cancel", "orders.balance", "orders.place"].includes(command.command_type) ||
         (command.command_type === "orders.cancel" && !validCancel) ||
+        (command.command_type === "orders.balance" && !validBalance) ||
+        (command.command_type === "orders.place" && !validPlace) ||
         (command.command_type === "diagnostics.ping" &&
             command.params && Object.keys(command.params).length !== 0) ||
         !Number.isInteger(command.seq)) {
@@ -191,9 +208,9 @@ async function executeBridgeCommandOnce(command) {
 
     const markerKey = "bridgeCommandInFlight:" + command.command_id;
     const previousMarker = await chrome.storage.local.get({ [markerKey]: null });
-    if (command.command_type === "orders.cancel" && previousMarker[markerKey]) {
-        // A cancel may have reached BYNEX before the worker stopped. Never
-        // repeat DELETE when its outcome was not durably recorded.
+    if (["orders.cancel", "orders.place"].includes(command.command_type) && previousMarker[markerKey]) {
+        // A non-idempotent trading request may have reached BYNEX before the
+        // worker stopped. Never repeat it when its outcome is not durable.
         const uncertainResult = {
             command_id: command.command_id,
             status: "failed",
