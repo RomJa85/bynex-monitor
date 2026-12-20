@@ -1113,13 +1113,13 @@
             const price = Number(params.price);
             const enteredAmount = Number(params.amount);
             const takerFee = Number(params.taker_fee);
-            const priceDecimals = base === "USDT" ? 5 : 2;
-            const minimums = {
-                USDT: 1, ETH: 0.001, LTC: 0.1, BTC: 0.0001, SOL: 0.01
-            };
+            const priceDecimals = Number(params.price_decimals);
+            const minimumBaseAmount = Number(params.min_base_amount);
             if (!Number.isFinite(price) || price <= 0 ||
                 !Number.isFinite(enteredAmount) || enteredAmount <= 0 ||
                 !Number.isFinite(takerFee) || takerFee < 0 || takerFee >= 1 ||
+                !Number.isInteger(priceDecimals) || priceDecimals < 0 || priceDecimals > 10 ||
+                !Number.isFinite(minimumBaseAmount) || minimumBaseAmount <= 0 ||
                 !/^\d+(?:\.\d+)?$/.test(String(params.price)) ||
                 (String(params.price).split(".")[1] || "").length > priceDecimals) {
                 return { ok: false, error: "invalid_order_precision_or_amount" };
@@ -1144,7 +1144,7 @@
                     return { ok: false, error: "insufficient_base_balance" };
                 }
             }
-            if (baseAmount < minimums[base]) {
+            if (baseAmount < minimumBaseAmount) {
                 return { ok: false, error: "below_minimum_order_amount" };
             }
 
