@@ -1197,8 +1197,9 @@
                     started_at: startedAt,
                     duration_ms: Math.max(0, Math.round(performance.now() - started)),
                     result: {
-                        outcome: "rejected",
+                        outcome: createResponse.status >= 500 ? "uncertain" : "rejected",
                         http_status: createResponse.status,
+                        reason: createResponse.status >= 500 ? "by­nex_server_error" : "by­nex_rejected",
                         message: String(createData?.message || createData?.error || responseText || "BYNEX отклонил ордер").slice(0, 500)
                     }
                 };
