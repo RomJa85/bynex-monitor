@@ -29,7 +29,16 @@
     // Защита от повторной доставки команды в рамках одного документа.
     const commandExecutions = new Map();
     const commandResults = new Map();
+    const commandStages = new Map();
     const MAX_COMMAND_RESULTS = 100;
+
+    function setCommandStage(command, stage) {
+        const commandId = String(command?.command_id || "unknown");
+        commandStages.set(commandId, stage);
+        while (commandStages.size > MAX_COMMAND_RESULTS) {
+            commandStages.delete(commandStages.keys().next().value);
+        }
+    }
 
     function timestampedConsole(method, ...args) {
         const now = new Date();
@@ -1015,8 +1024,10 @@
         }
         const commandType = command?.command_type;
         if (commandType === "orders.balance" || commandType === "orders.place") {
+            setCommandStage(command, "Начало обработки команды");
             const params = command.params || {};
             const pair = String(params.pair || "").toUpperCase();
+            setCommandStage(command, "Проверка пары и срока действия команды");
             const pairParts = pair.split("-");
             const supportedPairs = new Set([
                 "USDT-BYN", "USDT-USD", "ETH-USDT", "ETH-BYN", "ETH-USD",
@@ -1033,6 +1044,7 @@
             if (!activeInstance || activeInstance.stopped) {
                 return { ok: false, error: "bridge_not_running" };
             }
+            setCommandStage(command, "Проверка авторизации BYNEX");
             let authData;
             try {
                 authData = JSON.parse(localStorage.getItem("bynex_token") || "null");
@@ -1043,6 +1055,7 @@
             if (!token) return { ok: false, error: "auth_token_unavailable" };
 
             const [base, quote] = pairParts;
+            setCommandStage(command, "GET balance: ожидание ответа BYNEX для " + pair);
             const balanceResponse = await fetch(
                 "https://bynex.io/trading/ru/api/balance/extended/currency/" +
                     encodeURIComponent(base) + "," + encodeURIComponent(quote),
@@ -1058,6 +1071,7 @@
                     cache: "no-store"
                 }
             );
+            setCommandStage(command, "GET balance: получен HTTP " + balanceResponse.status);
             if (!balanceResponse.ok) {
                 return {
                     ok: false,
@@ -1065,6 +1079,7 @@
                         ? "auth_token_unavailable" : "balance_api_http_" + balanceResponse.status
                 };
             }
+            setCommandStage(command, "GET balance: разбор JSON");
             const balanceRows = await balanceResponse.json();
             if (!Array.isArray(balanceRows)) {
                 return { ok: false, error: "invalid_balance_response" };
@@ -1078,6 +1093,7 @@
             if (!baseRow || !quoteRow) {
                 return { ok: false, error: "pair_balance_missing" };
             }
+            setCommandStage(command, "GET balance: найдены валюты BASE и QUOTE");
             const availableBase = Number(baseRow.balance);
             const availableQuote = Number(quoteRow.balance);
             if (!Number.isFinite(availableBase) || !Number.isFinite(availableQuote) ||
@@ -1085,6 +1101,7 @@
                 return { ok: false, error: "invalid_available_balance" };
             }
 
+            setCommandStage(command, "Баланс получен; проверка параметров ордера");
             if (commandType === "orders.balance") {
                 if (params.source !== "manual") {
                     return { ok: false, error: "invalid_balance_source" };
@@ -1129,6 +1146,7 @@
                 return { ok: false, error: "invalid_order_precision_or_amount" };
             }
 
+            setCommandStage(command, "Проверка суммы, комиссии и доступного остатка");
             if (params.side === "BUY") {
                 if (params.amount_currency !== quote) {
                     return { ok: false, error: "invalid_buy_amount_currency" };
@@ -1149,6 +1167,7 @@
                 return { ok: false, error: "below_minimum_order_amount" };
             }
 
+            setCommandStage(command, "Проверки пройдены; подготовка POST /api/order");
             const orderPayload = {
                 amount: baseAmount,
                 currencyPair: pair,
@@ -1158,6 +1177,7 @@
             let createResponse;
             let responseText = "";
             try {
+                setCommandStage(command, "Отправка POST /api/order");
                 createResponse = await fetch(
                     "https://bynex.io/trading/ru/api/order",
                     {
@@ -1175,6 +1195,7 @@
                         cache: "no-store"
                     }
                 );
+                setCommandStage(command, "POST /api/order: получен HTTP " + createResponse.status);
                 responseText = await createResponse.text();
             } catch (error) {
                 // POST may have reached BYNEX. Never retry it automatically.
@@ -1190,6 +1211,7 @@
                 };
             }
 
+            setCommandStage(command, "Разбор ответа POST /api/order");
             let createData = null;
             try { createData = responseText ? JSON.parse(responseText) : null; } catch {}
             if (!createResponse.ok) {
@@ -1215,6 +1237,7 @@
                 };
             }
 
+            setCommandStage(command, "POST успешен; проверка ID в списке открытых ордеров");
             let found = false;
             let verificationError = null;
             try {
@@ -1258,6 +1281,7 @@
                 }
             }
 
+            setCommandStage(command, found ? "Ордер найден в открытых ордерах" : "Проверка ордера не подтвердила его наличие");
             return {
                 ok: true,
                 started_at: startedAt,
@@ -1404,12 +1428,44 @@ function executeBridgeCommand(command) {
                 sendResponse({ ok: false, error: "sender_not_allowed" });
                 return;
             }
-            executeBridgeCommand(message.command)
-                .then(sendResponse)
-                .catch(error => sendResponse({
-                    ok: false,
-                    error: String(error?.message || error).slice(0, 300)
-                }));
+            const command = message.command;
+            const commandId = String(command?.command_id || "unknown");
+            setCommandStage(command, "Команда получена обработчиком Bridge");
+            executeBridgeCommand(command)
+                .then(result => {
+                    const stage = commandStages.get(commandId) || "этап не определён";
+                    if (result?.ok === false) {
+                        bridgeLogger.error("Команда Bridge отклонена:", {
+                            command_type: command?.command_type,
+                            command_id: commandId,
+                            stage,
+                            error: result.error || "unknown_error"
+                        });
+                    } else {
+                        bridgeLogger.info("Команда Bridge завершена:", {
+                            command_type: command?.command_type,
+                            command_id: commandId,
+                            stage,
+                            outcome: result?.result?.outcome || (result?.ok ? "ok" : "unknown"),
+                            duration_ms: result?.duration_ms
+                        });
+                    }
+                    sendResponse({ ...result, diagnostic_stage: stage });
+                })
+                .catch(error => {
+                    const stage = commandStages.get(commandId) || "этап не определён";
+                    bridgeLogger.error("Исключение при выполнении команды Bridge:", {
+                        command_type: command?.command_type,
+                        command_id: commandId,
+                        stage,
+                        error: String(error?.stack || error?.message || error).slice(0, 2000)
+                    });
+                    sendResponse({
+                        ok: false,
+                        error: String(error?.message || error).slice(0, 300),
+                        diagnostic_stage: stage
+                    });
+                });
             return true;
         }
         if (message?.type === "BYNEX_START") startBridge();
