@@ -168,7 +168,7 @@ async function executeBridgeCommandOnce(command) {
         ["BUY", "SELL"].includes(command.params.side) &&
         ["manual", "server_trigger"].includes(command.params.source) &&
         typeof command.params.price === "string" &&
-        typeof command.params.amount === "string" &&
+        typeof command.params.base_amount === "string" &&
         typeof command.params.amount_currency === "string" &&
         typeof command.params.taker_fee === "string" &&
         typeof command.params.min_base_amount === "string" &&
