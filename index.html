@@ -891,6 +891,7 @@ input[type="checkbox"] {
     font-size: 16px;
 }
 .order-dialog-status { min-height: 42px; margin: 14px 0; color: #aab6c5; white-space: pre-wrap; }
+.order-dialog-status.warning { color: #f0b45c; }
 .order-dialog-actions { display: flex; justify-content: flex-end; gap: 10px; }
 .order-dialog-actions button { padding: 10px 14px; border-radius: 6px; cursor: pointer; }
 .order-dialog-confirm { background: #176b4b; color: #fff; border: 0; }
@@ -4378,7 +4379,7 @@ async function openOrderPlacementDialog(card, side) {
         alert("Сначала дождитесь обновления стакана для " + pair);
         return;
     }
-    activeOrderPlacement = { card, pair, side, takerFee: 0.0025, priceDecimals: null, minBaseAmount: null };
+    activeOrderPlacement = { card, pair, side, takerFee: 0.0025, priceDecimals: null, minBaseAmount: null, immediateExecutionAcknowledged: false, immediateExecutionSignature: null };
     orderPlacementTitle.textContent = side === "BUY" ? "Лимитная покупка" : "Лимитная продажа";
     orderPlacementMeta.textContent = pair + " · " + (side === "BUY" ? "BUY" : "SELL");
     orderPlacementPrice.value = bestPrice;
@@ -4386,6 +4387,7 @@ async function openOrderPlacementDialog(card, side) {
     orderPlacementAmountLabel.textContent = side === "BUY"
         ? "Сумма в " + pair.split("-")[1]
         : "Сумма в " + pair.split("-")[0];
+    orderPlacementStatus.className = "order-dialog-status";
     orderPlacementStatus.textContent = "Получение актуального доступного баланса BYNEX…";
     orderPlacementConfirm.disabled = true;
     orderPlacementConfirm.textContent = "Подтвердить";
@@ -4434,6 +4436,15 @@ async function openOrderPlacementDialog(card, side) {
 }
 
 orderPlacementPrice.addEventListener("input", () => {
+    if (activeOrderPlacement) {
+        activeOrderPlacement.immediateExecutionAcknowledged = false;
+        activeOrderPlacement.immediateExecutionSignature = null;
+        orderPlacementConfirm.textContent = "Подтвердить";
+        if (orderPlacementStatus.classList.contains("warning")) {
+            orderPlacementStatus.className = "order-dialog-status";
+            orderPlacementStatus.textContent = "Цена изменена. Перед размещением будет повторно проверен актуальный стакан.";
+        }
+    }
     orderPlacementConfirm.disabled = !validateOrderDialogValues();
 });
 orderPlacementAmount.addEventListener("input", () => {
@@ -4441,23 +4452,88 @@ orderPlacementAmount.addEventListener("input", () => {
 });
 orderPlacementCancel.addEventListener("click", () => orderPlacementDialog.close());
 
+function findImmediateExecutionWarning(side, orderPrice, bestBid, bestAsk) {
+    if (side === "BUY" && orderPrice >= bestAsk) {
+        return {
+            oppositePrice: bestAsk,
+            signature: ["BUY", String(orderPrice), String(bestAsk)].join("|"),
+            message: "Цена покупки " + orderFormat(orderPrice) +
+                " выше или равна лучшей цене продажи " + orderFormat(bestAsk) +
+                ". Ордер может исполниться сразу с комиссией тейкера 0,25%."
+        };
+    }
+    if (side === "SELL" && orderPrice <= bestBid) {
+        return {
+            oppositePrice: bestBid,
+            signature: ["SELL", String(orderPrice), String(bestBid)].join("|"),
+            message: "Цена продажи " + orderFormat(orderPrice) +
+                " ниже или равна лучшей цене покупки " + orderFormat(bestBid) +
+                ". Ордер может исполниться сразу с комиссией тейкера 0,25%."
+        };
+    }
+    return null;
+}
+
 orderPlacementConfirm.addEventListener("click", async () => {
     if (!activeOrderPlacement || !validateOrderDialogValues()) return;
-    const { pair, side } = activeOrderPlacement;
-    const requestId = crypto.randomUUID();
-    const payload = {
-        request_id: requestId,
-        pair,
-        side,
-        price: orderPlacementPrice.value.trim(),
-        amount: orderPlacementAmount.value.trim()
-    };
+    const placement = activeOrderPlacement;
+    const { pair, side } = placement;
+    let allowRetry = true;
     orderPlacementConfirm.disabled = true;
     orderPlacementPrice.disabled = true;
     orderPlacementAmount.disabled = true;
     orderPlacementCancel.disabled = true;
-    orderPlacementStatus.textContent = "Отправка команды Bridge…";
+    orderPlacementStatus.className = "order-dialog-status";
+    orderPlacementStatus.textContent = "Проверка актуального стакана…";
+
     try {
+        // Перед каждым размещением получаем свежий стакан, а не полагаемся
+        // на значение, которое могло устареть в карточке монитора.
+        const book = await fetchOrderBookData(pair);
+        if (activeOrderPlacement !== placement) return;
+        const bids = (Array.isArray(book?.bids) ? book.bids : [])
+            .map(level => Number(level?.price))
+            .filter(price => Number.isFinite(price) && price > 0);
+        const asks = (Array.isArray(book?.asks) ? book.asks : [])
+            .map(level => Number(level?.price))
+            .filter(price => Number.isFinite(price) && price > 0);
+        if (!bids.length || !asks.length) {
+            throw new Error("Не удалось проверить лучшую цену: стакан пуст или неполон.");
+        }
+        const bestBid = Math.max(...bids);
+        const bestAsk = Math.min(...asks);
+        const orderPrice = Number(orderPlacementPrice.value.trim());
+        const warning = findImmediateExecutionWarning(side, orderPrice, bestBid, bestAsk);
+
+        if (warning) {
+            if (!placement.immediateExecutionAcknowledged ||
+                placement.immediateExecutionSignature !== warning.signature) {
+                placement.immediateExecutionAcknowledged = false;
+                placement.immediateExecutionSignature = warning.signature;
+                orderPlacementStatus.className = "order-dialog-status warning";
+                orderPlacementStatus.textContent = "ВНИМАНИЕ! " + warning.message +
+                    " Если вы намеренно хотите выставить такой ордер, нажмите «Подтвердить всё равно».";
+                orderPlacementConfirm.textContent = "Подтвердить всё равно";
+                return;
+            }
+        } else {
+            placement.immediateExecutionAcknowledged = false;
+            placement.immediateExecutionSignature = null;
+        }
+
+        const requestId = crypto.randomUUID();
+        const payload = {
+            request_id: requestId,
+            pair,
+            side,
+            price: orderPlacementPrice.value.trim(),
+            amount: orderPlacementAmount.value.trim()
+        };
+        orderPlacementStatus.className = "order-dialog-status";
+        orderPlacementStatus.textContent = "Отправка команды Bridge…";
+        // После передачи запроса серверу повторное нажатие не должно
+        // создавать второй ордер при неопределённом результате.
+        allowRetry = false;
         const accepted = await orderPlacementApi("/api/orders/place", {
             method: "POST",
             body: JSON.stringify(payload)
@@ -4493,13 +4569,17 @@ orderPlacementConfirm.addEventListener("click", async () => {
         }
     } catch (error) {
         orderPlacementStatus.textContent =
-            "Не удалось получить подтверждение: " + String(error?.message || error) +
-            ". Если запрос уже был отправлен, не повторяйте его до сверки.";
+            "Не удалось проверить стакан или получить подтверждение: " + String(error?.message || error) +
+            (allowRetry ? ". Размещение не отправлено; можно повторить проверку." :
+                ". Если запрос уже был отправлен, не повторяйте его до сверки.");
     } finally {
         orderPlacementCancel.disabled = false;
         orderPlacementPrice.disabled = false;
         orderPlacementAmount.disabled = false;
-        orderPlacementConfirm.disabled = true;
+        orderPlacementConfirm.disabled = !allowRetry;
+        if (allowRetry && orderPlacementConfirm.textContent !== "Подтвердить всё равно") {
+            orderPlacementConfirm.textContent = "Подтвердить";
+        }
     }
 });
 
