@@ -4335,7 +4335,9 @@ function validateOrderDialogValues() {
     const decimals = Number(activeOrderPlacement.priceDecimals);
     const minimumBaseAmount = Number(activeOrderPlacement.minBaseAmount);
     const takerFee = Number(activeOrderPlacement.takerFee ?? 0.0025);
-    if (!Number.isInteger(decimals) || decimals < 0 ||
+    const availableBalance = Number(activeOrderPlacement.availableBalance);
+    if (!Number.isFinite(availableBalance) || availableBalance < 0 ||
+        !Number.isInteger(decimals) || decimals < 0 ||
         !Number.isFinite(minimumBaseAmount) || minimumBaseAmount <= 0 ||
         !Number.isFinite(price) || price <= 0 ||
         !Number.isFinite(amount) || amount <= 0 ||
@@ -4343,7 +4345,24 @@ function validateOrderDialogValues() {
         return false;
     }
     const baseAmount = side === "BUY" ? amount / (price * (1 + takerFee)) : amount;
-    return baseAmount >= minimumBaseAmount;
+    if (baseAmount < minimumBaseAmount) return false;
+    const requiredBalance = side === "BUY" ? baseAmount * price * (1 + takerFee) : baseAmount;
+    return requiredBalance <= availableBalance + Math.max(1e-10, availableBalance * 1e-12);
+}
+
+function orderDialogBalanceError() {
+    if (!activeOrderPlacement) return "";
+    const { side, pair, availableBalance, takerFee = 0.0025 } = activeOrderPlacement;
+    const price = Number(orderPlacementPrice.value.trim());
+    const amount = Number(orderPlacementAmount.value.trim());
+    if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(amount) || amount <= 0) return "";
+    const required = side === "BUY"
+        ? amount / (price * (1 + Number(takerFee))) * price * (1 + Number(takerFee))
+        : amount;
+    if (required <= Number(availableBalance) + Math.max(1e-10, Number(availableBalance) * 1e-12)) return "";
+    const currency = side === "BUY" ? pair.split("-")[1] : pair.split("-")[0];
+    return "Недостаточно доступного баланса: требуется " + orderFormat(required) +
+        " " + currency + ", доступно " + orderFormat(availableBalance) + " " + currency + ".";
 }
 
 function orderPlacementErrorText(code, pair = "") {
@@ -4414,6 +4433,7 @@ async function openOrderPlacementDialog(card, side) {
             throw new Error("BYNEX не вернул доступный баланс для " + pair);
         }
         if (activeOrderPlacement?.card !== card || activeOrderPlacement?.pair !== pair) return;
+        activeOrderPlacement.availableBalance = Number(available);
         const balanceCurrency = side === "BUY" ? pair.split("-")[1] : pair.split("-")[0];
         const amountPrecision = { LTC: 8, BTC: 8, ETH: 8, SOL: 8 };
         const formattedAvailable = amountPrecision[balanceCurrency]
@@ -4444,10 +4464,14 @@ orderPlacementPrice.addEventListener("input", () => {
             orderPlacementStatus.textContent = "Цена изменена. Перед размещением будет повторно проверен актуальный стакан.";
         }
     }
+    const balanceError = orderDialogBalanceError();
     orderPlacementConfirm.disabled = !validateOrderDialogValues();
+    if (balanceError) orderPlacementStatus.textContent = balanceError;
 });
 orderPlacementAmount.addEventListener("input", () => {
+    const balanceError = orderDialogBalanceError();
     orderPlacementConfirm.disabled = !validateOrderDialogValues();
+    if (balanceError) orderPlacementStatus.textContent = balanceError;
 });
 orderPlacementCancel.addEventListener("click", () => orderPlacementDialog.close());
 
@@ -4544,7 +4568,7 @@ orderPlacementConfirm.addEventListener("click", async () => {
             const error = command.error || "Ошибка Bridge";
             orderPlacementStatus.textContent = error === "execution_outcome_unknown"
                 ? "Неопределённый результат: запрос мог быть принят BYNEX. Автоматическая повторная отправка запрещена. Проверьте открытые ордера."
-                : "BYNEX не подтвердил размещение: " + error;
+                : "Bridge отклонил команду до отправки ордера в BYNEX: " + orderPlacementErrorText(error, pair);
             return;
         }
         const result = command.result || {};
