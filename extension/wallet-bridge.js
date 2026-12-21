@@ -35,8 +35,36 @@
     function setCommandStage(command, stage) {
         const commandId = String(command?.command_id || "unknown");
         commandStages.set(commandId, stage);
+        if (command?.command_type === "orders.place") {
+            bridgeLogger.info("Размещение ордера: этап", {
+                command_id: commandId,
+                stage
+            });
+        }
         while (commandStages.size > MAX_COMMAND_RESULTS) {
             commandStages.delete(commandStages.keys().next().value);
+        }
+    }
+
+    // Ограничиваем не только ожидание заголовков, но и чтение тела ответа.
+    // Это важно: fetch() может вернуть HTTP 200, а response.json()/text() зависнуть.
+    async function fetchTextWithTimeout(url, options, timeoutMs, label) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+            const response = await fetch(url, {
+                ...options,
+                signal: controller.signal
+            });
+            const text = await response.text();
+            return { response, text };
+        } catch (error) {
+            if (controller.signal.aborted) {
+                throw new Error(label + "_timeout_" + timeoutMs + "ms");
+            }
+            throw error;
+        } finally {
+            clearTimeout(timer);
         }
     }
 
@@ -1056,7 +1084,7 @@
 
             const [base, quote] = pairParts;
             setCommandStage(command, "GET balance: ожидание ответа BYNEX для " + pair);
-            const balanceResponse = await fetch(
+            const balanceResult = await fetchTextWithTimeout(
                 "https://bynex.io/trading/ru/api/balance/extended/currency/" +
                     encodeURIComponent(base) + "," + encodeURIComponent(quote),
                 {
@@ -1069,9 +1097,12 @@
                     mode: "cors",
                     credentials: "include",
                     cache: "no-store"
-                }
+                },
+                15000,
+                "balance_api"
             );
-            setCommandStage(command, "GET balance: получен HTTP " + balanceResponse.status);
+            const balanceResponse = balanceResult.response;
+            setCommandStage(command, "GET balance: получен HTTP " + balanceResponse.status + ", тело ответа прочитано");
             if (!balanceResponse.ok) {
                 return {
                     ok: false,
@@ -1080,7 +1111,12 @@
                 };
             }
             setCommandStage(command, "GET balance: разбор JSON");
-            const balanceRows = await balanceResponse.json();
+            let balanceRows;
+            try {
+                balanceRows = JSON.parse(balanceResult.text);
+            } catch {
+                return { ok: false, error: "invalid_balance_json" };
+            }
             if (!Array.isArray(balanceRows)) {
                 return { ok: false, error: "invalid_balance_response" };
             }
@@ -1178,7 +1214,7 @@
             let responseText = "";
             try {
                 setCommandStage(command, "Отправка POST /api/order");
-                createResponse = await fetch(
+                const createResult = await fetchTextWithTimeout(
                     "https://bynex.io/trading/ru/api/order",
                     {
                         method: "POST",
@@ -1193,10 +1229,13 @@
                         mode: "cors",
                         credentials: "include",
                         cache: "no-store"
-                    }
+                    },
+                    20000,
+                    "order_post"
                 );
-                setCommandStage(command, "POST /api/order: получен HTTP " + createResponse.status);
-                responseText = await createResponse.text();
+                createResponse = createResult.response;
+                responseText = createResult.text;
+                setCommandStage(command, "POST /api/order: получен HTTP " + createResponse.status + ", тело ответа прочитано");
             } catch (error) {
                 // POST may have reached BYNEX. Never retry it automatically.
                 return {
@@ -1245,7 +1284,7 @@
                     if (attempt > 0) {
                         await new Promise(resolve => setTimeout(resolve, 400));
                     }
-                    const listResponse = await fetch(
+                    const listResult = await fetchTextWithTimeout(
                         "https://bynex.io/trading/ru/api/order/list/trading?page=1&pageSize=25&status=confirmed&status=notConfirmed",
                         {
                             method: "GET",
@@ -1257,10 +1296,15 @@
                             mode: "cors",
                             credentials: "include",
                             cache: "no-store"
-                        }
+                        },
+                        10000,
+                        "open_orders"
                     );
+                    const listResponse = listResult.response;
                     if (!listResponse.ok) throw new Error("open_orders_http_" + listResponse.status);
-                    const listPayload = await listResponse.json();
+                    let listPayload;
+                    try { listPayload = JSON.parse(listResult.text); }
+                    catch { throw new Error("invalid_open_orders_json"); }
                     const openOrders = extractOrderList(listPayload);
                     if (openOrders === null) throw new Error("invalid_open_orders_response");
                     found = openOrders.some(item => String(item?.id ?? "") === orderId);
