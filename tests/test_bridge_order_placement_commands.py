@@ -63,7 +63,7 @@ class BridgeOrderPlacementCommandTests(unittest.TestCase):
             "price_decimals": 2,
             "source": "manual",
         }
-        self.assertEqual(validate_command("orders.place", params)["amount"], "0.1")
+        self.assertEqual(validate_command("orders.place", params)["base_amount"], "0.1")
         params["base_amount"] = "0.099"
         with self.assertRaises(ValueError):
             validate_command("orders.place", params)
