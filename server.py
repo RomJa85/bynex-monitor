@@ -801,6 +801,19 @@ def retry_order_notifications():
             if order_id not in orders_notification_inflight:
                 orders_notification_inflight.add(order_id)
                 pending_notifications.append(dict(item))
+    with lock:
+        progress_events = []
+        for event in orders_state["progress_notifications"]:
+            event_key = "progress:" + str(event.get("event_id", ""))
+            if event.get("notification_sent"):
+                continue
+            if not telegram_notification_enabled("order_progress"):
+                event["notification_sent"] = True
+                skipped_disabled_notifications = True
+                continue
+            if event_key not in orders_notification_inflight:
+                orders_notification_inflight.add(event_key)
+                progress_events.append(dict(event))
     if skipped_cancellation_notifications or skipped_disabled_notifications:
         persist_orders_state()
     for item in pending_notifications:
@@ -822,21 +835,6 @@ def retry_order_notifications():
             if sent:
                 persist_orders_state()
 
-    with lock:
-        progress_events = []
-        for event in orders_state["progress_notifications"]:
-            event_key = "progress:" + str(event.get("event_id", ""))
-            if event.get("notification_sent"):
-                continue
-            if not telegram_notification_enabled("order_progress"):
-                event["notification_sent"] = True
-                skipped_disabled_notifications = True
-                continue
-            if event_key not in orders_notification_inflight:
-                orders_notification_inflight.add(event_key)
-                progress_events.append(dict(event))
-    if skipped_disabled_notifications:
-        persist_orders_state()
     for event in progress_events:
         event_key = "progress:" + str(event.get("event_id", ""))
         sent = False
