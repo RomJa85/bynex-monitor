@@ -853,6 +853,50 @@ input[type="checkbox"] {
 .balance-history-negative { color:#f07878; }
 .balance-history-empty { padding:18px; text-align:center; color:#8d9aab; }
 
+ 
+.order-place-button {
+    margin-top: 10px;
+    min-width: 82px;
+    border: 1px solid #43536a;
+    border-radius: 6px;
+    padding: 8px 12px;
+    color: #fff;
+    font-weight: 700;
+    cursor: pointer;
+}
+.order-place-button.buy { background: #176b4b; }
+.order-place-button.sell { background: #8a3e43; }
+.order-place-button:disabled { opacity: .55; cursor: not-allowed; }
+
+#orderPlacementDialog {
+    width: min(420px, calc(100vw - 28px));
+    border: 1px solid #43536a;
+    border-radius: 12px;
+    padding: 22px;
+    background: #172333;
+    color: #e8edf5;
+}
+#orderPlacementDialog::backdrop { background: rgba(0, 0, 0, .68); }
+#orderPlacementDialog h2 { margin: 0 0 8px; font-size: 20px; }
+.order-dialog-meta { color: #aab6c5; margin-bottom: 18px; }
+.order-dialog-field { display: block; margin: 12px 0; }
+.order-dialog-field span { display: block; margin-bottom: 6px; color: #aab6c5; }
+.order-dialog-field input {
+    width: 100%;
+    padding: 11px;
+    border: 1px solid #43536a;
+    border-radius: 6px;
+    background: #202e3e;
+    color: #fff;
+    font-size: 16px;
+}
+.order-dialog-status { min-height: 42px; margin: 14px 0; color: #aab6c5; white-space: pre-wrap; }
+.order-dialog-status.warning { color: #f0b45c; }
+.order-dialog-actions { display: flex; justify-content: flex-end; gap: 10px; }
+.order-dialog-actions button { padding: 10px 14px; border-radius: 6px; cursor: pointer; }
+.order-dialog-confirm { background: #176b4b; color: #fff; border: 0; }
+.order-dialog-cancel { background: #334155; color: #fff; border: 1px solid #43536a; }
+
 </style>
 </head>
 
@@ -1190,6 +1234,24 @@ input[type="checkbox"] {
     <div id="monitors"></div>
 
 </div>
+
+<dialog id="orderPlacementDialog">
+    <h2 id="orderPlacementTitle">Лимитный ордер</h2>
+    <div class="order-dialog-meta" id="orderPlacementMeta"></div>
+    <label class="order-dialog-field">
+        <span>Цена</span>
+        <input id="orderPlacementPrice" type="number" min="0" step="any" inputmode="decimal">
+    </label>
+    <label class="order-dialog-field">
+        <span id="orderPlacementAmountLabel">Сумма</span>
+        <input id="orderPlacementAmount" type="number" min="0" step="any" inputmode="decimal">
+    </label>
+    <div class="order-dialog-status" id="orderPlacementStatus" role="status" aria-live="polite"></div>
+    <div class="order-dialog-actions">
+        <button type="button" class="order-dialog-cancel" id="orderPlacementCancel">Закрыть</button>
+        <button type="button" class="order-dialog-confirm" id="orderPlacementConfirm" disabled>Подтвердить</button>
+    </div>
+</dialog>
 
 <script>
 
@@ -1676,6 +1738,7 @@ function addMonitor(initialPair = "USDT-BYN", savedCard = null, scrollToNewCard 
                         <div class="volume">
                             Объём: <span class="bid-volume">—</span>
                         </div>
+                        <button type="button" class="order-place-button buy place-buy-button">BUY</button>
                     </div>
 
                     <div class="price-controller" data-side="bid">
@@ -1712,6 +1775,7 @@ function addMonitor(initialPair = "USDT-BYN", savedCard = null, scrollToNewCard 
                         <div class="volume">
                             Объём: <span class="ask-volume">—</span>
                         </div>
+                        <button type="button" class="order-place-button sell place-sell-button">SELL</button>
                     </div>
 
                     <div class="price-controller" data-side="ask">
@@ -1845,6 +1909,8 @@ function addMonitor(initialPair = "USDT-BYN", savedCard = null, scrollToNewCard 
     // При смене торговой пары сбрасываем контрольные цены:
     // значения в разных парах могут быть несопоставимы.
     select.addEventListener("change", function() {
+        delete card.dataset.bestBid;
+        delete card.dataset.bestAsk;
         card._collapseTitle.textContent = "Торговая пара: " +
             (select.options[select.selectedIndex]?.textContent || select.value);
         ["bid", "ask"].forEach(side => {
@@ -1879,6 +1945,13 @@ function addMonitor(initialPair = "USDT-BYN", savedCard = null, scrollToNewCard 
         card.remove();
         scheduleConfigSave();
     });
+
+    card.querySelector(".place-buy-button").addEventListener("click", () =>
+        openOrderPlacementDialog(card, "BUY")
+    );
+    card.querySelector(".place-sell-button").addEventListener("click", () =>
+        openOrderPlacementDialog(card, "SELL")
+    );
 
     // Сразу получаем данные для новой пары
     getOrderBook(card);
@@ -2119,6 +2192,8 @@ async function getOrderBook(card) {
 
         const bidPrice = Number(bestBid.price);
         const askPrice = Number(bestAsk.price);
+        card.dataset.bestBid = String(bestBid.price);
+        card.dataset.bestAsk = String(bestAsk.price);
 
         card.querySelector(".bid-price").textContent =
             formatNumber(bidPrice);
@@ -4204,6 +4279,329 @@ async function saveTelegramNotificationSettings() {
 }
 telegramNotificationSaveButton.addEventListener("click", saveTelegramNotificationSettings);
 loadTelegramNotificationSettings();
+
+
+const orderPlacementDialog = document.getElementById("orderPlacementDialog");
+const orderPlacementTitle = document.getElementById("orderPlacementTitle");
+const orderPlacementMeta = document.getElementById("orderPlacementMeta");
+const orderPlacementPrice = document.getElementById("orderPlacementPrice");
+const orderPlacementAmount = document.getElementById("orderPlacementAmount");
+const orderPlacementAmountLabel = document.getElementById("orderPlacementAmountLabel");
+const orderPlacementStatus = document.getElementById("orderPlacementStatus");
+const orderPlacementConfirm = document.getElementById("orderPlacementConfirm");
+const orderPlacementCancel = document.getElementById("orderPlacementCancel");
+let activeOrderPlacement = null;
+
+function orderPlacementDelay(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function orderPlacementApi(path, options = {}) {
+    const response = await fetch(API_BASE + path, {
+        cache: "no-store",
+        ...options,
+        headers: {
+            "Content-Type": "application/json",
+            ...(options.headers || {})
+        }
+    });
+    let data = null;
+    try { data = await response.json(); } catch {}
+    if (!response.ok) {
+        throw new Error(data?.error || ("HTTP " + response.status));
+    }
+    return data;
+}
+
+async function waitForBridgeCommand(commandId, timeoutMs = 60000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        const item = await orderPlacementApi(
+            "/api/orders/placement-status?command_id=" + encodeURIComponent(commandId)
+        );
+        if (["succeeded", "failed", "expired"].includes(item.status)) return item;
+        await orderPlacementDelay(500);
+    }
+    return null;
+}
+
+function validateOrderDialogValues() {
+    if (!activeOrderPlacement) return false;
+    const { pair, side } = activeOrderPlacement;
+    const priceText = orderPlacementPrice.value.trim();
+    const amountText = orderPlacementAmount.value.trim();
+    const price = Number(priceText);
+    const amount = Number(amountText);
+    const decimals = Number(activeOrderPlacement.priceDecimals);
+    const minimumBaseAmount = Number(activeOrderPlacement.minBaseAmount);
+    const takerFee = Number(activeOrderPlacement.takerFee ?? 0.0025);
+    const availableBalance = Number(activeOrderPlacement.availableBalance);
+    if (!Number.isFinite(availableBalance) || availableBalance < 0 ||
+        !Number.isInteger(decimals) || decimals < 0 ||
+        !Number.isFinite(minimumBaseAmount) || minimumBaseAmount <= 0 ||
+        !Number.isFinite(price) || price <= 0 ||
+        !Number.isFinite(amount) || amount <= 0 ||
+        (priceText.split(".")[1] || "").length > decimals) {
+        return false;
+    }
+    const baseAmount = side === "BUY" ? amount / (price * (1 + takerFee)) : amount;
+    if (baseAmount < minimumBaseAmount) return false;
+    const requiredBalance = side === "BUY" ? baseAmount * price * (1 + takerFee) : baseAmount;
+    return requiredBalance <= availableBalance + Math.max(1e-10, availableBalance * 1e-12);
+}
+
+function orderDialogBalanceError() {
+    if (!activeOrderPlacement) return "";
+    const { side, pair, availableBalance, takerFee = 0.0025 } = activeOrderPlacement;
+    const price = Number(orderPlacementPrice.value.trim());
+    const amount = Number(orderPlacementAmount.value.trim());
+    if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(amount) || amount <= 0) return "";
+    const required = side === "BUY"
+        ? amount / (price * (1 + Number(takerFee))) * price * (1 + Number(takerFee))
+        : amount;
+    if (required <= Number(availableBalance) + Math.max(1e-10, Number(availableBalance) * 1e-12)) return "";
+    const currency = side === "BUY" ? pair.split("-")[1] : pair.split("-")[0];
+    return "Недостаточно доступного баланса: требуется " + orderFormat(required) +
+        " " + currency + ", доступно " + orderFormat(availableBalance) + " " + currency + ".";
+}
+
+function orderPlacementErrorText(code, pair = "") {
+    const messages = {
+        wallet_page_missing: "Не найдена открытая страница BYNEX Wallets. Откройте кошелёк BYNEX в Chrome.",
+        auth_token_unavailable: "Сессия BYNEX отсутствует или истекла. Авторизуйтесь на BYNEX.",
+        invalid_auth_data: "Не удалось прочитать данные сессии BYNEX. Перезагрузите страницу кошелька.",
+        bridge_not_running: "Расширение BYNEX Monitor Bridge не запущено.",
+        unsupported_pair: "Эта торговая пара не поддерживается.",
+        pair_balance_missing: "BYNEX не вернул баланс одной из валют пары.",
+        invalid_balance_response: "BYNEX вернул баланс в неизвестном формате.",
+        insufficient_quote_balance: "Недостаточно доступного баланса котируемой валюты.",
+        insufficient_base_balance: "Недостаточно доступного баланса базовой валюты.",
+        below_minimum_order_amount: "Сумма ордера меньше минимального размера для " + pair + ".",
+        invalid_order_precision_or_amount: "Проверьте цену и сумму ордера.",
+        invalid_buy_amount_currency: "Некорректная единица суммы BUY.",
+        invalid_sell_amount_currency: "Некорректная единица суммы SELL.",
+        command_expired: "Команда размещения истекла до выполнения.",
+        execution_outcome_unknown: "Результат неопределён: запрос мог быть принят BYNEX. Не отправляйте ордер повторно до проверки открытых ордеров."
+    };
+    if (messages[code]) return messages[code];
+    if (String(code || "").startsWith("balance_api_http_")) {
+        return "BYNEX не смог предоставить актуальный баланс (HTTP " +
+            String(code).replace("balance_api_http_", "") + ").";
+    }
+    return String(code || "Неизвестная ошибка");
+}
+
+async function openOrderPlacementDialog(card, side) {
+    const pair = card.querySelector(".pair-select").value;
+    const bestPrice = side === "BUY" ? card.dataset.bestBid : card.dataset.bestAsk;
+    if (!bestPrice || !Number.isFinite(Number(bestPrice))) {
+        alert("Сначала дождитесь обновления стакана для " + pair);
+        return;
+    }
+    activeOrderPlacement = { card, pair, side, takerFee: 0.0025, priceDecimals: null, minBaseAmount: null, immediateExecutionSignature: null };
+    orderPlacementTitle.textContent = side === "BUY" ? "Лимитная покупка" : "Лимитная продажа";
+    orderPlacementMeta.textContent = pair + " · " + (side === "BUY" ? "BUY" : "SELL");
+    orderPlacementPrice.value = bestPrice;
+    orderPlacementAmount.value = "";
+    orderPlacementAmountLabel.textContent = side === "BUY"
+        ? "Сумма в " + pair.split("-")[1]
+        : "Сумма в " + pair.split("-")[0];
+    orderPlacementStatus.className = "order-dialog-status";
+    orderPlacementStatus.textContent = "Получение актуального доступного баланса BYNEX…";
+    orderPlacementConfirm.disabled = true;
+    orderPlacementConfirm.textContent = "Подтвердить";
+    orderPlacementPrice.disabled = true;
+    orderPlacementAmount.disabled = true;
+    if (!orderPlacementDialog.open) orderPlacementDialog.showModal();
+
+    try {
+        const accepted = await orderPlacementApi("/api/orders/balance", {
+            method: "POST",
+            body: JSON.stringify({ pair })
+        });
+        activeOrderPlacement.takerFee = Number(accepted.taker_fee ?? 0.0025);
+        activeOrderPlacement.priceDecimals = Number(accepted.price_decimals);
+        activeOrderPlacement.minBaseAmount = String(accepted.min_base_amount);
+        const command = await waitForBridgeCommand(accepted.command_id);
+        if (!command) throw new Error("Истекло ожидание ответа Bridge. Проверьте подключение BYNEX.");
+        if (command.status !== "succeeded") {
+            throw new Error(orderPlacementErrorText(command.error || "Не удалось получить баланс BYNEX", pair));
+        }
+        const balances = command.result || {};
+        const available = side === "BUY" ? balances.available_quote : balances.available_base;
+        if (available == null || !Number.isFinite(Number(available))) {
+            throw new Error("BYNEX не вернул доступный баланс для " + pair);
+        }
+        if (activeOrderPlacement?.card !== card || activeOrderPlacement?.pair !== pair) return;
+        activeOrderPlacement.availableBalance = Number(available);
+        const balanceCurrency = side === "BUY" ? pair.split("-")[1] : pair.split("-")[0];
+        const amountPrecision = { LTC: 8, BTC: 8, ETH: 8, SOL: 8 };
+        const formattedAvailable = amountPrecision[balanceCurrency]
+            ? Number(available).toLocaleString("ru-RU", {
+                minimumFractionDigits: 0,
+                maximumFractionDigits: amountPrecision[balanceCurrency]
+            })
+            : walletAssetFormat(available, balanceCurrency);
+        orderPlacementAmount.value = formattedAvailable.replace(/\s/g, "").replace(",", ".");
+        orderPlacementPrice.disabled = false;
+        orderPlacementAmount.disabled = false;
+        orderPlacementConfirm.disabled = !validateOrderDialogValues();
+        orderPlacementStatus.textContent = "Доступно: " + formattedAvailable + " " +
+            balanceCurrency +
+            ". Открытые ордера не включены в доступный остаток.";
+    } catch (error) {
+        orderPlacementStatus.textContent = "Не удалось подготовить ордер: " +
+            String(error?.message || error);
+    }
+}
+
+orderPlacementPrice.addEventListener("input", () => {
+    if (activeOrderPlacement) {
+        activeOrderPlacement.immediateExecutionSignature = null;
+        orderPlacementConfirm.textContent = "Подтвердить";
+        if (orderPlacementStatus.classList.contains("warning")) {
+            orderPlacementStatus.className = "order-dialog-status";
+            orderPlacementStatus.textContent = "Цена изменена. Перед размещением будет повторно проверен актуальный стакан.";
+        }
+    }
+    const balanceError = orderDialogBalanceError();
+    orderPlacementConfirm.disabled = !validateOrderDialogValues();
+    if (balanceError) orderPlacementStatus.textContent = balanceError;
+});
+orderPlacementAmount.addEventListener("input", () => {
+    const balanceError = orderDialogBalanceError();
+    orderPlacementConfirm.disabled = !validateOrderDialogValues();
+    if (balanceError) orderPlacementStatus.textContent = balanceError;
+});
+orderPlacementCancel.addEventListener("click", () => orderPlacementDialog.close());
+
+function findImmediateExecutionWarning(side, orderPrice, bestBid, bestAsk) {
+    if (side === "BUY" && orderPrice >= bestAsk) {
+        return {
+            oppositePrice: bestAsk,
+            signature: ["BUY", String(orderPrice), String(bestAsk)].join("|"),
+            message: "Цена покупки " + orderFormat(orderPrice) +
+                " выше или равна лучшей цене продажи " + orderFormat(bestAsk) +
+                ". Ордер может исполниться сразу с комиссией тейкера 0,25%."
+        };
+    }
+    if (side === "SELL" && orderPrice <= bestBid) {
+        return {
+            oppositePrice: bestBid,
+            signature: ["SELL", String(orderPrice), String(bestBid)].join("|"),
+            message: "Цена продажи " + orderFormat(orderPrice) +
+                " ниже или равна лучшей цене покупки " + orderFormat(bestBid) +
+                ". Ордер может исполниться сразу с комиссией тейкера 0,25%."
+        };
+    }
+    return null;
+}
+
+orderPlacementConfirm.addEventListener("click", async () => {
+    if (!activeOrderPlacement || !validateOrderDialogValues()) return;
+    const placement = activeOrderPlacement;
+    const { pair, side } = placement;
+    let allowRetry = true;
+    orderPlacementConfirm.disabled = true;
+    orderPlacementPrice.disabled = true;
+    orderPlacementAmount.disabled = true;
+    orderPlacementCancel.disabled = true;
+    orderPlacementStatus.className = "order-dialog-status";
+    orderPlacementStatus.textContent = "Проверка актуального стакана…";
+
+    try {
+        // Перед каждым размещением получаем свежий стакан, а не полагаемся
+        // на значение, которое могло устареть в карточке монитора.
+        const book = await fetchOrderBookData(pair);
+        if (activeOrderPlacement !== placement) return;
+        const bids = (Array.isArray(book?.bids) ? book.bids : [])
+            .map(level => Number(level?.price))
+            .filter(price => Number.isFinite(price) && price > 0);
+        const asks = (Array.isArray(book?.asks) ? book.asks : [])
+            .map(level => Number(level?.price))
+            .filter(price => Number.isFinite(price) && price > 0);
+        if (!bids.length || !asks.length) {
+            throw new Error("Не удалось проверить лучшую цену: стакан пуст или неполон.");
+        }
+        const bestBid = Math.max(...bids);
+        const bestAsk = Math.min(...asks);
+        const orderPrice = Number(orderPlacementPrice.value.trim());
+        const warning = findImmediateExecutionWarning(side, orderPrice, bestBid, bestAsk);
+
+        if (warning) {
+            if (placement.immediateExecutionSignature !== warning.signature) {
+                placement.immediateExecutionSignature = warning.signature;
+                orderPlacementStatus.className = "order-dialog-status warning";
+                orderPlacementStatus.textContent = "ВНИМАНИЕ! " + warning.message +
+                    " Если вы намеренно хотите выставить такой ордер, нажмите «Подтвердить всё равно».";
+                orderPlacementConfirm.textContent = "Подтвердить всё равно";
+                return;
+            }
+        } else {
+            placement.immediateExecutionSignature = null;
+        }
+
+        const requestId = crypto.randomUUID();
+        const payload = {
+            request_id: requestId,
+            pair,
+            side,
+            price: orderPlacementPrice.value.trim(),
+            amount: orderPlacementAmount.value.trim()
+        };
+        orderPlacementStatus.className = "order-dialog-status";
+        orderPlacementStatus.textContent = "Отправка команды Bridge…";
+        // После передачи запроса серверу повторное нажатие не должно
+        // создавать второй ордер при неопределённом результате.
+        allowRetry = false;
+        const accepted = await orderPlacementApi("/api/orders/place", {
+            method: "POST",
+            body: JSON.stringify(payload)
+        });
+        const command = await waitForBridgeCommand(accepted.command_id, 90000);
+        if (!command) {
+            orderPlacementStatus.textContent =
+                "Команда ещё обрабатывается. Результат пока не подтверждён. Не отправляйте этот ордер повторно.";
+            return;
+        }
+        if (command.status === "failed") {
+            const error = command.error || "Ошибка Bridge";
+            orderPlacementStatus.textContent = error === "execution_outcome_unknown"
+                ? "Неопределённый результат: запрос мог быть принят BYNEX. Автоматическая повторная отправка запрещена. Проверьте открытые ордера."
+                : "Bridge отклонил команду до отправки ордера в BYNEX: " + orderPlacementErrorText(error, pair);
+            return;
+        }
+        const result = command.result || {};
+        if (result.outcome === "confirmed") {
+            orderPlacementStatus.textContent =
+                "Ордер подтверждён BYNEX. ID: " + result.order_id;
+            refreshAll();
+            pollOrders();
+        } else if (result.outcome === "rejected") {
+            orderPlacementStatus.textContent =
+                "BYNEX отклонил ордер (HTTP " + result.http_status + "): " +
+                (result.message || "причина не указана");
+        } else {
+            orderPlacementStatus.textContent =
+                "Результат размещения неопределён. " +
+                (result.order_id ? "ID запроса: " + result.order_id + ". " : "") +
+                "Повторно не отправляйте ордер; проверьте открытые ордера BYNEX.";
+        }
+    } catch (error) {
+        orderPlacementStatus.textContent =
+            "Не удалось проверить стакан или получить подтверждение: " + String(error?.message || error) +
+            (allowRetry ? ". Размещение не отправлено; можно повторить проверку." :
+                ". Если запрос уже был отправлен, не повторяйте его до сверки.");
+    } finally {
+        orderPlacementCancel.disabled = false;
+        orderPlacementPrice.disabled = false;
+        orderPlacementAmount.disabled = false;
+        orderPlacementConfirm.disabled = !allowRetry;
+        if (allowRetry && orderPlacementConfirm.textContent !== "Подтвердить всё равно") {
+            orderPlacementConfirm.textContent = "Подтвердить";
+        }
+    }
+});
 
 </script>
 

@@ -62,6 +62,20 @@ class ExtensionOriginTests(unittest.TestCase):
         except HTTPError as exc:
             return exc.code, exc.read()
 
+    def _post_with_headers(self, path, origin, payload=None):
+        data = json.dumps(payload if payload is not None else PAYLOADS[path]).encode()
+        req = Request(
+            self.base + path,
+            data=data,
+            headers={"Origin": origin, "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urlopen(req, timeout=5) as resp:
+                return resp.status, dict(resp.headers)
+        except HTTPError as exc:
+            return exc.code, dict(exc.headers)
+
     def _get(self, path, origin):
         req = Request(self.base + path, headers={"Origin": origin}, method="GET")
         try:
@@ -69,6 +83,22 @@ class ExtensionOriginTests(unittest.TestCase):
                 return resp.status, resp.read()
         except HTTPError as exc:
             return exc.code, exc.read()
+
+    def _get_without_origin_with_headers(self, path):
+        req = Request(self.base + path, method="GET")
+        try:
+            with urlopen(req, timeout=5) as resp:
+                return resp.status, dict(resp.headers)
+        except HTTPError as exc:
+            return exc.code, dict(exc.headers)
+
+    def _get_with_headers(self, path, origin):
+        req = Request(self.base + path, headers={"Origin": origin}, method="GET")
+        try:
+            with urlopen(req, timeout=5) as resp:
+                return resp.status, dict(resp.headers)
+        except HTTPError as exc:
+            return exc.code, dict(exc.headers)
 
     def _options(self, path, origin):
         req = Request(self.base + path, headers={"Origin": origin}, method="OPTIONS")
@@ -141,6 +171,50 @@ class ExtensionOriginTests(unittest.TestCase):
     def test_unsupported_route_not_opened_to_extension(self):
         status, _ = self._options("/api/status", EXTENSION)
         self.assertEqual(status, 403)
+
+    def test_local_monitor_origin_allowed_for_order_placement(self):
+        for origin in ("http://127.0.0.1:8000", "http://localhost:8000"):
+            for path in ("/api/orders/balance", "/api/orders/place", "/api/orders/placement-status"):
+                status, headers = self._options(path, origin)
+                self.assertEqual(status, 204, (origin, path))
+                self.assertEqual(headers.get("Access-Control-Allow-Origin"), origin)
+
+            with patch.object(
+                server, "request_order_balance",
+                return_value={"command_id": "test-balance", "status": "pending"},
+            ), patch.object(
+                server, "pair_rules",
+                return_value={"price_decimals": 2, "min_base_amount": "0.1"},
+            ):
+                status, headers = self._post_with_headers(
+                    "/api/orders/balance", origin, {"pair": "LTC-USDT"}
+                )
+                self.assertEqual(status, 202)
+                self.assertEqual(headers.get("Access-Control-Allow-Origin"), origin)
+
+            with patch.object(server, "bridge_command_store") as store:
+                store.get.return_value = {
+                    "command_id": "test-balance", "status": "pending"
+                }
+                status, headers = self._get_with_headers(
+                    "/api/orders/placement-status?command_id=test-balance", origin
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(headers.get("Access-Control-Allow-Origin"), origin)
+
+        with patch.object(server, "bridge_command_store") as store:
+            store.get.return_value = {
+                "command_id": "local-same-origin", "status": "pending"
+            }
+            status, _ = self._get_without_origin_with_headers(
+                "/api/orders/placement-status?command_id=local-same-origin"
+            )
+            self.assertEqual(status, 200)
+
+        for origin in (OTHER_EXT, FOREIGN):
+            for path in ("/api/orders/balance", "/api/orders/place", "/api/orders/placement-status"):
+                status, _ = self._options(path, origin)
+                self.assertEqual(status, 403, (origin, path))
 
     def test_invalid_payload_still_rejected(self):
         status, _ = self._post("/api/wallet-extended", EXTENSION, {"event_id": ""})

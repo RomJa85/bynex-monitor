@@ -29,7 +29,44 @@
     // Защита от повторной доставки команды в рамках одного документа.
     const commandExecutions = new Map();
     const commandResults = new Map();
+    const commandStages = new Map();
     const MAX_COMMAND_RESULTS = 100;
+
+    function setCommandStage(command, stage) {
+        const commandId = String(command?.command_id || "unknown");
+        commandStages.set(commandId, stage);
+        if (command?.command_type === "orders.place") {
+            bridgeLogger.info("Размещение ордера: этап", {
+                command_id: commandId,
+                stage
+            });
+        }
+        while (commandStages.size > MAX_COMMAND_RESULTS) {
+            commandStages.delete(commandStages.keys().next().value);
+        }
+    }
+
+    // Ограничиваем не только ожидание заголовков, но и чтение тела ответа.
+    // Это важно: fetch() может вернуть HTTP 200, а response.json()/text() зависнуть.
+    async function fetchTextWithTimeout(url, options, timeoutMs, label) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+            const response = await fetch(url, {
+                ...options,
+                signal: controller.signal
+            });
+            const text = await response.text();
+            return { response, text };
+        } catch (error) {
+            if (controller.signal.aborted) {
+                throw new Error(label + "_timeout_" + timeoutMs + "ms");
+            }
+            throw error;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
 
     function timestampedConsole(method, ...args) {
         const now = new Date();
@@ -1013,6 +1050,298 @@
                 }
             };
         }
+        const commandType = command?.command_type;
+        if (commandType === "orders.balance" || commandType === "orders.place") {
+            setCommandStage(command, "Начало обработки команды");
+            const params = command.params || {};
+            const pair = String(params.pair || "").toUpperCase();
+            setCommandStage(command, "Проверка пары и срока действия команды");
+            const pairParts = pair.split("-");
+            const supportedPairs = new Set([
+                "USDT-BYN", "USDT-USD", "ETH-USDT", "ETH-BYN", "ETH-USD",
+                "LTC-USDT", "LTC-BYN", "LTC-USD", "BTC-USDT", "BTC-BYN",
+                "BTC-USD", "SOL-USDT", "SOL-BYN", "SOL-USD"
+            ]);
+            if (!supportedPairs.has(pair) || pairParts.length !== 2) {
+                return { ok: false, error: "unsupported_pair" };
+            }
+            if (command.expires_at && Date.parse(command.expires_at) <= Date.now()) {
+                return { ok: false, error: "command_expired" };
+            }
+            const activeInstance = instance;
+            if (!activeInstance || activeInstance.stopped) {
+                return { ok: false, error: "bridge_not_running" };
+            }
+            setCommandStage(command, "Проверка авторизации BYNEX");
+            let authData;
+            try {
+                authData = JSON.parse(localStorage.getItem("bynex_token") || "null");
+            } catch {
+                return { ok: false, error: "invalid_auth_data" };
+            }
+            const token = typeof authData?.token === "string" ? authData.token : "";
+            if (!token) return { ok: false, error: "auth_token_unavailable" };
+
+            const [base, quote] = pairParts;
+            setCommandStage(command, "GET balance: ожидание ответа BYNEX для " + pair);
+            const balanceResult = await fetchTextWithTimeout(
+                "https://bynex.io/trading/ru/api/balance/extended/currency/" +
+                    encodeURIComponent(base) + "," + encodeURIComponent(quote),
+                {
+                    method: "GET",
+                    headers: {
+                        "Accept": "application/json, text/plain, */*",
+                        "Authorization": "Bearer " + token
+                    },
+                    referrer: "https://bynex.io/trading/ru/wallets",
+                    mode: "cors",
+                    credentials: "include",
+                    cache: "no-store"
+                },
+                15000,
+                "balance_api"
+            );
+            const balanceResponse = balanceResult.response;
+            setCommandStage(command, "GET balance: получен HTTP " + balanceResponse.status + ", тело ответа прочитано");
+            if (!balanceResponse.ok) {
+                return {
+                    ok: false,
+                    error: balanceResponse.status === 401 || balanceResponse.status === 403
+                        ? "auth_token_unavailable" : "balance_api_http_" + balanceResponse.status
+                };
+            }
+            setCommandStage(command, "GET balance: разбор JSON");
+            let balanceRows;
+            try {
+                balanceRows = JSON.parse(balanceResult.text);
+            } catch {
+                return { ok: false, error: "invalid_balance_json" };
+            }
+            if (!Array.isArray(balanceRows)) {
+                return { ok: false, error: "invalid_balance_response" };
+            }
+            const baseRow = balanceRows.find(item =>
+                String(item?.currency || "").toUpperCase() === base
+            );
+            const quoteRow = balanceRows.find(item =>
+                String(item?.currency || "").toUpperCase() === quote
+            );
+            if (!baseRow || !quoteRow) {
+                return { ok: false, error: "pair_balance_missing" };
+            }
+            setCommandStage(command, "GET balance: найдены валюты BASE и QUOTE");
+            const availableBase = Number(baseRow.balance);
+            const availableQuote = Number(quoteRow.balance);
+            if (!Number.isFinite(availableBase) || !Number.isFinite(availableQuote) ||
+                availableBase < 0 || availableQuote < 0) {
+                return { ok: false, error: "invalid_available_balance" };
+            }
+
+            setCommandStage(command, "Баланс получен; проверка параметров ордера");
+            if (commandType === "orders.balance") {
+                if (params.source !== "manual") {
+                    return { ok: false, error: "invalid_balance_source" };
+                }
+                return {
+                    ok: true,
+                    started_at: startedAt,
+                    duration_ms: Math.max(0, Math.round(performance.now() - started)),
+                    result: {
+                        pair,
+                        base_currency: base,
+                        quote_currency: quote,
+                        available_base: String(baseRow.balance),
+                        available_quote: String(quoteRow.balance)
+                    }
+                };
+            }
+
+            if (params.exchange_name !== "Bynex" ||
+                !["BUY", "SELL"].includes(params.side) ||
+                !["manual", "server_trigger"].includes(params.source) ||
+                typeof params.request_id !== "string" ||
+                params.request_id !== command.command_id) {
+                return { ok: false, error: "invalid_order_parameters" };
+            }
+            const price = Number(params.price);
+            const baseAmountText = String(params.base_amount ?? "");
+            const baseAmount = Number(baseAmountText);
+            const takerFee = Number(params.taker_fee);
+            const priceDecimals = Number(params.price_decimals);
+            const minimumBaseAmount = Number(params.min_base_amount);
+            const amountDecimals = { ETH: 8, LTC: 8, BTC: 8, SOL: 8 }[base];
+            if (!Number.isFinite(price) || price <= 0 ||
+                !/^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(baseAmountText) ||
+                (amountDecimals != null && (baseAmountText.split(".")[1] || "").length > amountDecimals) ||
+                !Number.isFinite(baseAmount) || baseAmount <= 0 ||
+                !Number.isFinite(takerFee) || takerFee < 0 || takerFee >= 1 ||
+                !Number.isInteger(priceDecimals) || priceDecimals < 0 || priceDecimals > 10 ||
+                !Number.isFinite(minimumBaseAmount) || minimumBaseAmount <= 0 ||
+                !/^\d+(?:\.\d+)?$/.test(String(params.price)) ||
+                (String(params.price).split(".")[1] || "").length > priceDecimals) {
+                return { ok: false, error: "invalid_order_precision_or_amount" };
+            }
+
+            setCommandStage(command, "Проверка суммы, комиссии и доступного остатка");
+            if (params.side === "BUY") {
+                if (params.amount_currency !== quote) {
+                    return { ok: false, error: "invalid_buy_amount_currency" };
+                }
+                const quoteCost = baseAmount * price * (1 + takerFee);
+                if (quoteCost > availableQuote + Math.max(1e-10, availableQuote * 1e-12)) {
+                    return { ok: false, error: "insufficient_quote_balance" };
+                }
+            } else {
+                if (params.amount_currency !== base) {
+                    return { ok: false, error: "invalid_sell_amount_currency" };
+                }
+                if (baseAmount > availableBase + Math.max(1e-10, availableBase * 1e-12)) {
+                    return { ok: false, error: "insufficient_base_balance" };
+                }
+            }
+            if (baseAmount < minimumBaseAmount) {
+                return { ok: false, error: "below_minimum_order_amount" };
+            }
+
+            setCommandStage(command, "Проверки пройдены; подготовка POST /api/order");
+            const orderPayload = {
+                amount: baseAmount,
+                currencyPair: pair,
+                orderType: params.side === "BUY" ? "buyLimitOrder" : "sellLimitOrder",
+                price
+            };
+            let createResponse;
+            let responseText = "";
+            try {
+                setCommandStage(command, "Отправка POST /api/order");
+                const createResult = await fetchTextWithTimeout(
+                    "https://bynex.io/trading/ru/api/order",
+                    {
+                        method: "POST",
+                        headers: {
+                            "Accept": "application/json, text/plain, */*",
+                            "Authorization": "Bearer " + token,
+                            "Content-Type": "application/json"
+                        },
+                        body: JSON.stringify(orderPayload),
+                        referrer: "https://bynex.io/trading/ru/" +
+                            base.toLowerCase() + "/" + quote.toLowerCase(),
+                        mode: "cors",
+                        credentials: "include",
+                        cache: "no-store"
+                    },
+                    20000,
+                    "order_post"
+                );
+                createResponse = createResult.response;
+                responseText = createResult.text;
+                setCommandStage(command, "POST /api/order: получен HTTP " + createResponse.status + ", тело ответа прочитано");
+            } catch (error) {
+                // POST may have reached BYNEX. Never retry it automatically.
+                return {
+                    ok: true,
+                    started_at: startedAt,
+                    duration_ms: Math.max(0, Math.round(performance.now() - started)),
+                    result: {
+                        outcome: "uncertain",
+                        reason: "post_transport_error",
+                        message: String(error?.message || error).slice(0, 250)
+                    }
+                };
+            }
+
+            setCommandStage(command, "Разбор ответа POST /api/order");
+            let createData = null;
+            try { createData = responseText ? JSON.parse(responseText) : null; } catch {}
+            if (!createResponse.ok) {
+                return {
+                    ok: true,
+                    started_at: startedAt,
+                    duration_ms: Math.max(0, Math.round(performance.now() - started)),
+                    result: {
+                        outcome: createResponse.status >= 500 ? "uncertain" : "rejected",
+                        http_status: createResponse.status,
+                        reason: createResponse.status >= 500 ? "bynex_server_error" : "bynex_rejected",
+                        message: String(createData?.message || createData?.error || responseText || "BYNEX отклонил ордер").slice(0, 500)
+                    }
+                };
+            }
+            const orderId = createData?.id == null ? "" : String(createData.id);
+            if (!/^\d{1,80}$/.test(orderId)) {
+                return {
+                    ok: true,
+                    started_at: startedAt,
+                    duration_ms: Math.max(0, Math.round(performance.now() - started)),
+                    result: { outcome: "uncertain", reason: "missing_order_id" }
+                };
+            }
+
+            setCommandStage(command, "POST успешен; проверка ID в списке открытых ордеров");
+            let found = false;
+            let verificationError = null;
+            try {
+                for (let attempt = 0; attempt < 3 && !found; attempt += 1) {
+                    if (attempt > 0) {
+                        await new Promise(resolve => setTimeout(resolve, 400));
+                    }
+                    const listResult = await fetchTextWithTimeout(
+                        "https://bynex.io/trading/ru/api/order/list/trading?page=1&pageSize=25&status=confirmed&status=notConfirmed",
+                        {
+                            method: "GET",
+                            headers: {
+                                "Accept": "application/json, text/plain, */*",
+                                "Authorization": "Bearer " + token
+                            },
+                            referrer: "https://bynex.io/trading/ru/wallets",
+                            mode: "cors",
+                            credentials: "include",
+                            cache: "no-store"
+                        },
+                        10000,
+                        "open_orders"
+                    );
+                    const listResponse = listResult.response;
+                    if (!listResponse.ok) throw new Error("open_orders_http_" + listResponse.status);
+                    let listPayload;
+                    try { listPayload = JSON.parse(listResult.text); }
+                    catch { throw new Error("invalid_open_orders_json"); }
+                    const openOrders = extractOrderList(listPayload);
+                    if (openOrders === null) throw new Error("invalid_open_orders_response");
+                    found = openOrders.some(item => String(item?.id ?? "") === orderId);
+                }
+            } catch (error) {
+                verificationError = String(error?.message || error).slice(0, 250);
+            }
+
+            if (found) {
+                // Refresh the server-side open-order snapshot before reporting success.
+                try {
+                    await pollOrders();
+                } catch (error) {
+                    bridgeLogger.warn(
+                        "Ордер подтверждён BYNEX, но снимок открытых ордеров не обновлён:",
+                        error?.message || String(error)
+                    );
+                }
+            }
+
+            setCommandStage(command, found ? "Ордер найден в открытых ордерах" : "Проверка ордера не подтвердила его наличие");
+            return {
+                ok: true,
+                started_at: startedAt,
+                duration_ms: Math.max(0, Math.round(performance.now() - started)),
+                result: {
+                    outcome: found ? "confirmed" : "uncertain",
+                    order_id: orderId,
+                    pair,
+                    side: params.side,
+                    amount: baseAmountText,
+                    price: String(price),
+                    verification_error: verificationError
+                }
+            };
+        }
+
         if (command?.command_type !== "orders.cancel" ||
             command.params?.exchange_name !== "Bynex" ||
             typeof command.params?.order_id !== "string" ||
@@ -1143,12 +1472,44 @@ function executeBridgeCommand(command) {
                 sendResponse({ ok: false, error: "sender_not_allowed" });
                 return;
             }
-            executeBridgeCommand(message.command)
-                .then(sendResponse)
-                .catch(error => sendResponse({
-                    ok: false,
-                    error: String(error?.message || error).slice(0, 300)
-                }));
+            const command = message.command;
+            const commandId = String(command?.command_id || "unknown");
+            setCommandStage(command, "Команда получена обработчиком Bridge");
+            executeBridgeCommand(command)
+                .then(result => {
+                    const stage = commandStages.get(commandId) || "этап не определён";
+                    if (result?.ok === false) {
+                        bridgeLogger.error("Команда Bridge отклонена:", {
+                            command_type: command?.command_type,
+                            command_id: commandId,
+                            stage,
+                            error: result.error || "unknown_error"
+                        });
+                    } else {
+                        bridgeLogger.info("Команда Bridge завершена:", {
+                            command_type: command?.command_type,
+                            command_id: commandId,
+                            stage,
+                            outcome: result?.result?.outcome || (result?.ok ? "ok" : "unknown"),
+                            duration_ms: result?.duration_ms
+                        });
+                    }
+                    sendResponse({ ...result, diagnostic_stage: stage });
+                })
+                .catch(error => {
+                    const stage = commandStages.get(commandId) || "этап не определён";
+                    bridgeLogger.error("Исключение при выполнении команды Bridge:", {
+                        command_type: command?.command_type,
+                        command_id: commandId,
+                        stage,
+                        error: String(error?.stack || error?.message || error).slice(0, 2000)
+                    });
+                    sendResponse({
+                        ok: false,
+                        error: String(error?.message || error).slice(0, 300),
+                        diagnostic_stage: stage
+                    });
+                });
             return true;
         }
         if (message?.type === "BYNEX_START") startBridge();
