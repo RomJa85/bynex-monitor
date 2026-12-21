@@ -982,7 +982,7 @@ function createPlaceCommand(commandId, seq = 1) {
             pair: 'ETH-USDT',
             side: 'BUY',
             price: '1400.25',
-            amount: '100',
+            base_amount: '0.071',
             amount_currency: 'USDT',
             taker_fee: '0.0025',
             min_base_amount: '0.001',
