@@ -4379,7 +4379,7 @@ async function openOrderPlacementDialog(card, side) {
         alert("Сначала дождитесь обновления стакана для " + pair);
         return;
     }
-    activeOrderPlacement = { card, pair, side, takerFee: 0.0025, priceDecimals: null, minBaseAmount: null, immediateExecutionAcknowledged: false, immediateExecutionSignature: null };
+    activeOrderPlacement = { card, pair, side, takerFee: 0.0025, priceDecimals: null, minBaseAmount: null, immediateExecutionSignature: null };
     orderPlacementTitle.textContent = side === "BUY" ? "Лимитная покупка" : "Лимитная продажа";
     orderPlacementMeta.textContent = pair + " · " + (side === "BUY" ? "BUY" : "SELL");
     orderPlacementPrice.value = bestPrice;
@@ -4437,7 +4437,6 @@ async function openOrderPlacementDialog(card, side) {
 
 orderPlacementPrice.addEventListener("input", () => {
     if (activeOrderPlacement) {
-        activeOrderPlacement.immediateExecutionAcknowledged = false;
         activeOrderPlacement.immediateExecutionSignature = null;
         orderPlacementConfirm.textContent = "Подтвердить";
         if (orderPlacementStatus.classList.contains("warning")) {
@@ -4506,9 +4505,7 @@ orderPlacementConfirm.addEventListener("click", async () => {
         const warning = findImmediateExecutionWarning(side, orderPrice, bestBid, bestAsk);
 
         if (warning) {
-            if (!placement.immediateExecutionAcknowledged ||
-                placement.immediateExecutionSignature !== warning.signature) {
-                placement.immediateExecutionAcknowledged = false;
+            if (placement.immediateExecutionSignature !== warning.signature) {
                 placement.immediateExecutionSignature = warning.signature;
                 orderPlacementStatus.className = "order-dialog-status warning";
                 orderPlacementStatus.textContent = "ВНИМАНИЕ! " + warning.message +
@@ -4517,7 +4514,6 @@ orderPlacementConfirm.addEventListener("click", async () => {
                 return;
             }
         } else {
-            placement.immediateExecutionAcknowledged = false;
             placement.immediateExecutionSignature = null;
         }
 
