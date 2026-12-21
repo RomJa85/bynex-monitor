@@ -108,12 +108,9 @@ class OrderPlacementRulesTests(unittest.TestCase):
         self.assertEqual(Decimal(payload["amount"]), expected)
 
     def test_minimum_is_checked_after_base_amount_rounding(self):
-        request = normalize_order_request(
-            "SOL-USDT", "SELL", "120.00", "0.009999994"
-        )
         with self.assertRaisesRegex(ValueError, "Минимальный размер"):
-            prepare_bynex_payload(
-                request, available_base="1", available_quote="0"
+            normalize_order_request(
+                "SOL-USDT", "SELL", "120.00", "0.009999994"
             )
 
     def test_minimum_checked_after_buy_conversion(self):
