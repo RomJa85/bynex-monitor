@@ -119,6 +119,9 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
             self.execution_id, 0, self.request_id,
             order_id="5852669117", command_state="completed",
         )
+        self.store.set_execution_state(
+            self.execution_id, "order_open", current_leg=0
+        )
         stale_time = (
             datetime.now(timezone.utc) - timedelta(seconds=12)
         ).isoformat()
