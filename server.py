@@ -2342,8 +2342,17 @@ def format_arbitrage_execution_notification(payload):
             "Фактически потрачено: {} {}".format(
                 actual.get("spent_start_amount", "—"), start_currency
             ),
-            "Получено: {} {}".format(
+            "Получено по последнему этапу: {} {}".format(
                 actual.get("final_start_currency_amount", "—"), start_currency
+            ),
+            "Остаток стартовой валюты: {} {}".format(
+                actual.get("unspent_start_currency_amount", "—"), start_currency
+            ),
+            "Итоговый баланс стартовой валюты: {} {}".format(
+                actual.get(
+                    "ending_start_currency_balance",
+                    actual.get("final_start_currency_amount", "—"),
+                ), start_currency
             ),
             "Результат: {} {}".format(
                 actual.get("profit", "—"), actual.get("profit_currency", start_currency)
