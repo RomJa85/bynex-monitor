@@ -2965,6 +2965,7 @@ def advance_arbitrage_after_fill(order_books, arbitrage_settings):
             raise ValueError("Фактический объём входа или выхода равен нулю")
 
         if leg_index == 0:
+            available_input = Decimal(str(execution["start_amount"]))
             cost_basis = input_spent
         else:
             previous_facts = dict(legs[leg_index - 1].get("facts") or {})
@@ -2972,7 +2973,13 @@ def advance_arbitrage_after_fill(order_books, arbitrage_settings):
             previous_output = Decimal(str(previous_facts["actual_net_output"]))
             if previous_output <= 0 or input_spent > previous_output:
                 raise ValueError("Фактический расход не согласуется с предыдущим этапом")
+            available_input = previous_output
             cost_basis = previous_basis * input_spent / previous_output
+        if input_spent > available_input:
+            raise ValueError("Фактический расход превышает доступный объём входа")
+        residual_input_amount = max(
+            Decimal("0"), available_input - input_spent
+        )
         if cost_basis <= 0 or not cost_basis.is_finite():
             raise ValueError("Не удалось определить себестоимость фактически исполненной части")
     except Exception as error:
@@ -2988,7 +2995,10 @@ def advance_arbitrage_after_fill(order_books, arbitrage_settings):
         execution["execution_id"], leg_index, leg["state"],
         facts={
             "actual_flow_reconciled": True,
+            "available_input_amount": str(available_input),
             "actual_input_spent": str(input_spent),
+            "unspent_input_amount": str(residual_input_amount),
+            "unspent_input_currency": leg["input_currency"],
             "actual_net_output": str(net_output),
             "actual_gross_output": flow["gross_output"],
             "actual_fees": flow["fees"],
@@ -3012,7 +3022,10 @@ def advance_arbitrage_after_fill(order_books, arbitrage_settings):
         stored_facts = dict(completed_leg.get("facts") or {})
         if completed_leg is leg:
             stored_facts.update({
+                "available_input_amount": str(available_input),
                 "actual_input_spent": str(input_spent),
+                "unspent_input_amount": str(residual_input_amount),
+                "unspent_input_currency": leg["input_currency"],
                 "actual_net_output": str(net_output),
                 "actual_gross_output": flow["gross_output"],
                 "actual_fees": flow["fees"],
