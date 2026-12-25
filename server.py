@@ -1591,11 +1591,19 @@ def request_order_placement(pair, side, price, amount, request_id, source="manua
     }
 
 
-def request_order_balance(pair):
+def request_order_balance(pair, source="manual", request_id=None):
     if bridge_command_store is None:
         raise RuntimeError("Канал Bridge не инициализирован")
     pair = str(pair or "").upper().strip()
-    return bridge_command_store.enqueue_order_balance(pair)
+    if source not in ("manual", "arbitrage"):
+        raise ValueError("Некорректный источник проверки баланса")
+    if request_id is not None:
+        request_id = str(request_id).strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", request_id):
+            raise ValueError("Некорректный идентификатор проверки баланса")
+    return bridge_command_store.enqueue_order_balance(
+        pair, source=source, request_id=request_id
+    )
 
 
 def get_orders_snapshot():
