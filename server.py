@@ -50,6 +50,7 @@ WALLET_API_PATHS = (
     "/api/orders/snapshot",
     "/api/orders/transactions",
     "/api/orders/history",
+    "/api/arbitrage/active-order",
 )
 
 
@@ -855,6 +856,51 @@ def retry_order_notifications():
                             break
             if sent:
                 persist_orders_state()
+
+
+def get_active_arbitrage_order_polling_state():
+    """Return the known active BYNEX order, if any, for fast transaction polling."""
+    poll_interval_ms = 500
+    if isinstance(admin_settings, dict):
+        poll_interval_ms = admin_settings.get("server", {}).get(
+            "arbitrage_transaction_poll_interval_ms", poll_interval_ms
+        )
+    try:
+        poll_interval_ms = int(poll_interval_ms)
+    except (TypeError, ValueError):
+        poll_interval_ms = 500
+    poll_interval_ms = min(5000, max(100, poll_interval_ms))
+
+    execution = (
+        arbitrage_execution_store.get_active_execution()
+        if arbitrage_execution_store is not None else None
+    )
+    if not execution:
+        return {"active": False, "poll_interval_ms": 2000}
+    try:
+        leg_index = int(execution.get("current_leg", 0))
+    except (TypeError, ValueError):
+        return {"active": False, "poll_interval_ms": 2000}
+    legs = execution.get("legs")
+    if not isinstance(legs, list):
+        return {"active": False, "poll_interval_ms": 2000}
+    leg = next(
+        (item for item in legs if isinstance(item, dict)
+         and int(item.get("leg_index", -1)) == leg_index),
+        None,
+    )
+    order_id = str((leg or {}).get("order_id") or "").strip()
+    if not order_id:
+        return {"active": False, "poll_interval_ms": 2000}
+    return {
+        "active": True,
+        "execution_id": execution.get("execution_id"),
+        "leg_index": leg_index,
+        "order_id": order_id,
+        "leg_state": leg.get("state"),
+        "execution_state": execution.get("state"),
+        "poll_interval_ms": poll_interval_ms,
+    }
 
 
 def process_order_transactions(order_id, transactions, open_order_absent=False):
@@ -3430,6 +3476,22 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 self.send_json(400, {"error": str(error)})
             except Exception as error:
                 self.send_json(500, {"error": str(error)})
+            return
+
+        if parsed.path == "/api/arbitrage/active-order":
+            if not wallet_origin_allowed(self.headers.get("Origin"), parsed.path):
+                self.send_json(403, {"error": "Origin not allowed"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 1024:
+                    raise ValueError("Некорректный размер запроса")
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("Ожидался JSON-объект")
+                self.send_json(200, get_active_arbitrage_order_polling_state())
+            except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
+                self.send_json(400, {"error": str(error)})
             return
 
         if parsed.path == "/api/orders/transactions":
