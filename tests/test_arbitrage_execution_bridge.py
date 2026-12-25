@@ -450,6 +450,18 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
             "USDT-BYN",
         )
 
+    def test_persist_rechecks_live_auto_execution_switch(self):
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "config", {
+                 "arbitrage": {"auto_execution_enabled": False},
+                 "revision": 13,
+             }):
+            with self.assertRaisesRegex(ValueError, "выключено"):
+                server.persist_arbitrage_execution_plan(
+                    self.make_persistable_route(),
+                    {"arbitrage": {"auto_execution_enabled": True}, "revision": 12},
+                )
+
     def test_persist_arbitrage_execution_plan_requires_explicit_enable(self):
         with patch.object(server, "arbitrage_execution_store", self.store):
             with self.assertRaisesRegex(ValueError, "выключено"):
