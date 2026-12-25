@@ -2874,6 +2874,137 @@ def advance_arbitrage_resume(order_books, arbitrage_settings):
     }
 
 
+def advance_arbitrage_inactivity_timeout():
+    """Cancel an open arbitrage order after the configured no-new-fill interval."""
+    if arbitrage_execution_store is None or bridge_command_store is None:
+        return {"advanced": False, "reason": "execution_storage_unavailable"}
+    execution = arbitrage_execution_store.get_active_execution()
+    if not execution:
+        return {"advanced": False, "reason": "no_active_execution"}
+    leg_index = int(execution.get("current_leg", 0))
+    leg = next((
+        item for item in execution.get("legs", [])
+        if int(item.get("leg_index", -1)) == leg_index
+    ), None)
+    if leg is None:
+        return {"advanced": False, "reason": "current_leg_missing"}
+
+    stop_reason = execution.get("stop_reason")
+    if execution.get("state") == "cancelling_remainder" and stop_reason == "no_new_transactions_timeout":
+        order_id = str(leg.get("order_id") or "").strip()
+        if not order_id:
+            arbitrage_execution_store.set_execution_state(
+                execution["execution_id"], "paused",
+                reason="remainder_cancel_order_id_missing",
+                current_leg=leg_index,
+            )
+            return {"advanced": False, "reason": "remainder_cancel_order_id_missing"}
+        operation = bridge_command_store.get_order_close_operation(
+            "Bynex", order_id
+        )
+        if operation is None:
+            try:
+                request_order_close("Bynex", order_id, source="arbitrage")
+                return {"advanced": True, "reason": "remainder_cancel_requeued"}
+            except Exception as error:
+                return {
+                    "advanced": False,
+                    "reason": "remainder_cancel_enqueue_pending",
+                    "error": str(error)[:500],
+                }
+        if operation.get("state") == "rejected":
+            progress = arbitrage_execution_store.get_leg_fill_progress(
+                execution["execution_id"], leg_index
+            )
+            if progress["fully_filled"]:
+                arbitrage_execution_store.set_leg_state(
+                    execution["execution_id"], leg_index, "filled",
+                    facts={"filled_before_cancel_confirmation": True},
+                )
+                arbitrage_execution_store.set_execution_state(
+                    execution["execution_id"], "reconciling",
+                    reason="order_filled_before_cancel",
+                    current_leg=leg_index,
+                )
+                return {"advanced": True, "reason": "order_filled_before_cancel"}
+            arbitrage_execution_store.set_execution_state(
+                execution["execution_id"], "paused",
+                reason="remainder_cancel_rejected",
+                current_leg=leg_index,
+                details={"order_id": order_id},
+            )
+            return {"advanced": False, "reason": "remainder_cancel_rejected"}
+        return {"advanced": False, "reason": "waiting_for_remainder_cancel"}
+
+    if execution.get("state") != "order_open":
+        return {"advanced": False, "reason": "order_not_open"}
+    if leg.get("state") not in ("order_open", "partially_filled"):
+        return {"advanced": False, "reason": "leg_not_fillable"}
+    order_id = str(leg.get("order_id") or "").strip()
+    if not order_id:
+        return {"advanced": False, "reason": "order_id_missing"}
+
+    timeout_seconds = 5
+    if isinstance(admin_settings, dict):
+        timeout_seconds = admin_settings.get("server", {}).get(
+            "arbitrage_no_transaction_timeout_seconds", timeout_seconds
+        )
+    try:
+        timeout_seconds = min(300, max(1, int(timeout_seconds)))
+    except (TypeError, ValueError):
+        timeout_seconds = 5
+
+    progress = arbitrage_execution_store.get_leg_fill_progress(
+        execution["execution_id"], leg_index
+    )
+    if progress["fully_filled"]:
+        return {"advanced": False, "reason": "order_fully_filled"}
+    activity_at = progress.get("activity_reference_at")
+    if not activity_at:
+        return {"advanced": False, "reason": "waiting_for_order_activity_reference"}
+    try:
+        activity_time = datetime.fromisoformat(str(activity_at).replace("Z", "+00:00"))
+        elapsed = (datetime.now(timezone.utc) - activity_time).total_seconds()
+    except (TypeError, ValueError):
+        return {"advanced": False, "reason": "invalid_order_activity_reference"}
+    if elapsed < timeout_seconds:
+        return {
+            "advanced": False,
+            "reason": "waiting_for_new_transactions",
+            "seconds_without_transactions": max(0, elapsed),
+            "timeout_seconds": timeout_seconds,
+        }
+
+    arbitrage_execution_store.set_leg_state(
+        execution["execution_id"], leg_index, "cancel_requested",
+        facts={
+            "cancel_reason": "no_new_transactions_timeout",
+            "no_new_transactions_seconds": elapsed,
+            "no_new_transactions_timeout_seconds": timeout_seconds,
+        },
+    )
+    arbitrage_execution_store.set_execution_state(
+        execution["execution_id"], "cancelling_remainder",
+        reason="no_new_transactions_timeout",
+        current_leg=leg_index,
+        details={"order_id": order_id, "seconds_without_transactions": elapsed},
+    )
+    try:
+        cancel = request_order_close("Bynex", order_id, source="arbitrage")
+    except Exception as error:
+        return {
+            "advanced": False,
+            "reason": "remainder_cancel_enqueue_pending",
+            "error": str(error)[:500],
+        }
+    return {
+        "advanced": True,
+        "reason": "remainder_cancel_queued",
+        "order_id": order_id,
+        "cancel_operation": cancel.get("operation") if isinstance(cancel, dict) else None,
+    }
+
+
 def advance_arbitrage_after_fill(order_books, arbitrage_settings):
     """Reconcile actual fills, reprice the remaining route, or finalize its result."""
     if arbitrage_execution_store is None:
