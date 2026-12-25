@@ -557,7 +557,7 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
 
     def test_resume_stops_without_profit_when_fresh_route_is_unprofitable(self):
         store, execution = self.make_preparing_execution()
-        store.set_leg_state(self.execution_id, 0, "paused")
+        store.set_leg_state(execution["execution_id"], 0, "paused")
         store.set_execution_state(
             self.execution_id, "paused",
             reason="balance_check_failed", current_leg=0,
