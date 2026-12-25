@@ -511,6 +511,67 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.assertEqual(current["legs"][0]["facts"]["cost_basis_start_currency"], "10.5")
         self.assertEqual(current["legs"][0]["facts"]["actual_net_output"], "31.82")
 
+    def test_final_leg_completion_records_actual_profit_and_fee_currencies(self):
+        store, execution = self.make_preparing_execution()
+        store.record_placement_intent(
+            execution["execution_id"], 2,
+            "arb-final-leg-request-123456",
+            "0.1076", "99",
+        )
+        store.attach_placement_result(
+            execution["execution_id"], 2,
+            "arb-final-leg-request-123456", "5852669222",
+        )
+        store.record_transactions(execution["execution_id"], 2, [{
+            "id": "tx-final-leg",
+            "amount": "0.1069",
+            "price": "400",
+            "fee": "0.01",
+            "feeCurrency": "USDT",
+        }])
+        store.set_leg_state(
+            execution["execution_id"], 0, "filled",
+            facts={
+                "actual_fees": {"BYN": "0.1"},
+                "actual_net_output": "33.34",
+                "cost_basis_start_currency": "11",
+            },
+        )
+        store.set_leg_state(
+            execution["execution_id"], 1, "filled",
+            facts={
+                "actual_fees": {"LTC": "0.0001"},
+                "actual_net_output": "0.1069",
+                "cost_basis_start_currency": "11",
+            },
+        )
+        store.set_leg_state(
+            execution["execution_id"], 2, "partially_filled_cancelled",
+            facts={"actual_fees": {"USDT": "0.01"}},
+        )
+        store.set_execution_state(
+            execution["execution_id"], "reconciling", current_leg=2
+        )
+
+        with patch.object(server, "arbitrage_execution_store", store):
+            result = server.advance_arbitrage_after_fill(
+                [], {"fee": 0.1}
+            )
+
+        current = store.get_execution(execution["execution_id"])
+        self.assertEqual(result["reason"], "execution_completed")
+        self.assertEqual(current["state"], "succeeded")
+        self.assertEqual(current["actual_result"]["spent_start_amount"], "11")
+        self.assertEqual(current["actual_result"]["final_start_currency_amount"], "42.7500")
+        self.assertEqual(current["actual_result"]["profit"], "31.7500")
+        self.assertEqual(
+            current["actual_result"]["fees"],
+            {"BYN": "0.1", "LTC": "0.0001", "USDT": "0.01"},
+        )
+        self.assertEqual(
+            current["legs"][2]["state"], "partially_filled_cancelled"
+        )
+
     def test_unprofitable_remaining_route_stops_without_calculating_profit(self):
         store, execution = self.prepare_first_leg_fill()
         with patch.object(server, "arbitrage_execution_store", store):
