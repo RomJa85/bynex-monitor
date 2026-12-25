@@ -2200,7 +2200,12 @@ def persist_arbitrage_execution_plan(route, config_snapshot):
     """Persist the complete forecast and all three conservative limit-order legs."""
     if not isinstance(config_snapshot, dict):
         raise ValueError("Некорректный снимок конфигурации")
-    arb = config_snapshot.get("arbitrage")
+    with lock:
+        live_config_snapshot = (
+            json.loads(json.dumps(config))
+            if isinstance(config, dict) else config_snapshot
+        )
+    arb = live_config_snapshot.get("arbitrage")
     if not isinstance(arb, dict) or not arb.get("auto_execution_enabled", False):
         raise ValueError("Автоисполнение арбитража выключено")
     try:
@@ -2223,7 +2228,7 @@ def persist_arbitrage_execution_plan(route, config_snapshot):
         plan["start_amount"],
         route,
         dict(route),
-        config_snapshot,
+        live_config_snapshot,
     )
     execution_id = execution["execution_id"]
     try:
