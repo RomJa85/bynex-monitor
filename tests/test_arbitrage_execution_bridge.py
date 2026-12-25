@@ -799,6 +799,33 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
             first["request_id"], source="server_trigger",
         )
 
+    def test_missing_bridge_record_after_persisted_enqueue_attempt_is_not_retried(self):
+        store, execution = self.make_placement_ready_execution()
+        request_id = "arb-place-attempted-but-missing-123"
+        store.record_placement_intent(
+            execution["execution_id"], 0, request_id, "11", "3.04"
+        )
+        store.set_leg_state(
+            execution["execution_id"], 0, "placement_intent",
+            facts={
+                "balance_ready": True,
+                "input_amount": "11",
+                "placement_enqueue_attempted": True,
+            },
+        )
+        bridge_store = Mock()
+        bridge_store.get.return_value = None
+        with patch.object(server, "arbitrage_execution_store", store), \
+             patch.object(server, "bridge_command_store", bridge_store), \
+             patch.object(server, "request_order_placement") as place:
+            result = server.advance_arbitrage_placement()
+
+        self.assertEqual(result["reason"], "placement_state_unknown")
+        self.assertEqual(
+            store.get_execution(execution["execution_id"])["state"], "paused"
+        )
+        place.assert_not_called()
+
     def test_placement_controller_reconciles_confirmed_order_id(self):
         store, execution = self.make_placement_ready_execution()
         request_id = "arb-place-confirmed-request-123"
