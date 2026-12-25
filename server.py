@@ -2393,6 +2393,101 @@ def persist_arbitrage_execution_plan(route, config_snapshot):
         raise
 
 
+def advance_arbitrage_placement():
+    """Queue the current leg exactly once, using its persisted placement intent."""
+    if arbitrage_execution_store is None or bridge_command_store is None:
+        return {"advanced": False, "reason": "execution_storage_unavailable"}
+    execution = arbitrage_execution_store.get_active_execution()
+    if not execution or execution.get("state") != "placing_order":
+        return {"advanced": False, "reason": "not_placing_order"}
+
+    leg_index = int(execution.get("current_leg", 0))
+    leg = next((
+        item for item in execution.get("legs", [])
+        if int(item.get("leg_index", -1)) == leg_index
+    ), None)
+    if leg is None:
+        arbitrage_execution_store.set_execution_state(
+            execution["execution_id"], "paused",
+            reason="current_execution_leg_missing",
+            current_leg=leg_index,
+        )
+        return {"advanced": False, "reason": "current_execution_leg_missing"}
+
+    facts = dict(leg.get("facts") or {})
+    if facts.get("balance_ready") is not True:
+        arbitrage_execution_store.set_execution_state(
+            execution["execution_id"], "paused",
+            reason="placement_without_confirmed_balance",
+            current_leg=leg_index,
+        )
+        return {"advanced": False, "reason": "placement_without_confirmed_balance"}
+
+    request_id = str(leg.get("request_id") or "").strip()
+    if not request_id:
+        request_id = "arb-place-{}-{}".format(
+            execution["execution_id"], leg_index
+        )
+        arbitrage_execution_store.record_placement_intent(
+            execution["execution_id"], leg_index, request_id,
+            leg["requested_amount"], leg["requested_price"],
+        )
+        leg = arbitrage_execution_store.get_leg(
+            execution["execution_id"], leg_index
+        )
+
+    command = bridge_command_store.get(request_id)
+    if command is None:
+        try:
+            queued = request_order_placement(
+                leg["pair"], leg["side"], leg["requested_price"],
+                facts["input_amount"], request_id, source="server_trigger",
+            )
+        except Exception as error:
+            # The stable request ID is already durable. On the next pass we
+            # query Bridge first and only enqueue if no command was persisted.
+            return {
+                "advanced": False,
+                "reason": "placement_enqueue_pending_reconciliation",
+                "error": str(error)[:500],
+            }
+        arbitrage_execution_store.attach_placement_result(
+            execution["execution_id"], leg_index, request_id,
+            command_state="queued",
+        )
+        return {
+            "advanced": True,
+            "reason": "placement_queued",
+            "request_id": request_id,
+            "command_id": queued.get("command_id"),
+        }
+
+    status = command.get("status")
+    if status in ("queued", "sent", "received", "running"):
+        arbitrage_execution_store.attach_placement_result(
+            execution["execution_id"], leg_index, request_id,
+            command_state="running" if status != "queued" else "queued",
+        )
+        return {"advanced": False, "reason": "waiting_for_placement_result"}
+
+    reconcile_arbitrage_placement_result(
+        request_id,
+        "succeeded" if status == "succeeded" else "failed",
+        result=command.get("result"),
+        error=command.get("error"),
+    )
+    latest = arbitrage_execution_store.get_execution(execution["execution_id"])
+    return {
+        "advanced": True,
+        "reason": "placement_result_reconciled",
+        "execution_state": latest.get("state"),
+        "order_id": (
+            latest["legs"][leg_index].get("order_id")
+            if latest.get("legs") else None
+        ),
+    }
+
+
 def advance_arbitrage_balance_preparation():
     """Advance one durable balance-check/cancel step; never place an order here."""
     if arbitrage_execution_store is None or bridge_command_store is None:
