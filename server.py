@@ -2184,7 +2184,7 @@ def build_arbitrage_execution_plan(route):
         )
         rounding = ROUND_DOWN if side == "buy" else ROUND_UP
         limit_price = worst_price.quantize(quantum, rounding=rounding)
-        price_text = format(limit_price, "f")
+        price_text = format(limit_price.normalize(), "f")
         normalized = normalize_order_request(
             pair, side.upper(), price_text, str(input_amount),
             source="server_trigger", taker_fee=DEFAULT_TAKER_FEE,
