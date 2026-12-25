@@ -736,9 +736,6 @@
                 throw new Error("Некорректная сумма исполнения в транзакции");
             }
             const price = String(item.price ?? "").trim();
-            if (!/^(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?$/.test(price) || !Number.isFinite(Number(price)) || Number(price) <= 0) {
-                throw new Error("Некорректная цена исполнения в транзакции");
-            }
             const sourceId = item.id ?? item.transactionId ?? item.transaction_id;
             const transactionId = sourceId == null || String(sourceId).trim() === ""
                 ? "row:" + index + ":" + String(item.date ?? "") + ":" + amount + ":" + price
