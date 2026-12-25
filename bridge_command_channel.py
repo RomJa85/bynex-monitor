@@ -54,7 +54,7 @@ def validate_command(command_type, params):
             raise ValueError("orders.balance requires pair and source")
         pair = str(params.get("pair", "")).upper().strip()
         source = str(params.get("source", "")).strip()
-        if pair not in SUPPORTED_PAIRS or source != "manual":
+        if pair not in SUPPORTED_PAIRS or source not in ("manual", "arbitrage"):
             raise ValueError("Invalid balance request")
         return {"pair": pair, "source": source}
     if command_type == "orders.place":
@@ -239,11 +239,15 @@ class BridgeCommandStore:
             command_id=validated["request_id"], _allow_order_placement=True
         )
 
-    def enqueue_order_balance(self, pair, ttl_seconds=60):
+    def enqueue_order_balance(self, pair, source="manual", request_id=None,
+                               ttl_seconds=60):
         params = validate_command("orders.balance", {
-            "pair": pair, "source": "manual"
+            "pair": pair, "source": source
         })
-        return self.enqueue("orders.balance", params, ttl_seconds=ttl_seconds)
+        return self.enqueue(
+            "orders.balance", params, ttl_seconds=ttl_seconds,
+            command_id=request_id,
+        )
 
     def enqueue_order_cancel(self, exchange_name, order_id, source, ttl_seconds=300):
         """Create one durable cancel command per order; unresolved operations are reused."""
