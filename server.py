@@ -1081,6 +1081,11 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
             is_arbitrage_cancel = (
                 operation is not None and operation.get("source") == "arbitrage"
             )
+            if is_arbitrage_cancel and Decimal(amount or "0") <= 0 and execution_leg:
+                stored_leg = arbitrage_execution_store.get_leg(
+                    execution_leg["execution_id"], execution_leg["leg_index"]
+                )
+                amount = str((stored_leg or {}).get("requested_amount") or "0")
             executed_amount = Decimal("0")
             if is_arbitrage_cancel:
                 executed_amount = sum(
