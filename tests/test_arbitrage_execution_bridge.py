@@ -367,21 +367,22 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         )
         self.store.set_leg_state(self.execution_id, 0, "cancel_requested")
         self.store.set_execution_state(
-            self.execution_id, "cancelling_remainder", current_leg=0
+            self.execution_id, "cancelling_remainder",
+            reason="no_new_transactions_timeout", current_leg=0
         )
         bridge_store = Mock()
         bridge_store.get_order_close_operation.return_value = None
-        bridge_store.enqueue_order_cancel.return_value = {
-            "created": True, "operation": {"state": "queued", "source": "arbitrage"},
-        }
         with patch.object(server, "arbitrage_execution_store", self.store), \
-             patch.object(server, "bridge_command_store", bridge_store):
-            state = server.get_active_arbitrage_order_polling_state()
+             patch.object(server, "bridge_command_store", bridge_store), \
+             patch.object(
+                 server, "request_order_close",
+                 return_value={"created": True, "operation": {"state": "queued"}},
+             ) as request_cancel:
+            state = server.advance_arbitrage_inactivity_timeout()
 
-        self.assertTrue(state["cancel_requested"])
-        self.assertEqual(state["cancel_operation"]["state"], "queued")
-        bridge_store.enqueue_order_cancel.assert_called_once_with(
-            "Bynex", "5852669117", "arbitrage"
+        self.assertEqual(state["reason"], "remainder_cancel_requeued")
+        request_cancel.assert_called_once_with(
+            "Bynex", "5852669117", source="arbitrage"
         )
 
     def test_restart_recovers_cancelled_leg_without_fills(self):
@@ -391,12 +392,14 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         )
         self.store.set_leg_state(self.execution_id, 0, "cancelled")
         self.store.set_execution_state(
-            self.execution_id, "cancelling_remainder", current_leg=0
+            self.execution_id, "cancelling_remainder",
+            reason="no_new_transactions_timeout", current_leg=0
         )
-        with patch.object(server, "arbitrage_execution_store", self.store):
-            state = server.get_active_arbitrage_order_polling_state()
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "bridge_command_store", Mock()):
+            state = server.advance_arbitrage_inactivity_timeout()
 
-        self.assertEqual(state["execution_state"], "failed")
+        self.assertEqual(state["reason"], "order_cancelled_without_fills")
         execution = self.store.get_execution(self.execution_id)
         self.assertEqual(execution["state"], "failed")
         self.assertEqual(execution["stop_reason"], "order_cancelled_without_fills")
