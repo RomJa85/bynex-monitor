@@ -3044,25 +3044,41 @@ def advance_arbitrage_after_fill(order_books, arbitrage_settings):
             "transactions": completed_leg.get("transactions", []),
         })
 
+    residual_assets = {}
+    for actual_leg in actual_legs:
+        actual_facts = actual_leg.get("facts") or {}
+        residual_currency = str(
+            actual_facts.get("unspent_input_currency") or ""
+        ).upper()
+        try:
+            residual_amount = Decimal(str(
+                actual_facts.get("unspent_input_amount") or "0"
+            ))
+        except (InvalidOperation, ValueError, TypeError):
+            residual_amount = Decimal("0")
+        if residual_currency and residual_amount > 0:
+            residual_assets[residual_currency] = (
+                Decimal(residual_assets.get(residual_currency, "0"))
+                + residual_amount
+            )
+
+    residual_assets_text = {
+        currency: str(amount)
+        for currency, amount in residual_assets.items()
+    }
     start_currency = str(execution["start_currency"]).upper()
     if leg_index == len(legs) - 1:
         profit = net_output - cost_basis
-        try:
-            first_leg_input_spent = Decimal(str(
-                (legs[0].get("facts") or {}).get("actual_input_spent", cost_basis)
-            ))
-            unspent_start_amount = max(
-                Decimal("0"),
-                Decimal(str(execution["start_amount"])) - first_leg_input_spent,
-            )
-        except (InvalidOperation, TypeError, ValueError):
-            unspent_start_amount = Decimal("0")
+        unspent_start_amount = residual_assets.get(
+            start_currency, Decimal("0")
+        )
         ending_start_balance = unspent_start_amount + net_output
         actual_result = {
             "spent_start_amount": str(cost_basis),
             "final_start_currency_amount": str(net_output),
             "unspent_start_currency_amount": str(unspent_start_amount),
             "ending_start_currency_balance": str(ending_start_balance),
+            "residual_assets": residual_assets_text,
             "profit": str(profit),
             "profit_currency": start_currency,
             "fees": {
@@ -3125,6 +3141,7 @@ def advance_arbitrage_after_fill(order_books, arbitrage_settings):
                     currency: str(amount)
                     for currency, amount in aggregated_fees.items()
                 },
+                "residual_assets": residual_assets_text,
                 "profit": None,
                 "profit_currency": None,
                 "reason": "remaining_route_unavailable",
@@ -3153,6 +3170,7 @@ def advance_arbitrage_after_fill(order_books, arbitrage_settings):
                     currency: str(amount)
                     for currency, amount in aggregated_fees.items()
                 },
+                "residual_assets": residual_assets_text,
                 "profit": None,
                 "profit_currency": None,
                 "reason": "market_not_profitable",
