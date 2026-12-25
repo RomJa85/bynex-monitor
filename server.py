@@ -3524,6 +3524,10 @@ def monitor_loop():
                     last_cycle_completed_at=utc_now(),
                     last_cycle_duration_seconds=round(time.perf_counter() - cycle_started, 3),
                 )
+                try:
+                    dispatch_arbitrage_execution_notifications()
+                except Exception:
+                    pass
                 wake_event.wait(1)
                 continue
 
