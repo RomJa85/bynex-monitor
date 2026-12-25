@@ -2944,6 +2944,11 @@ def advance_arbitrage_inactivity_timeout():
         return {"advanced": False, "reason": "leg_not_fillable"}
     order_id = str(leg.get("order_id") or "").strip()
     if not order_id:
+        arbitrage_execution_store.set_execution_state(
+            execution["execution_id"], "paused",
+            reason="active_order_id_missing",
+            current_leg=leg_index,
+        )
         return {"advanced": False, "reason": "order_id_missing"}
 
     timeout_seconds = 5
@@ -2963,7 +2968,12 @@ def advance_arbitrage_inactivity_timeout():
         return {"advanced": False, "reason": "order_fully_filled"}
     activity_at = progress.get("activity_reference_at")
     if not activity_at:
-        return {"advanced": False, "reason": "waiting_for_order_activity_reference"}
+        arbitrage_execution_store.set_execution_state(
+            execution["execution_id"], "paused",
+            reason="order_activity_reference_missing",
+            current_leg=leg_index,
+        )
+        return {"advanced": False, "reason": "order_activity_reference_missing"}
     try:
         activity_time = datetime.fromisoformat(str(activity_at).replace("Z", "+00:00"))
         elapsed = (datetime.now(timezone.utc) - activity_time).total_seconds()
