@@ -873,6 +873,10 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
             raise ValueError("Сумма исполнения в транзакции должна быть положительной")
 
     storage_key = order_storage_key("Bynex", order_id)
+    execution_leg = (
+        arbitrage_execution_store.find_leg_by_order_id(order_id)
+        if arbitrage_execution_store is not None else None
+    )
     close_confirmed = False
     with lock:
         pending = orders_state["pending"].get(storage_key)
@@ -880,13 +884,15 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
             bridge_command_store.get_order_close_operation("Bynex", order_id)
             if bridge_command_store is not None else None
         )
-        if pending is None and operation is None:
+        if pending is None and operation is None and execution_leg is None:
             return None
         if pending is not None:
             pending["transaction_count"] = len(transactions)
             pending["transactions_checked_at"] = utc_now()
             result = dict(pending)
         else:
+            # Execution polling must be acknowledged even when the order is
+            # still open and therefore is not in the ordinary cancellation queue.
             result = {"id": order_id, "exchange_name": "Bynex"}
         # The empty transaction response is meaningful only after the Bridge
         # has independently fetched a fresh BYNEX open-order list and verified
@@ -947,7 +953,6 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
     # replaced with estimates.
     if arbitrage_execution_store is not None:
         try:
-            execution_leg = arbitrage_execution_store.find_leg_by_order_id(order_id)
             if execution_leg is not None:
                 if any(
                     not isinstance(item, dict)
