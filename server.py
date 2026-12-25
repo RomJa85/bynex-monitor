@@ -2389,6 +2389,241 @@ def persist_arbitrage_execution_plan(route, config_snapshot):
         raise
 
 
+def advance_arbitrage_balance_preparation():
+    """Advance one durable balance-check/cancel step; never place an order here."""
+    if arbitrage_execution_store is None or bridge_command_store is None:
+        return {"advanced": False, "reason": "execution_storage_unavailable"}
+    execution = arbitrage_execution_store.get_active_execution()
+    if not execution or execution.get("state") != "preparing_balance":
+        return {"advanced": False, "reason": "not_preparing_balance"}
+
+    leg_index = int(execution.get("current_leg", 0))
+    leg = next((
+        item for item in execution.get("legs", [])
+        if int(item.get("leg_index", -1)) == leg_index
+    ), None)
+    if leg is None:
+        arbitrage_execution_store.set_execution_state(
+            execution["execution_id"], "paused",
+            reason="current_execution_leg_missing",
+            current_leg=leg_index,
+        )
+        return {"advanced": False, "reason": "current_execution_leg_missing"}
+
+    facts = dict(leg.get("facts") or {})
+    cancel_order_id = str(facts.get("balance_cancel_order_id") or "").strip()
+    if cancel_order_id:
+        operation = bridge_command_store.get_order_close_operation(
+            "Bynex", cancel_order_id
+        )
+        if operation is None:
+            try:
+                request_order_close("Bynex", cancel_order_id, source="arbitrage")
+            except Exception as error:
+                arbitrage_execution_store.set_execution_state(
+                    execution["execution_id"], "paused",
+                    reason="balance_order_cancel_recovery_failed",
+                    current_leg=leg_index,
+                    details={"error": str(error)[:500]},
+                )
+                return {"advanced": False, "reason": "balance_order_cancel_recovery_failed"}
+            return {"advanced": True, "reason": "balance_cancel_requeued"}
+
+        state = operation.get("state")
+        if state == "confirmed":
+            try:
+                attempt = int(facts.get("balance_attempt", 0)) + 1
+            except (TypeError, ValueError):
+                attempt = 1
+            arbitrage_execution_store.set_leg_state(
+                execution["execution_id"], leg_index, leg["state"],
+                facts={
+                    "balance_attempt": attempt,
+                    "balance_request_id": "",
+                    "balance_cancel_order_id": "",
+                    "balance_cancel_confirmed_at": utc_now(),
+                },
+            )
+            return {"advanced": True, "reason": "balance_cancel_confirmed"}
+        if state == "rejected":
+            arbitrage_execution_store.set_execution_state(
+                execution["execution_id"], "paused",
+                reason="balance_order_cancel_rejected",
+                current_leg=leg_index,
+                details={"order_id": cancel_order_id},
+            )
+            return {"advanced": False, "reason": "balance_order_cancel_rejected"}
+        return {"advanced": False, "reason": "waiting_for_balance_order_cancel"}
+
+    pair = str(leg.get("pair") or "").upper().strip()
+    try:
+        base, quote = pair.split("-", 1)
+        input_amount = Decimal(str(facts.get("input_amount")))
+    except (ValueError, InvalidOperation, TypeError):
+        arbitrage_execution_store.set_execution_state(
+            execution["execution_id"], "paused",
+            reason="invalid_balance_precheck_parameters",
+            current_leg=leg_index,
+        )
+        return {"advanced": False, "reason": "invalid_balance_precheck_parameters"}
+    input_currency = str(leg.get("input_currency") or "").upper().strip()
+    if (
+        input_currency not in (base, quote)
+        or not input_amount.is_finite() or input_amount <= 0
+    ):
+        arbitrage_execution_store.set_execution_state(
+            execution["execution_id"], "paused",
+            reason="invalid_balance_precheck_parameters",
+            current_leg=leg_index,
+        )
+        return {"advanced": False, "reason": "invalid_balance_precheck_parameters"}
+
+    try:
+        attempt = int(facts.get("balance_attempt", 0))
+    except (TypeError, ValueError):
+        attempt = 0
+    request_id = str(facts.get("balance_request_id") or "").strip()
+    if not request_id:
+        request_id = "arb-bal-{}-{}-{}".format(
+            execution["execution_id"], leg_index, attempt
+        )
+        arbitrage_execution_store.set_leg_state(
+            execution["execution_id"], leg_index, leg["state"],
+            facts={
+                "balance_attempt": attempt,
+                "balance_request_id": request_id,
+                "balance_request_created_at": utc_now(),
+            },
+        )
+        facts["balance_request_id"] = request_id
+
+    command = bridge_command_store.get(request_id)
+    if command is None:
+        try:
+            request_order_balance(
+                pair, source="arbitrage", request_id=request_id
+            )
+        except Exception as error:
+            arbitrage_execution_store.set_execution_state(
+                execution["execution_id"], "paused",
+                reason="balance_check_request_failed",
+                current_leg=leg_index,
+                details={"error": str(error)[:500]},
+            )
+            return {"advanced": False, "reason": "balance_check_request_failed"}
+        return {"advanced": True, "reason": "balance_check_queued"}
+
+    if command.get("status") in ("queued", "sent", "received", "running"):
+        return {"advanced": False, "reason": "waiting_for_balance_check"}
+    if command.get("status") != "succeeded":
+        arbitrage_execution_store.set_execution_state(
+            execution["execution_id"], "paused",
+            reason="balance_check_failed",
+            current_leg=leg_index,
+            details={
+                "command_status": command.get("status"),
+                "error": command.get("error"),
+            },
+        )
+        return {"advanced": False, "reason": "balance_check_failed"}
+
+    result = command.get("result")
+    balance_data = result.get("result") if isinstance(result, dict) else None
+    if (
+        not isinstance(result, dict) or result.get("ok") is not True
+        or not isinstance(balance_data, dict)
+    ):
+        arbitrage_execution_store.set_execution_state(
+            execution["execution_id"], "paused",
+            reason="balance_check_result_incomplete",
+            current_leg=leg_index,
+        )
+        return {"advanced": False, "reason": "balance_check_result_incomplete"}
+
+    available_key = "available_base" if input_currency == base else "available_quote"
+    try:
+        available = Decimal(str(balance_data[available_key]))
+    except (KeyError, InvalidOperation, TypeError, ValueError):
+        arbitrage_execution_store.set_execution_state(
+            execution["execution_id"], "paused",
+            reason="balance_check_result_invalid",
+            current_leg=leg_index,
+        )
+        return {"advanced": False, "reason": "balance_check_result_invalid"}
+    if not available.is_finite() or available < 0:
+        arbitrage_execution_store.set_execution_state(
+            execution["execution_id"], "paused",
+            reason="balance_check_result_invalid",
+            current_leg=leg_index,
+        )
+        return {"advanced": False, "reason": "balance_check_result_invalid"}
+
+    if available >= input_amount:
+        arbitrage_execution_store.set_leg_state(
+            execution["execution_id"], leg_index, leg["state"],
+            facts={
+                "balance_ready": True,
+                "available_balance": str(available),
+                "balance_currency": input_currency,
+                "balance_confirmed_at": utc_now(),
+            },
+        )
+        arbitrage_execution_store.set_execution_state(
+            execution["execution_id"], "placing_order",
+            reason="balance_sufficient",
+            current_leg=leg_index,
+        )
+        return {"advanced": True, "reason": "balance_sufficient"}
+
+    with lock:
+        open_orders = [dict(item) for item in orders_state["open"].values()]
+    selection = select_arbitrage_orders_to_cancel(
+        open_orders, input_currency, available, input_amount
+    )
+    if not selection["orders"]:
+        arbitrage_execution_store.set_execution_state(
+            execution["execution_id"], "paused",
+            reason="insufficient_balance_after_order_cancellations",
+            current_leg=leg_index,
+            details={
+                "currency": input_currency,
+                "required": str(input_amount),
+                "available": str(available),
+                "shortfall": selection["remaining_shortfall"],
+            },
+        )
+        return {"advanced": False, "reason": "insufficient_balance"}
+
+    candidate = selection["orders"][0]
+    cancel_order_id = candidate["order_id"]
+    arbitrage_execution_store.set_leg_state(
+        execution["execution_id"], leg_index, leg["state"],
+        facts={
+            "balance_cancel_order_id": cancel_order_id,
+            "balance_cancel_requested_at": utc_now(),
+            "balance_cancel_estimated_release": candidate["estimated_release"],
+        },
+    )
+    try:
+        cancel = request_order_close(
+            "Bynex", cancel_order_id, source="arbitrage"
+        )
+    except Exception as error:
+        arbitrage_execution_store.set_execution_state(
+            execution["execution_id"], "paused",
+            reason="balance_order_cancel_request_failed",
+            current_leg=leg_index,
+            details={"order_id": cancel_order_id, "error": str(error)[:500]},
+        )
+        return {"advanced": False, "reason": "balance_order_cancel_request_failed"}
+    return {
+        "advanced": True,
+        "reason": "balance_order_cancel_queued",
+        "order_id": cancel_order_id,
+        "cancel_operation": cancel.get("operation") if isinstance(cancel, dict) else None,
+    }
+
+
 def recalculate_arbitrage_remaining_route(remaining_steps, order_books,
                                            start_currency, start_amount, fee,
                                            end_currency=None, reference_amount=None):
