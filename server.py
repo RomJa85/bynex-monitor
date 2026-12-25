@@ -1054,7 +1054,16 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
             operation_state = operation.get("state")
             if operation_state == "confirmed":
                 close_confirmed = True
-            elif operation_state in ("queued", "running", "awaiting_verification", "uncertain"):
+            elif (
+                operation_state in ("queued", "running", "awaiting_verification", "uncertain")
+                and (
+                    not transactions
+                    or operation.get("source") == "arbitrage"
+                )
+            ):
+                # For automated remainder cancellation, absence from a fresh
+                # BYNEX open-order list confirms closure even when prior fills
+                # exist; the accompanying transaction response is retained.
                 close_confirmed = bridge_command_store.update_order_close_state(
                     "Bynex", order_id, "confirmed"
                 ) is True
@@ -1125,6 +1134,22 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
                         transactions,
                         exchange_name="Bynex",
                     )
+                    if close_confirmed:
+                        arbitrage_execution_store.set_leg_state(
+                            execution_leg["execution_id"],
+                            execution_leg["leg_index"],
+                            "cancelled",
+                            facts={
+                                "cancel_confirmed_at": utc_now(),
+                                "cancel_confirmation_source": "fresh_open_order_list",
+                            },
+                        )
+                        arbitrage_execution_store.set_execution_state(
+                            execution_leg["execution_id"],
+                            "reconciling",
+                            reason="remainder_cancelled",
+                            current_leg=execution_leg["leg_index"],
+                        )
         except (ValueError, sqlite3.Error) as execution_error:
             print("ARBITRAGE EXECUTION: транзакции не сохранены ({}).".format(
                 type(execution_error).__name__
