@@ -2605,9 +2605,29 @@ def request_arbitrage_chain_resume(execution_id):
         raise ValueError("Продолжить можно только приостановленную цепочку")
     if execution.get("stop_reason") == "user_cancel_requested":
         raise ValueError("Отменённую пользователем цепочку нельзя продолжить")
-    leg_index = int(execution.get("current_leg", 0))
+    current_leg_index = int(execution.get("current_leg", 0))
+    legs = execution.get("legs", [])
+    current_leg = next((
+        item for item in legs
+        if int(item.get("leg_index", -1)) == current_leg_index
+    ), None)
+    if current_leg is None:
+        raise ValueError("Текущий этап цепочки не найден")
+
+    if current_leg.get("state") in ("filled", "partially_filled_cancelled"):
+        current_facts = dict(current_leg.get("facts") or {})
+        if (
+            current_facts.get("actual_flow_reconciled") is not True
+            or not current_facts.get("actual_net_output")
+            or not current_facts.get("cost_basis_start_currency")
+        ):
+            raise ValueError("Фактический результат предыдущего этапа ещё не подтверждён")
+        leg_index = current_leg_index + 1
+    else:
+        leg_index = current_leg_index
+
     leg = next((
-        item for item in execution.get("legs", [])
+        item for item in legs
         if int(item.get("leg_index", -1)) == leg_index
     ), None)
     if (
