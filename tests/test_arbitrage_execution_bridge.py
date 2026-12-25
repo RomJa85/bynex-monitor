@@ -854,6 +854,39 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
             current["legs"][0]["facts"]["balance_currency"], "USDT"
         )
 
+    def test_balance_preparation_waits_for_initialized_open_order_snapshot(self):
+        store, execution = self.make_preparing_execution()
+        request_id = "arb-balance-check-no-snapshot-123"
+        store.set_leg_state(
+            execution["execution_id"], 0, "pending",
+            facts={"balance_request_id": request_id, "balance_attempt": 0},
+        )
+        bridge_store = Mock()
+        bridge_store.get.return_value = {
+            "status": "succeeded",
+            "result": {
+                "ok": True,
+                "result": {
+                    "available_base": "1",
+                    "available_quote": "100",
+                },
+            },
+        }
+        with patch.object(server, "arbitrage_execution_store", store), \
+             patch.object(server, "bridge_command_store", bridge_store), \
+             patch.dict(server.orders_state, {
+                 "initialized": False, "open": {},
+             }, clear=False):
+            result = server.advance_arbitrage_balance_preparation()
+
+        self.assertEqual(
+            result["reason"], "waiting_for_open_orders_snapshot"
+        )
+        self.assertEqual(
+            store.get_execution(execution["execution_id"])["state"],
+            "preparing_balance",
+        )
+
     def test_balance_preparation_cancels_worst_order_when_balance_is_locked(self):
         store, execution = self.make_preparing_execution()
         request_id = "arb-balance-check-locked-123"
