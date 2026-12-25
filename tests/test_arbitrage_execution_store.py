@@ -192,6 +192,37 @@ class ArbitrageExecutionStoreTests(unittest.TestCase):
                 self.execution_id, 0, "90", "3.01"
             )
 
+    def test_repeated_empty_transaction_polls_do_not_create_state_events(self):
+        self.store.record_placement_intent(
+            self.execution_id, 0, "request-id-empty-poll-123", "100", "3.00"
+        )
+        self.store.attach_placement_result(
+            self.execution_id, 0, "command-empty-poll",
+            order_id="5852669250", command_state="completed",
+        )
+        with sqlite3.connect(self.store.database_path) as connection:
+            before = connection.execute(
+                "SELECT COUNT(*) FROM arbitrage_execution_events WHERE execution_id = ?",
+                (self.execution_id,),
+            ).fetchone()[0]
+
+        self.store.record_transactions(self.execution_id, 0, [])
+        self.store.record_transaction_poll(self.execution_id, 0)
+        self.store.record_transactions(self.execution_id, 0, [])
+        self.store.record_transaction_poll(self.execution_id, 0)
+
+        with sqlite3.connect(self.store.database_path) as connection:
+            after = connection.execute(
+                "SELECT COUNT(*) FROM arbitrage_execution_events WHERE execution_id = ?",
+                (self.execution_id,),
+            ).fetchone()[0]
+        self.assertEqual(after, before)
+        self.assertIsNotNone(
+            self.store.get_leg_fill_progress(
+                self.execution_id, 0
+            )["last_transactions_poll_at"]
+        )
+
     def test_full_fill_is_distinguished_from_partial_fill(self):
         self.store.record_placement_intent(
             self.execution_id, 0, "request-id-full-fill-123", "100", "3.00"
