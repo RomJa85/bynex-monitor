@@ -1035,14 +1035,21 @@ def get_active_arbitrage_order_polling_state():
                     execution["execution_id"], leg_index, "filled",
                     facts={"filled_before_cancel_confirmation": True},
                 )
-                arbitrage_execution_store.set_execution_state(
-                    execution["execution_id"], "reconciling",
-                    reason="order_filled_before_cancel",
-                    current_leg=leg_index,
-                )
+                if execution.get("stop_reason") == "user_cancel_requested":
+                    finalize_arbitrage_user_cancelled(
+                        execution["execution_id"], leg_index
+                    )
+                    response["execution_state"] = "failed"
+                    response["pause_reason"] = None
+                else:
+                    arbitrage_execution_store.set_execution_state(
+                        execution["execution_id"], "reconciling",
+                        reason="order_filled_before_cancel",
+                        current_leg=leg_index,
+                    )
+                    response["execution_state"] = "reconciling"
+                    response["pause_reason"] = None
                 response["leg_state"] = "filled"
-                response["execution_state"] = "reconciling"
-                response["pause_reason"] = None
             else:
                 arbitrage_execution_store.set_leg_state(
                     execution["execution_id"], leg_index, "paused",
