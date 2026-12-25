@@ -2371,6 +2371,13 @@ def format_arbitrage_execution_notification(payload):
             "{} {}".format(amount, currency)
             for currency, amount in sorted(fees.items())
         )
+    residual_assets = actual.get("residual_assets") or {}
+    if residual_assets:
+        lines.append("Остатки активов после частичных исполнений:")
+        lines.extend(
+            "{} {}".format(amount, currency)
+            for currency, amount in sorted(residual_assets.items())
+        )
     return "\n".join(lines)[:3900]
 
 
