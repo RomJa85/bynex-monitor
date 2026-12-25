@@ -859,17 +859,29 @@ def retry_order_notifications():
 
 
 def get_active_arbitrage_order_polling_state():
-    """Return the known active BYNEX order, if any, for fast transaction polling."""
+    """Return the active order and initiate a one-time cancel after fill inactivity."""
     poll_interval_ms = 500
+    timeout_seconds = 5
     if isinstance(admin_settings, dict):
-        poll_interval_ms = admin_settings.get("server", {}).get(
+        server_settings = admin_settings.get("server", {})
+        poll_interval_ms = server_settings.get(
             "arbitrage_transaction_poll_interval_ms", poll_interval_ms
+        )
+        timeout_seconds = server_settings.get(
+            "arbitrage_no_transaction_timeout_seconds", timeout_seconds
         )
     try:
         poll_interval_ms = int(poll_interval_ms)
     except (TypeError, ValueError):
         poll_interval_ms = 500
     poll_interval_ms = min(5000, max(100, poll_interval_ms))
+    try:
+        timeout_seconds = float(timeout_seconds)
+    except (TypeError, ValueError):
+        timeout_seconds = 5
+    if not math.isfinite(timeout_seconds):
+        timeout_seconds = 5
+    timeout_seconds = min(300, max(1, timeout_seconds))
 
     execution = (
         arbitrage_execution_store.get_active_execution()
@@ -892,7 +904,8 @@ def get_active_arbitrage_order_polling_state():
     order_id = str((leg or {}).get("order_id") or "").strip()
     if not order_id:
         return {"active": False, "poll_interval_ms": 2000}
-    return {
+
+    response = {
         "active": True,
         "execution_id": execution.get("execution_id"),
         "leg_index": leg_index,
@@ -900,7 +913,100 @@ def get_active_arbitrage_order_polling_state():
         "leg_state": leg.get("state"),
         "execution_state": execution.get("state"),
         "poll_interval_ms": poll_interval_ms,
+        "no_transaction_timeout_seconds": timeout_seconds,
+        "cancel_requested": False,
     }
+
+    # A cancellation request is persisted before it is queued. Subsequent
+    # polls observe the durable state and cannot enqueue a second DELETE.
+    if (
+        execution.get("state") == "order_open"
+        and leg.get("state") in ("order_open", "partially_filled")
+        and arbitrage_execution_store is not None
+        and bridge_command_store is not None
+    ):
+        try:
+            progress = arbitrage_execution_store.get_leg_fill_progress(
+                execution["execution_id"], leg_index
+            )
+            reference = progress.get("activity_reference_at")
+            if reference:
+                activity_at = datetime.fromisoformat(str(reference))
+                if activity_at.tzinfo is None:
+                    activity_at = activity_at.replace(tzinfo=timezone.utc)
+                inactive_seconds = (
+                    datetime.now(timezone.utc) - activity_at
+                ).total_seconds()
+            else:
+                inactive_seconds = 0
+
+            response.update({
+                "filled_amount": progress["filled_amount"],
+                "remaining_amount": progress["remaining_amount"],
+                "inactive_seconds": max(0, inactive_seconds),
+            })
+            if (
+                not progress["fully_filled"]
+                and inactive_seconds >= timeout_seconds
+            ):
+                arbitrage_execution_store.set_leg_state(
+                    execution["execution_id"], leg_index, "cancel_requested",
+                    facts={
+                        "cancel_reason": "no_new_transactions",
+                        "cancel_requested_at": utc_now(),
+                    },
+                )
+                arbitrage_execution_store.set_execution_state(
+                    execution["execution_id"], "cancelling_remainder",
+                    reason="no_new_transactions",
+                    current_leg=leg_index,
+                )
+                try:
+                    cancel = request_order_close(
+                        "Bynex", order_id, source="arbitrage"
+                    )
+                    response["cancel_requested"] = True
+                    response["cancel_operation"] = (
+                        cancel.get("operation") if isinstance(cancel, dict) else None
+                    )
+                    response["leg_state"] = "cancel_requested"
+                    response["execution_state"] = "cancelling_remainder"
+                except Exception as cancel_error:
+                    arbitrage_execution_store.set_leg_state(
+                        execution["execution_id"], leg_index, "paused",
+                        facts={
+                            "cancel_error": str(cancel_error)[:500],
+                            "cancel_reason": "no_new_transactions",
+                        },
+                    )
+                    arbitrage_execution_store.set_execution_state(
+                        execution["execution_id"], "paused",
+                        reason="remainder_cancel_request_failed",
+                        current_leg=leg_index,
+                    )
+                    response["execution_state"] = "paused"
+                    response["pause_reason"] = "remainder_cancel_request_failed"
+        except Exception as controller_error:
+            try:
+                arbitrage_execution_store.set_execution_state(
+                    execution["execution_id"], "paused",
+                    reason="fill_inactivity_check_failed",
+                    current_leg=leg_index,
+                    details={"error": str(controller_error)[:500]},
+                )
+            except Exception:
+                pass
+            response["execution_state"] = "paused"
+            response["pause_reason"] = "fill_inactivity_check_failed"
+
+    if leg.get("state") == "cancel_requested":
+        operation = (
+            bridge_command_store.get_order_close_operation("Bynex", order_id)
+            if bridge_command_store is not None else None
+        )
+        response["cancel_operation"] = operation
+        response["cancel_requested"] = True
+    return response
 
 
 def process_order_transactions(order_id, transactions, open_order_absent=False):
@@ -1279,7 +1385,7 @@ def request_order_close(exchange_name, order_id, source="manual"):
     order_id = str(order_id).strip()
     if not order_id or len(order_id) > 80 or not order_id.isdigit():
         raise ValueError("Некорректный идентификатор ордера")
-    if source not in ("manual", "monitor_event"):
+    if source not in ("manual", "monitor_event", "arbitrage"):
         raise ValueError("Некорректный источник закрытия")
     if bridge_command_store is None:
         raise RuntimeError("Канал Bridge не инициализирован")
