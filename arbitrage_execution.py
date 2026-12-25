@@ -661,6 +661,7 @@ class ArbitrageExecutionStore:
         side = str(leg["side"]).upper()
         gross_output = Decimal("0")
         net_output = Decimal("0")
+        input_spent = Decimal("0")
         fees = {}
 
         for transaction in transactions:
@@ -683,10 +684,15 @@ class ArbitrageExecutionStore:
             if fee > 0 and not fee_currency:
                 raise ValueError("Для фактической комиссии не указана валюта")
 
+            gross_input = amount if side == "SELL" else amount * price
             gross = amount * price if side == "SELL" else amount
+            if fee > 0 and fee_currency not in (input_currency, output_currency):
+                raise ValueError("Комиссия списана в третьей валюте; фактический P/L нельзя рассчитать без её оценки")
+            actual_input = gross_input + fee if fee_currency == input_currency else gross_input
             net = gross - fee if fee_currency == output_currency else gross
             if net < 0:
                 raise ValueError("Комиссия превышает полученный объём")
+            input_spent += actual_input
             gross_output += gross
             net_output += net
             if fee > 0:
@@ -695,6 +701,7 @@ class ArbitrageExecutionStore:
         return {
             "input_currency": input_currency,
             "output_currency": output_currency,
+            "input_spent": str(input_spent),
             "gross_output": str(gross_output),
             "net_output": str(net_output),
             "fees": {currency: str(amount) for currency, amount in fees.items()},
