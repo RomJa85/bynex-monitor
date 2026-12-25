@@ -200,6 +200,25 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.assertEqual(execution["legs"][0]["state"], "cancelled")
         self.assertEqual(len(execution["legs"][0]["transactions"]), 1)
 
+    def test_arbitrage_cancel_does_not_depend_on_cached_open_order(self):
+        bridge_store = Mock()
+        bridge_store.enqueue_order_cancel.return_value = {
+            "created": True,
+            "operation": {"state": "queued", "source": "arbitrage"},
+        }
+        with patch.object(server, "bridge_command_store", bridge_store), \
+             patch.dict(server.orders_state, {
+                 "open": {}, "pending": {},
+             }, clear=False):
+            result = server.request_order_close(
+                "Bynex", "5852669117", source="arbitrage"
+            )
+
+        self.assertTrue(result["created"])
+        bridge_store.enqueue_order_cancel.assert_called_once_with(
+            "Bynex", "5852669117", "arbitrage"
+        )
+
     def test_rejected_bridge_result_pauses_execution(self):
         with patch.object(server, "arbitrage_execution_store", self.store):
             server.reconcile_arbitrage_placement_result(
