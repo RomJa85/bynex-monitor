@@ -45,6 +45,34 @@ class ArbitrageExecutionStoreTests(unittest.TestCase):
         detail = self.store.get_execution(self.execution_id)
         self.assertEqual(detail["legs"][0]["transactions"][0]["transaction_id"], "tx-1")
 
+    def test_full_fill_is_distinguished_from_partial_fill(self):
+        self.store.record_placement_intent(
+            self.execution_id, 0, "request-id-full-fill-123", "100", "3.00"
+        )
+        self.store.attach_placement_result(
+            self.execution_id, 0, "command-full-fill", "5852669117"
+        )
+        self.store.record_transactions(self.execution_id, 0, [
+            {"id": "tx-full", "amount": "100", "price": "3.00"}
+        ])
+        self.assertEqual(
+            self.store.get_leg(self.execution_id, 0)["state"], "filled"
+        )
+
+    def test_partial_fill_stays_partial_when_transactions_are_repolled(self):
+        self.store.record_placement_intent(
+            self.execution_id, 0, "request-id-partial-123", "100", "3.00"
+        )
+        self.store.attach_placement_result(
+            self.execution_id, 0, "command-partial", "5852669118"
+        )
+        tx = {"id": "tx-partial", "amount": "25", "price": "3.00"}
+        self.store.record_transactions(self.execution_id, 0, [tx])
+        self.store.record_transactions(self.execution_id, 0, [tx])
+        self.assertEqual(
+            self.store.get_leg(self.execution_id, 0)["state"], "partially_filled"
+        )
+
     def test_non_finite_transaction_values_are_rejected(self):
         with self.assertRaises(ValueError):
             self.store.record_transactions(self.execution_id, 0, [
