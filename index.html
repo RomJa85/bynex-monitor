@@ -3991,6 +3991,33 @@ function renderActiveArbitrageExecution(execution) {
         (leg ? " · " + leg.pair + " · ордер: " + (leg.order_id || "ожидание ID") : "") +
         (execution.stop_reason ? " · причина: " + execution.stop_reason : "");
     container.append(summary);
+
+    const cancelButton = document.createElement("button");
+    cancelButton.type = "button";
+    cancelButton.className = "history-secondary";
+    cancelButton.textContent = "Отменить цепочку";
+    cancelButton.addEventListener("click", async () => {
+        if (!confirm("Остановить арбитражную цепочку? Активный ордер будет отменён после подтверждения BYNEX.")) {
+            return;
+        }
+        cancelButton.disabled = true;
+        try {
+            const response = await fetch(API_BASE + "/api/arbitrage/cancel", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ execution_id: execution.execution_id }),
+                cache: "no-store",
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || ("HTTP " + response.status));
+            summary.textContent += " · запрос отмены отправлен; ожидается подтверждение";
+            await loadArbitrageHistory();
+        } catch (error) {
+            summary.textContent += " · ошибка отмены: " + error.message;
+            cancelButton.disabled = false;
+        }
+    });
+    container.append(cancelButton);
 }
 
 async function loadArbitrageExecutionDetail(executionId) {
