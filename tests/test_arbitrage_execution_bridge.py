@@ -116,6 +116,57 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.assertFalse(state["active"])
         self.assertEqual(state["poll_interval_ms"], 2000)
 
+    def test_active_order_polling_endpoint_is_read_only(self):
+        self.store.attach_placement_result(
+            self.execution_id, 0, self.request_id,
+            order_id="5852669117", command_state="completed",
+        )
+        self.store.set_execution_state(
+            self.execution_id, "order_open", current_leg=0
+        )
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "bridge_command_store", Mock()) as bridge_store, \
+             patch.object(
+                 self.store, "get_leg_fill_progress",
+                 side_effect=AssertionError("poll endpoint must not evaluate timeout"),
+             ), \
+             patch.object(
+                 server, "request_order_close",
+                 side_effect=AssertionError("poll endpoint must not cancel"),
+             ):
+            state = server.get_active_arbitrage_order_polling_state()
+
+        self.assertTrue(state["active"])
+        self.assertFalse(state["cancel_requested"])
+        self.assertEqual(state["execution_state"], "order_open")
+        self.assertEqual(
+            self.store.get_execution(self.execution_id)["state"], "order_open"
+        )
+        bridge_store.get_order_close_operation.assert_not_called()
+
+    def test_active_order_polling_endpoint_exposes_existing_cancel_operation(self):
+        self.store.attach_placement_result(
+            self.execution_id, 0, self.request_id,
+            order_id="5852669117", command_state="completed",
+        )
+        self.store.set_leg_state(self.execution_id, 0, "cancel_requested")
+        self.store.set_execution_state(
+            self.execution_id, "cancelling_remainder",
+            reason="no_new_transactions_timeout", current_leg=0
+        )
+        bridge_store = Mock()
+        operation = {"state": "awaiting_verification", "source": "arbitrage"}
+        bridge_store.get_order_close_operation.return_value = operation
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "bridge_command_store", bridge_store):
+            state = server.get_active_arbitrage_order_polling_state()
+
+        self.assertTrue(state["cancel_requested"])
+        self.assertEqual(state["cancel_operation"], operation)
+        bridge_store.get_order_close_operation.assert_called_once_with(
+            "Bynex", "5852669117"
+        )
+
     def test_inactivity_timeout_requests_remainder_cancel_once(self):
         self.store.attach_placement_result(
             self.execution_id, 0, self.request_id,
