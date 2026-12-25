@@ -1,0 +1,68 @@
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import server
+from arbitrage_execution import ArbitrageExecutionStore
+
+
+class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = ArbitrageExecutionStore(
+            os.path.join(self.temp.name, "execution.db")
+        )
+        self.execution = self.store.create_execution(
+            "USDT", "100", {"steps": [{"pair": "USDT-BYN"}]},
+            {"profit": "1.0"}, {"auto_execution_enabled": True},
+        )
+        self.execution_id = self.execution["execution_id"]
+        self.store.add_leg(
+            self.execution_id, 0, "USDT-BYN", "SELL", "USDT", "BYN",
+            "100", "3.00",
+        )
+        self.request_id = "bridge-request-id-123456"
+        self.store.record_placement_intent(
+            self.execution_id, 0, self.request_id, "100", "3.00"
+        )
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_confirmed_bridge_result_attaches_exchange_order_id(self):
+        with patch.object(server, "arbitrage_execution_store", self.store):
+            server.reconcile_arbitrage_placement_result(
+                self.request_id, "succeeded",
+                result={"outcome": "confirmed", "order_id": "5852669117"},
+            )
+        execution = self.store.get_execution(self.execution_id)
+        self.assertEqual(execution["state"], "order_open")
+        self.assertEqual(execution["legs"][0]["state"], "order_open")
+        self.assertEqual(execution["legs"][0]["order_id"], "5852669117")
+
+    def test_uncertain_bridge_result_pauses_without_order_retry(self):
+        with patch.object(server, "arbitrage_execution_store", self.store):
+            server.reconcile_arbitrage_placement_result(
+                self.request_id, "succeeded",
+                result={"outcome": "uncertain", "reason": "missing_order_id"},
+            )
+        execution = self.store.get_execution(self.execution_id)
+        self.assertEqual(execution["state"], "paused")
+        self.assertEqual(execution["stop_reason"], "missing_order_id")
+        self.assertEqual(execution["legs"][0]["state"], "paused")
+        self.assertEqual(execution["legs"][0]["request_id"], self.request_id)
+        self.assertIsNone(execution["legs"][0]["order_id"])
+
+    def test_rejected_bridge_result_pauses_execution(self):
+        with patch.object(server, "arbitrage_execution_store", self.store):
+            server.reconcile_arbitrage_placement_result(
+                self.request_id, "failed", error="invalid_order_parameters",
+            )
+        execution = self.store.get_execution(self.execution_id)
+        self.assertEqual(execution["state"], "paused")
+        self.assertEqual(execution["stop_reason"], "invalid_order_parameters")
+
+
+if __name__ == "__main__":
+    unittest.main()
