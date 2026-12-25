@@ -26,6 +26,31 @@ class ArbitrageExecutionStoreTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_only_one_active_execution_is_allowed_globally(self):
+        with self.assertRaises(ValueError):
+            self.store.create_execution(
+                "BYN", "50", {"steps": []}, {"profit": "1"}, {"auto_enabled": True}
+            )
+
+    def test_transaction_facts_are_available_in_execution_detail(self):
+        self.store.record_placement_intent(
+            self.execution_id, 0, "request-id-1234567890", "100", "3.00"
+        )
+        self.store.attach_placement_result(
+            self.execution_id, 0, "command-1", "5852669117"
+        )
+        self.store.record_transactions(self.execution_id, 0, [
+            {"id": "tx-1", "amount": "10", "price": "3.01"}
+        ])
+        detail = self.store.get_execution(self.execution_id)
+        self.assertEqual(detail["legs"][0]["transactions"][0]["transaction_id"], "tx-1")
+
+    def test_non_finite_transaction_values_are_rejected(self):
+        with self.assertRaises(ValueError):
+            self.store.record_transactions(self.execution_id, 0, [
+                {"id": "tx-nan", "amount": "NaN", "price": "3.01"}
+            ])
+
     def test_execution_and_leg_survive_store_restart(self):
         self.store.set_execution_state(
             self.execution_id, "placing_order", current_leg=0
