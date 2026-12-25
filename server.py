@@ -1246,15 +1246,10 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
                         transactions,
                         exchange_name="Bynex",
                     )
-                    refreshed_leg = arbitrage_execution_store.get_leg(
+                    arbitrage_execution_store.record_transaction_poll(
                         execution_leg["execution_id"],
                         execution_leg["leg_index"],
-                    )
-                    arbitrage_execution_store.set_leg_state(
-                        execution_leg["execution_id"],
-                        execution_leg["leg_index"],
-                        refreshed_leg["state"],
-                        facts={"last_transactions_poll_at": utc_now()},
+                        checked_at=utc_now(),
                     )
                     if close_confirmed:
                         fill_progress = arbitrage_execution_store.get_leg_fill_progress(
