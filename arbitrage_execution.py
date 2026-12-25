@@ -516,6 +516,43 @@ class ArbitrageExecutionStore:
         return {"received": len(transactions), "inserted": inserted,
                 "transactions": self.get_leg_transactions(execution_id, int(leg_index))}
 
+    def get_leg_fill_progress(self, execution_id, leg_index):
+        """Return durable fill totals and the timestamp of the newest actual fill."""
+        with closing(self._connect()) as connection:
+            leg = connection.execute("""
+                SELECT requested_amount, placed_at, state
+                FROM arbitrage_execution_legs
+                WHERE execution_id = ? AND leg_index = ?
+            """, (execution_id, int(leg_index))).fetchone()
+            if leg is None:
+                raise ValueError("Этап не найден")
+            totals = connection.execute("""
+                SELECT amount, received_at
+                FROM arbitrage_execution_transactions
+                WHERE execution_id = ? AND leg_index = ?
+                ORDER BY received_at DESC, id DESC
+            """, (execution_id, int(leg_index))).fetchall()
+
+        filled_amount = sum(
+            (Decimal(str(row["amount"])) for row in totals), Decimal("0")
+        )
+        requested_amount = Decimal(str(leg["requested_amount"] or "0"))
+        last_transaction_at = (
+            totals[0]["received_at"] if totals else None
+        )
+        return {
+            "execution_id": execution_id,
+            "leg_index": int(leg_index),
+            "state": leg["state"],
+            "requested_amount": str(requested_amount),
+            "filled_amount": str(filled_amount),
+            "remaining_amount": str(max(Decimal("0"), requested_amount - filled_amount)),
+            "has_fills": filled_amount > 0,
+            "fully_filled": requested_amount > 0 and filled_amount >= requested_amount,
+            "last_transaction_at": last_transaction_at,
+            "activity_reference_at": last_transaction_at or leg["placed_at"],
+        }
+
     def finalize_execution(self, execution_id, succeeded, actual_result,
                            stop_reason=None):
         if not isinstance(actual_result, dict):
