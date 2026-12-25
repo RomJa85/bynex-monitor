@@ -2140,6 +2140,106 @@ def find_arbitrage(edges, start_currency, start_amount, min_margin):
     return routes
 
 
+ARBITRAGE_PAIR_LIQUIDITY_PRIORITY = (
+    "USDT-BYN", "USDT-USD",
+    "LTC-BYN", "LTC-USDT", "LTC-USD",
+    "ETH-BYN", "ETH-USDT", "ETH-USD",
+    "BTC-BYN", "BTC-USDT", "BTC-USD",
+    "SOL-BYN", "SOL-USDT", "SOL-USD",
+)
+
+
+def select_arbitrage_orders_to_cancel(open_orders, currency,
+                                      available_balance, required_amount):
+    """Choose the minimum worst-ranked user orders needed to free one currency."""
+    currency = str(currency or "").upper().strip()
+    try:
+        available = Decimal(str(available_balance))
+        required = Decimal(str(required_amount))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError("Некорректный доступный или требуемый баланс") from None
+    if (
+        not currency or not available.is_finite() or available < 0
+        or not required.is_finite() or required <= 0
+    ):
+        raise ValueError("Некорректная валюта или сумма для освобождения баланса")
+    if not isinstance(open_orders, list):
+        raise ValueError("Ожидался список открытых ордеров")
+
+    priority = {
+        pair: index for index, pair in enumerate(ARBITRAGE_PAIR_LIQUIDITY_PRIORITY)
+    }
+    candidates = []
+    for order in open_orders:
+        if not isinstance(order, dict):
+            continue
+        pair = str(order.get("pair") or "").upper().strip()
+        if pair not in priority:
+            continue
+        try:
+            base, quote = pair.split("-", 1)
+            price = Decimal(str(order.get("price")))
+            remaining = Decimal(str(
+                order.get("rest", order.get("remaining_amount"))
+            ))
+        except (InvalidOperation, TypeError, ValueError):
+            continue
+        side_value = str(order.get("side") or order.get("order_type") or "").upper()
+        if "SELL" in side_value:
+            side = "SELL"
+            locked_currency = base
+            release = remaining
+        elif "BUY" in side_value:
+            side = "BUY"
+            locked_currency = quote
+            release = remaining * price * (Decimal("1") + DEFAULT_TAKER_FEE)
+        else:
+            continue
+        if (
+            locked_currency != currency or not price.is_finite() or price <= 0
+            or not remaining.is_finite() or remaining <= 0
+        ):
+            continue
+        candidates.append({
+            "id": str(order.get("id") or ""),
+            "pair": pair,
+            "side": side,
+            "price": price,
+            "release": release,
+            "pair_priority": priority[pair],
+        })
+
+    def sort_key(item):
+        side_price = -item["price"] if item["side"] == "SELL" else item["price"]
+        return (-item["pair_priority"], side_price, item["id"])
+
+    candidates.sort(key=sort_key)
+    selected = []
+    released = Decimal("0")
+    for candidate in candidates:
+        if available + released >= required:
+            break
+        selected.append(candidate)
+        released += candidate["release"]
+
+    return {
+        "currency": currency,
+        "required_amount": str(required),
+        "available_balance": str(available),
+        "estimated_release": str(released),
+        "available_after": str(available + released),
+        "remaining_shortfall": str(max(Decimal("0"), required - available - released)),
+        "sufficient": available + released >= required,
+        "orders": [{
+            "order_id": item["id"],
+            "pair": item["pair"],
+            "side": item["side"],
+            "price": str(item["price"]),
+            "estimated_release": str(item["release"]),
+        } for item in selected],
+    }
+
+
 def build_arbitrage_execution_plan(route):
     """Convert a calculated route into conservative, exchange-valid limit orders."""
     if not isinstance(route, dict) or not isinstance(route.get("steps"), list):
