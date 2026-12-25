@@ -1,0 +1,557 @@
+"""Persistent SQLite storage for BYNEX arbitrage executions.
+
+This module deliberately contains no exchange/network calls. It stores durable
+execution intent and observed facts so the execution controller can reconcile
+them safely after a restart.
+"""
+import json
+import os
+import sqlite3
+import uuid
+from contextlib import closing
+from datetime import datetime, timezone
+
+
+ACTIVE_STATES = {
+    "created", "preparing_balance", "placing_order", "awaiting_order",
+    "order_open", "waiting_transactions", "cancelling_remainder",
+    "reconciling", "paused", "cancel_requested",
+}
+TERMINAL_STATES = {"succeeded", "failed"}
+ALLOWED_STATES = ACTIVE_STATES | TERMINAL_STATES
+
+LEG_STATES = {
+    "pending", "placement_intent", "placement_queued", "order_open",
+    "partially_filled", "filled", "cancel_requested", "cancelled",
+    "paused", "failed",
+}
+
+
+def utc_now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _json(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+def _decode(value, default=None):
+    if value in (None, ""):
+        return default
+    return json.loads(value)
+
+
+class ArbitrageExecutionStore:
+    """SQLite repository for executions, legs, transactions and state events."""
+
+    def __init__(self, database_path, timeout_seconds=30):
+        self.database_path = os.fspath(database_path)
+        self.timeout_seconds = max(1, float(timeout_seconds))
+        self._initialize()
+
+    def _connect(self):
+        connection = sqlite3.connect(
+            self.database_path, timeout=self.timeout_seconds
+        )
+        connection.row_factory = sqlite3.Row
+        connection.execute(
+            "PRAGMA busy_timeout = {}".format(int(self.timeout_seconds * 1000))
+        )
+        connection.execute("PRAGMA foreign_keys = ON")
+        return connection
+
+    def _initialize(self):
+        directory = os.path.dirname(os.path.abspath(self.database_path))
+        os.makedirs(directory, exist_ok=True)
+        with closing(self._connect()) as connection:
+            connection.execute("PRAGMA journal_mode = WAL")
+            connection.executescript("""
+                CREATE TABLE IF NOT EXISTS arbitrage_executions (
+                    execution_id TEXT PRIMARY KEY,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    result_status TEXT,
+                    start_currency TEXT NOT NULL,
+                    start_amount TEXT NOT NULL,
+                    current_leg INTEGER NOT NULL DEFAULT 0,
+                    route_snapshot_json TEXT NOT NULL,
+                    forecast_json TEXT NOT NULL,
+                    actual_result_json TEXT,
+                    stop_reason TEXT,
+                    config_snapshot_json TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_arb_exec_state
+                    ON arbitrage_executions(state, created_at);
+
+                CREATE INDEX IF NOT EXISTS idx_arb_exec_history
+                    ON arbitrage_executions(updated_at DESC, execution_id);
+
+                CREATE TABLE IF NOT EXISTS arbitrage_execution_legs (
+                    execution_id TEXT NOT NULL,
+                    leg_index INTEGER NOT NULL,
+                    state TEXT NOT NULL,
+                    pair TEXT NOT NULL,
+                    side TEXT NOT NULL,
+                    input_currency TEXT NOT NULL,
+                    output_currency TEXT NOT NULL,
+                    requested_amount TEXT,
+                    requested_price TEXT,
+                    request_id TEXT UNIQUE,
+                    command_id TEXT,
+                    order_id TEXT,
+                    placed_at TEXT,
+                    last_checked_at TEXT,
+                    executed_base_amount TEXT NOT NULL DEFAULT '0',
+                    received_amount TEXT NOT NULL DEFAULT '0',
+                    fees_json TEXT NOT NULL DEFAULT '{}',
+                    facts_json TEXT NOT NULL DEFAULT '{}',
+                    PRIMARY KEY(execution_id, leg_index),
+                    FOREIGN KEY(execution_id)
+                        REFERENCES arbitrage_executions(execution_id)
+                        ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_arb_exec_leg_order
+                    ON arbitrage_execution_legs(order_id);
+
+                CREATE TABLE IF NOT EXISTS arbitrage_execution_transactions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    execution_id TEXT NOT NULL,
+                    leg_index INTEGER NOT NULL,
+                    exchange_name TEXT NOT NULL,
+                    transaction_id TEXT NOT NULL,
+                    amount TEXT NOT NULL,
+                    price TEXT NOT NULL,
+                    fee TEXT,
+                    fee_currency TEXT,
+                    total_without_fee TEXT,
+                    total_with_fee TEXT,
+                    raw_json TEXT NOT NULL,
+                    received_at TEXT NOT NULL,
+                    UNIQUE(execution_id, leg_index, exchange_name, transaction_id),
+                    FOREIGN KEY(execution_id, leg_index)
+                        REFERENCES arbitrage_execution_legs(execution_id, leg_index)
+                        ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_arb_exec_tx_leg
+                    ON arbitrage_execution_transactions(execution_id, leg_index);
+
+                CREATE TABLE IF NOT EXISTS arbitrage_execution_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    execution_id TEXT NOT NULL,
+                    leg_index INTEGER,
+                    event_type TEXT NOT NULL,
+                    old_state TEXT,
+                    new_state TEXT,
+                    details_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY(execution_id)
+                        REFERENCES arbitrage_executions(execution_id)
+                        ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_arb_exec_events
+                    ON arbitrage_execution_events(execution_id, id);
+            """)
+            connection.commit()
+
+    @staticmethod
+    def _event(connection, execution_id, event_type, old_state=None,
+               new_state=None, leg_index=None, details=None):
+        connection.execute("""
+            INSERT INTO arbitrage_execution_events (
+                execution_id, leg_index, event_type, old_state, new_state,
+                details_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (
+            execution_id, leg_index, event_type, old_state, new_state,
+            _json(details or {}), utc_now(),
+        ))
+
+    def create_execution(self, start_currency, start_amount, route_snapshot,
+                         forecast, config_snapshot, execution_id=None):
+        currency = str(start_currency or "").strip().upper()
+        if not currency or len(currency) > 12:
+            raise ValueError("Некорректная стартовая валюта")
+        amount = str(start_amount)
+        try:
+            numeric_amount = float(amount)
+        except (TypeError, ValueError):
+            raise ValueError("Некорректная стартовая сумма")
+        if not numeric_amount > 0 or not numeric_amount < float("inf"):
+            raise ValueError("Стартовая сумма должна быть положительной")
+        if not isinstance(route_snapshot, (dict, list)):
+            raise ValueError("Снимок маршрута должен быть объектом или списком")
+        if not isinstance(forecast, dict) or not isinstance(config_snapshot, dict):
+            raise ValueError("Прогноз и конфигурация должны быть объектами")
+        execution_id = str(execution_id or uuid.uuid4())
+        now = utc_now()
+        with closing(self._connect()) as connection:
+            try:
+                connection.execute("""
+                    INSERT INTO arbitrage_executions (
+                        execution_id, created_at, updated_at, state,
+                        start_currency, start_amount, route_snapshot_json,
+                        forecast_json, config_snapshot_json
+                    ) VALUES (?, ?, ?, 'created', ?, ?, ?, ?, ?)
+                """, (
+                    execution_id, now, now, currency, amount,
+                    _json(route_snapshot), _json(forecast),
+                    _json(config_snapshot),
+                ))
+                self._event(
+                    connection, execution_id, "execution_created",
+                    new_state="created",
+                    details={"start_currency": currency, "start_amount": amount},
+                )
+                connection.commit()
+            except sqlite3.IntegrityError:
+                connection.rollback()
+                raise ValueError("Execution ID уже существует")
+        return self.get_execution(execution_id)
+
+    def add_leg(self, execution_id, leg_index, pair, side, input_currency,
+                output_currency, requested_amount=None, requested_price=None,
+                facts=None):
+        if isinstance(leg_index, bool) or int(leg_index) < 0:
+            raise ValueError("Некорректный номер этапа")
+        pair = str(pair or "").strip().upper()
+        side = str(side or "").strip().upper()
+        input_currency = str(input_currency or "").strip().upper()
+        output_currency = str(output_currency or "").strip().upper()
+        if not pair or side not in ("BUY", "SELL") or not input_currency or not output_currency:
+            raise ValueError("Некорректные параметры этапа")
+        with closing(self._connect()) as connection:
+            execution = connection.execute(
+                "SELECT state FROM arbitrage_executions WHERE execution_id = ?",
+                (execution_id,),
+            ).fetchone()
+            if execution is None:
+                raise ValueError("Цепочка не найдена")
+            if execution["state"] in TERMINAL_STATES:
+                raise ValueError("Нельзя добавлять этап в завершённую цепочку")
+            connection.execute("""
+                INSERT INTO arbitrage_execution_legs (
+                    execution_id, leg_index, state, pair, side,
+                    input_currency, output_currency, requested_amount,
+                    requested_price, facts_json
+                ) VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                execution_id, int(leg_index), pair, side, input_currency,
+                output_currency,
+                None if requested_amount is None else str(requested_amount),
+                None if requested_price is None else str(requested_price),
+                _json(facts or {}),
+            ))
+            self._event(
+                connection, execution_id, "leg_created",
+                new_state="pending", leg_index=int(leg_index),
+                details={"pair": pair, "side": side},
+            )
+            connection.execute(
+                "UPDATE arbitrage_executions SET updated_at = ? WHERE execution_id = ?",
+                (utc_now(), execution_id),
+            )
+            connection.commit()
+        return self.get_leg(execution_id, int(leg_index))
+
+    def set_execution_state(self, execution_id, new_state, reason=None,
+                            current_leg=None, details=None):
+        if new_state not in ALLOWED_STATES:
+            raise ValueError("Неизвестное состояние исполнения")
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT state FROM arbitrage_executions WHERE execution_id = ?",
+                (execution_id,),
+            ).fetchone()
+            if row is None:
+                raise ValueError("Цепочка не найдена")
+            old_state = row["state"]
+            if old_state in TERMINAL_STATES and new_state != old_state:
+                raise ValueError("Нельзя изменить состояние завершённой цепочки")
+            if current_leg is None:
+                connection.execute("""
+                    UPDATE arbitrage_executions
+                    SET state = ?, stop_reason = ?, updated_at = ?
+                    WHERE execution_id = ?
+                """, (new_state, reason, utc_now(), execution_id))
+            else:
+                connection.execute("""
+                    UPDATE arbitrage_executions
+                    SET state = ?, stop_reason = ?, current_leg = ?, updated_at = ?
+                    WHERE execution_id = ?
+                """, (new_state, reason, int(current_leg), utc_now(), execution_id))
+            if old_state != new_state or reason:
+                self._event(
+                    connection, execution_id, "state_changed",
+                    old_state=old_state, new_state=new_state,
+                    details={"reason": reason, **(details or {})},
+                )
+            connection.commit()
+        return self.get_execution(execution_id)
+
+    def record_placement_intent(self, execution_id, leg_index, request_id,
+                                requested_amount, requested_price):
+        request_id = str(request_id or "").strip()
+        if len(request_id) < 16 or len(request_id) > 128:
+            raise ValueError("Некорректный request ID")
+        with closing(self._connect()) as connection:
+            row = connection.execute("""
+                SELECT state, request_id FROM arbitrage_execution_legs
+                WHERE execution_id = ? AND leg_index = ?
+            """, (execution_id, int(leg_index))).fetchone()
+            if row is None:
+                raise ValueError("Этап не найден")
+            if row["request_id"]:
+                if row["request_id"] == request_id:
+                    connection.commit()
+                    return self.get_leg(execution_id, int(leg_index))
+                raise ValueError("Для этапа уже сохранён другой request ID")
+            if row["state"] not in ("pending", "paused"):
+                raise ValueError("Этап не готов к размещению")
+            connection.execute("""
+                UPDATE arbitrage_execution_legs
+                SET state = 'placement_intent', request_id = ?,
+                    requested_amount = ?, requested_price = ?
+                WHERE execution_id = ? AND leg_index = ?
+            """, (
+                request_id, str(requested_amount), str(requested_price),
+                execution_id, int(leg_index),
+            ))
+            self._event(
+                connection, execution_id, "placement_intent_saved",
+                old_state=row["state"], new_state="placement_intent",
+                leg_index=int(leg_index), details={"request_id": request_id},
+            )
+            connection.execute(
+                "UPDATE arbitrage_executions SET updated_at = ? WHERE execution_id = ?",
+                (utc_now(), execution_id),
+            )
+            connection.commit()
+        return self.get_leg(execution_id, int(leg_index))
+
+    def attach_placement_result(self, execution_id, leg_index, command_id,
+                                order_id=None, command_state="queued"):
+        if command_state not in ("queued", "running", "completed", "uncertain", "rejected"):
+            raise ValueError("Некорректное состояние команды размещения")
+        with closing(self._connect()) as connection:
+            row = connection.execute("""
+                SELECT state, command_id, order_id FROM arbitrage_execution_legs
+                WHERE execution_id = ? AND leg_index = ?
+            """, (execution_id, int(leg_index))).fetchone()
+            if row is None:
+                raise ValueError("Этап не найден")
+            if row["order_id"] and order_id and str(row["order_id"]) != str(order_id):
+                raise ValueError("Для этапа уже привязан другой BYNEX order ID")
+            state = "placement_queued" if command_state == "queued" else (
+                "paused" if command_state in ("uncertain", "rejected") else "placement_queued"
+            )
+            connection.execute("""
+                UPDATE arbitrage_execution_legs
+                SET state = ?, command_id = COALESCE(command_id, ?),
+                    order_id = COALESCE(order_id, ?), placed_at = COALESCE(placed_at, ?)
+                WHERE execution_id = ? AND leg_index = ?
+            """, (
+                state, command_id, None if order_id is None else str(order_id),
+                utc_now() if order_id else None, execution_id, int(leg_index),
+            ))
+            self._event(
+                connection, execution_id, "placement_result",
+                old_state=row["state"], new_state=state,
+                leg_index=int(leg_index),
+                details={"command_id": command_id, "order_id": order_id,
+                         "command_state": command_state},
+            )
+            connection.execute(
+                "UPDATE arbitrage_executions SET updated_at = ? WHERE execution_id = ?",
+                (utc_now(), execution_id),
+            )
+            connection.commit()
+        return self.get_leg(execution_id, int(leg_index))
+
+    def record_transactions(self, execution_id, leg_index, transactions,
+                            exchange_name="Bynex"):
+        if not isinstance(transactions, list):
+            raise ValueError("Ожидался список транзакций")
+        inserted = 0
+        with closing(self._connect()) as connection:
+            leg = connection.execute("""
+                SELECT order_id, output_currency FROM arbitrage_execution_legs
+                WHERE execution_id = ? AND leg_index = ?
+            """, (execution_id, int(leg_index))).fetchone()
+            if leg is None:
+                raise ValueError("Этап не найден")
+            for item in transactions:
+                if not isinstance(item, dict):
+                    raise ValueError("Некорректная транзакция")
+                tx_id = item.get("id", item.get("transactionId", item.get("transaction_id")))
+                if tx_id is None or not str(tx_id).strip():
+                    raise ValueError("У транзакции отсутствует уникальный ID")
+                amount = item.get("amount")
+                price = item.get("price")
+                if amount is None or price is None:
+                    raise ValueError("В транзакции отсутствует сумма или цена")
+                try:
+                    if float(amount) <= 0 or float(price) <= 0:
+                        raise ValueError
+                except (TypeError, ValueError):
+                    raise ValueError("Некорректная сумма или цена транзакции")
+                fee = item.get("fee")
+                fee_currency = item.get("feeCurrency", item.get("fee_currency"))
+                cursor = connection.execute("""
+                    INSERT OR IGNORE INTO arbitrage_execution_transactions (
+                        execution_id, leg_index, exchange_name, transaction_id,
+                        amount, price, fee, fee_currency, total_without_fee,
+                        total_with_fee, raw_json, received_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    execution_id, int(leg_index), str(exchange_name),
+                    str(tx_id), str(amount), str(price),
+                    None if fee is None else str(fee),
+                    None if fee_currency is None else str(fee_currency),
+                    None if item.get("totalWithoutFee") is None else str(item.get("totalWithoutFee")),
+                    None if item.get("totalWithFee") is None else str(item.get("totalWithFee")),
+                    _json(item), utc_now(),
+                ))
+                inserted += max(0, cursor.rowcount)
+            connection.execute("""
+                UPDATE arbitrage_execution_legs
+                SET last_checked_at = ?, state = CASE
+                    WHEN state IN ('placement_intent', 'placement_queued', 'order_open')
+                         AND EXISTS (
+                             SELECT 1 FROM arbitrage_execution_transactions t
+                             WHERE t.execution_id = arbitrage_execution_legs.execution_id
+                               AND t.leg_index = arbitrage_execution_legs.leg_index
+                         ) THEN 'partially_filled'
+                    ELSE state END
+                WHERE execution_id = ? AND leg_index = ?
+            """, (utc_now(), execution_id, int(leg_index)))
+            connection.execute(
+                "UPDATE arbitrage_executions SET updated_at = ? WHERE execution_id = ?",
+                (utc_now(), execution_id),
+            )
+            self._event(
+                connection, execution_id, "transactions_reconciled",
+                leg_index=int(leg_index),
+                details={"received": len(transactions), "inserted": inserted},
+            )
+            connection.commit()
+        return {"received": len(transactions), "inserted": inserted,
+                "transactions": self.get_leg_transactions(execution_id, int(leg_index))}
+
+    def finalize_execution(self, execution_id, succeeded, actual_result,
+                           stop_reason=None):
+        if not isinstance(actual_result, dict):
+            raise ValueError("Фактический результат должен быть объектом")
+        state = "succeeded" if succeeded else "failed"
+        result_status = "Успех" if succeeded else "Неуспех"
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT state FROM arbitrage_executions WHERE execution_id = ?",
+                (execution_id,),
+            ).fetchone()
+            if row is None:
+                raise ValueError("Цепочка не найдена")
+            if row["state"] in TERMINAL_STATES:
+                raise ValueError("Цепочка уже завершена")
+            connection.execute("""
+                UPDATE arbitrage_executions
+                SET state = ?, result_status = ?, actual_result_json = ?,
+                    stop_reason = ?, updated_at = ?
+                WHERE execution_id = ?
+            """, (
+                state, result_status, _json(actual_result), stop_reason,
+                utc_now(), execution_id,
+            ))
+            self._event(
+                connection, execution_id, "execution_finalized",
+                old_state=row["state"], new_state=state,
+                details={"result_status": result_status,
+                         "stop_reason": stop_reason},
+            )
+            connection.commit()
+        return self.get_execution(execution_id)
+
+    def get_leg_transactions(self, execution_id, leg_index):
+        with closing(self._connect()) as connection:
+            rows = connection.execute("""
+                SELECT transaction_id, amount, price, fee, fee_currency,
+                       total_without_fee, total_with_fee, raw_json, received_at
+                FROM arbitrage_execution_transactions
+                WHERE execution_id = ? AND leg_index = ?
+                ORDER BY id
+            """, (execution_id, int(leg_index))).fetchall()
+        return [{
+            **dict(row), "raw": _decode(row["raw_json"], {}),
+        } for row in rows]
+
+    def get_leg(self, execution_id, leg_index):
+        with closing(self._connect()) as connection:
+            row = connection.execute("""
+                SELECT * FROM arbitrage_execution_legs
+                WHERE execution_id = ? AND leg_index = ?
+            """, (execution_id, int(leg_index))).fetchone()
+        if row is None:
+            return None
+        item = dict(row)
+        item["fees"] = _decode(item.pop("fees_json"), {})
+        item["facts"] = _decode(item.pop("facts_json"), {})
+        return item
+
+    def get_execution(self, execution_id):
+        with closing(self._connect()) as connection:
+            row = connection.execute("""
+                SELECT * FROM arbitrage_executions WHERE execution_id = ?
+            """, (execution_id,)).fetchone()
+            if row is None:
+                return None
+            legs = connection.execute("""
+                SELECT leg_index FROM arbitrage_execution_legs
+                WHERE execution_id = ? ORDER BY leg_index
+            """, (execution_id,)).fetchall()
+            events = connection.execute("""
+                SELECT id, leg_index, event_type, old_state, new_state,
+                       details_json, created_at
+                FROM arbitrage_execution_events
+                WHERE execution_id = ? ORDER BY id
+            """, (execution_id,)).fetchall()
+        item = dict(row)
+        item["route_snapshot"] = _decode(item.pop("route_snapshot_json"), {})
+        item["forecast"] = _decode(item.pop("forecast_json"), {})
+        item["actual_result"] = _decode(item.pop("actual_result_json"), None)
+        item["config_snapshot"] = _decode(item.pop("config_snapshot_json"), {})
+        item["legs"] = [self.get_leg(execution_id, leg["leg_index"]) for leg in legs]
+        item["events"] = [{
+            **dict(event), "details": _decode(event["details_json"], {}),
+        } for event in events]
+        return item
+
+    def get_active_execution(self):
+        placeholders = ",".join("?" for _ in ACTIVE_STATES)
+        with closing(self._connect()) as connection:
+            row = connection.execute("""
+                SELECT execution_id FROM arbitrage_executions
+                WHERE state IN ({})
+                ORDER BY created_at LIMIT 1
+            """.format(placeholders), tuple(sorted(ACTIVE_STATES))).fetchone()
+        return None if row is None else self.get_execution(row["execution_id"])
+
+    def list_history(self, limit=100):
+        if isinstance(limit, bool) or not 1 <= int(limit) <= 1000:
+            raise ValueError("Лимит истории должен быть от 1 до 1000")
+        with closing(self._connect()) as connection:
+            rows = connection.execute("""
+                SELECT execution_id, created_at, updated_at, state, result_status,
+                       start_currency, start_amount, actual_result_json,
+                       stop_reason, current_leg
+                FROM arbitrage_executions
+                WHERE state IN ('succeeded', 'failed')
+                ORDER BY updated_at DESC LIMIT ?
+            """, (int(limit),)).fetchall()
+        return [{
+            **dict(row),
+            "actual_result": _decode(row["actual_result_json"], None),
+        } for row in rows]
