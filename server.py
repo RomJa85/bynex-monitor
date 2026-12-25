@@ -1245,7 +1245,10 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
                             execution_leg["leg_index"],
                         )
                         terminal_leg_state = (
-                            "filled" if fill_progress["fully_filled"] else "cancelled"
+                            "filled" if fill_progress["fully_filled"]
+                            else "partially_filled_cancelled"
+                            if fill_progress["has_fills"]
+                            else "cancelled"
                         )
                         arbitrage_execution_store.set_leg_state(
                             execution_leg["execution_id"],
