@@ -1,0 +1,114 @@
+import os
+import tempfile
+import unittest
+
+from arbitrage_execution import ArbitrageExecutionStore
+
+
+class ArbitrageExecutionStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = ArbitrageExecutionStore(
+            os.path.join(self.temp.name, "execution.db")
+        )
+        self.execution = self.store.create_execution(
+            "USDT", "100",
+            {"steps": [{"pair": "USDT-BYN", "price": "3.00"}]},
+            {"profit": "1.25", "margin": "1.25"},
+            {"auto_enabled": True},
+        )
+        self.execution_id = self.execution["execution_id"]
+        self.store.add_leg(
+            self.execution_id, 0, "USDT-BYN", "SELL",
+            "USDT", "BYN", "100", "3.00",
+        )
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_execution_and_leg_survive_store_restart(self):
+        self.store.set_execution_state(
+            self.execution_id, "placing_order", current_leg=0
+        )
+        self.store.record_placement_intent(
+            self.execution_id, 0, "request-id-1234567890", "100", "3.00"
+        )
+        restarted = ArbitrageExecutionStore(
+            os.path.join(self.temp.name, "execution.db")
+        )
+        active = restarted.get_active_execution()
+        self.assertEqual(active["execution_id"], self.execution_id)
+        self.assertEqual(active["current_leg"], 0)
+        self.assertEqual(active["legs"][0]["state"], "placement_intent")
+        self.assertEqual(active["legs"][0]["request_id"], "request-id-1234567890")
+
+    def test_transaction_insert_is_idempotent(self):
+        self.store.record_placement_intent(
+            self.execution_id, 0, "request-id-1234567890", "100", "3.00"
+        )
+        self.store.attach_placement_result(
+            self.execution_id, 0, "command-1", "5852669117"
+        )
+        tx = {
+            "id": "tx-1", "amount": "10", "price": "3.01",
+            "fee": "0.0301", "feeCurrency": "BYN",
+            "totalWithoutFee": "30.1", "totalWithFee": "30.0699",
+        }
+        first = self.store.record_transactions(self.execution_id, 0, [tx])
+        second = self.store.record_transactions(self.execution_id, 0, [tx])
+        self.assertEqual(first["inserted"], 1)
+        self.assertEqual(second["inserted"], 0)
+        self.assertEqual(len(second["transactions"]), 1)
+        self.assertEqual(second["transactions"][0]["fee_currency"], "BYN")
+
+    def test_history_keeps_status_and_actual_result_separate(self):
+        result = {
+            "spent_start_amount": "100",
+            "final_start_currency_amount": "101.10",
+            "profit": "1.10",
+            "profit_currency": "USDT",
+            "fees": [{"amount": "0.01", "currency": "BYN"}],
+        }
+        finalized = self.store.finalize_execution(
+            self.execution_id, True, result
+        )
+        self.assertEqual(finalized["result_status"], "Успех")
+        self.assertEqual(finalized["actual_result"], result)
+        history = self.store.list_history()
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["result_status"], "Успех")
+        self.assertEqual(history[0]["actual_result"]["profit"], "1.10")
+
+    def test_failed_execution_can_store_realized_facts_without_revaluation(self):
+        result = {
+            "completed_legs": 1,
+            "transactions": [{"amount": "10", "price": "3.01"}],
+            "remaining_assets": {"BYN": "30.0699"},
+            "profit": None,
+        }
+        finalized = self.store.finalize_execution(
+            self.execution_id, False, result, "market_not_profitable"
+        )
+        self.assertEqual(finalized["result_status"], "Неуспех")
+        self.assertIsNone(finalized["actual_result"]["profit"])
+        self.assertEqual(self.store.list_history()[0]["actual_result"], result)
+
+    def test_unknown_placement_result_is_paused_not_retried(self):
+        self.store.record_placement_intent(
+            self.execution_id, 0, "request-id-1234567890", "100", "3.00"
+        )
+        self.store.attach_placement_result(
+            self.execution_id, 0, "command-1",
+            command_state="uncertain",
+        )
+        leg = self.store.get_leg(self.execution_id, 0)
+        self.assertEqual(leg["state"], "paused")
+        self.assertEqual(leg["request_id"], "request-id-1234567890")
+        with self.assertRaises(ValueError):
+            self.store.record_placement_intent(
+                self.execution_id, 0, "request-id-0987654321", "100", "3.00"
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
