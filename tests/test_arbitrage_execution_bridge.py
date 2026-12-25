@@ -397,7 +397,7 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
 
     def test_persist_arbitrage_execution_plan_enforces_profit_thresholds(self):
         with patch.object(server, "arbitrage_execution_store", self.store):
-            with self.assertRaisesRegex(ValueError, "условия автоисполнения"):
+            with self.assertRaisesRegex(ValueError, "условиям автоисполнения"):
                 server.persist_arbitrage_execution_plan(
                     self.make_persistable_route(),
                     {"arbitrage": {
