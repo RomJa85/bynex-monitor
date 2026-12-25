@@ -205,10 +205,7 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
              patch.object(server, "bridge_command_store", bridge_store), \
              patch.dict(server.orders_state, {
                  "pending": {},
-                 "open": {storage_key: {
-                     "id": "5852669117", "exchange_name": "Bynex",
-                     "amount": "100", "state": "partially_filled_open",
-                 }},
+                 "open": {},
                  "closed": [],
              }, clear=False):
             result = server.process_order_transactions(
