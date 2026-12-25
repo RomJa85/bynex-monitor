@@ -2400,6 +2400,198 @@ def persist_arbitrage_execution_plan(route, config_snapshot):
         raise
 
 
+def finalize_arbitrage_user_cancelled(execution_id, current_leg, reason="user_cancelled"):
+    execution = arbitrage_execution_store.get_execution(execution_id)
+    completed = []
+    fees = {}
+    for leg in (execution or {}).get("legs", [])[:int(current_leg) + 1]:
+        facts = dict(leg.get("facts") or {})
+        completed.append({
+            "leg_index": leg["leg_index"],
+            "pair": leg["pair"],
+            "side": leg["side"],
+            "state": leg["state"],
+            "facts": facts,
+            "transactions": leg.get("transactions", []),
+        })
+        for currency, amount in (facts.get("actual_fees") or {}).items():
+            fees[currency] = (
+                Decimal(fees.get(currency, "0")) + Decimal(str(amount))
+            )
+    actual_result = {
+        "completed_legs": len(completed),
+        "legs": completed,
+        "fees": {currency: str(amount) for currency, amount in fees.items()},
+        "profit": None,
+        "profit_currency": None,
+        "reason": reason,
+    }
+    return arbitrage_execution_store.finalize_execution(
+        execution_id, False, actual_result, stop_reason=reason
+    )
+
+
+def advance_arbitrage_cancellation():
+    """Honor a user stop request without allowing another leg to be placed."""
+    if arbitrage_execution_store is None or bridge_command_store is None:
+        return {"advanced": False, "reason": "execution_storage_unavailable"}
+    execution = arbitrage_execution_store.get_active_execution()
+    if not execution or execution.get("stop_reason") != "user_cancel_requested":
+        return {"advanced": False, "reason": "no_user_cancel_request"}
+
+    leg_index = int(execution.get("current_leg", 0))
+    leg = next((
+        item for item in execution.get("legs", [])
+        if int(item.get("leg_index", -1)) == leg_index
+    ), None)
+    if leg is None:
+        finalize_arbitrage_user_cancelled(
+            execution["execution_id"], leg_index
+        )
+        return {"advanced": True, "reason": "chain_cancelled"}
+
+    facts = dict(leg.get("facts") or {})
+    funding_cancel_id = str(facts.get("balance_cancel_order_id") or "").strip()
+    if funding_cancel_id:
+        operation = bridge_command_store.get_order_close_operation(
+            "Bynex", funding_cancel_id
+        )
+        if operation is None:
+            try:
+                request_order_close("Bynex", funding_cancel_id, source="arbitrage")
+            except Exception as error:
+                arbitrage_execution_store.set_execution_state(
+                    execution["execution_id"], "paused",
+                    reason="user_cancel_funding_order_recovery_failed",
+                    current_leg=leg_index,
+                    details={"error": str(error)[:500]},
+                )
+                return {"advanced": False, "reason": "funding_cancel_recovery_failed"}
+            return {"advanced": True, "reason": "funding_cancel_requeued"}
+        if operation.get("state") == "confirmed":
+            finalize_arbitrage_user_cancelled(
+                execution["execution_id"], leg_index,
+                reason="user_cancelled_after_funding_order_release",
+            )
+            return {"advanced": True, "reason": "chain_cancelled"}
+        if operation.get("state") == "rejected":
+            arbitrage_execution_store.set_execution_state(
+                execution["execution_id"], "paused",
+                reason="user_cancel_funding_order_rejected",
+                current_leg=leg_index,
+            )
+            return {"advanced": False, "reason": "funding_cancel_rejected"}
+        return {"advanced": False, "reason": "waiting_for_funding_order_cancel"}
+
+    order_id = str(leg.get("order_id") or "").strip()
+    if order_id:
+        if leg.get("state") in ("filled", "partially_filled_cancelled", "cancelled"):
+            finalize_arbitrage_user_cancelled(
+                execution["execution_id"], leg_index
+            )
+            return {"advanced": True, "reason": "chain_cancelled"}
+        if leg.get("state") != "cancel_requested":
+            arbitrage_execution_store.set_leg_state(
+                execution["execution_id"], leg_index, "cancel_requested",
+                facts={"cancel_reason": "user_cancel_requested"},
+            )
+        if execution.get("state") != "cancelling_remainder":
+            arbitrage_execution_store.set_execution_state(
+                execution["execution_id"], "cancelling_remainder",
+                reason="user_cancel_requested",
+                current_leg=leg_index,
+            )
+        operation = bridge_command_store.get_order_close_operation(
+            "Bynex", order_id
+        )
+        if operation is None:
+            try:
+                cancel = request_order_close(
+                    "Bynex", order_id, source="arbitrage"
+                )
+                return {
+                    "advanced": True,
+                    "reason": "active_order_cancel_queued",
+                    "order_id": order_id,
+                    "cancel_operation": cancel.get("operation"),
+                }
+            except Exception as error:
+                arbitrage_execution_store.set_execution_state(
+                    execution["execution_id"], "paused",
+                    reason="user_cancel_order_request_failed",
+                    current_leg=leg_index,
+                    details={"error": str(error)[:500]},
+                )
+                return {"advanced": False, "reason": "active_order_cancel_failed"}
+        if operation.get("state") == "rejected":
+            progress = arbitrage_execution_store.get_leg_fill_progress(
+                execution["execution_id"], leg_index
+            )
+            if progress["fully_filled"]:
+                finalize_arbitrage_user_cancelled(
+                    execution["execution_id"], leg_index
+                )
+                return {"advanced": True, "reason": "chain_cancelled"}
+            arbitrage_execution_store.set_execution_state(
+                execution["execution_id"], "paused",
+                reason="user_cancel_order_rejected",
+                current_leg=leg_index,
+            )
+            return {"advanced": False, "reason": "active_order_cancel_rejected"}
+        return {"advanced": False, "reason": "waiting_for_active_order_cancel"}
+
+    request_id = str(leg.get("request_id") or "").strip()
+    if request_id:
+        command = bridge_command_store.get(request_id)
+        if command is None:
+            finalize_arbitrage_user_cancelled(
+                execution["execution_id"], leg_index
+            )
+            return {"advanced": True, "reason": "chain_cancelled_before_placement"}
+        status = command.get("status")
+        if status in ("queued", "sent", "received", "running"):
+            return {"advanced": False, "reason": "waiting_for_inflight_placement"}
+        if status == "succeeded":
+            reconcile_arbitrage_placement_result(
+                request_id, "succeeded",
+                result=command.get("result"), error=command.get("error"),
+            )
+            return {"advanced": True, "reason": "placement_result_reconciled_for_cancel"}
+        reconcile_arbitrage_placement_result(
+            request_id,
+            "failed" if status == "failed" else "uncertain",
+            result=command.get("result"),
+            error=command.get("error"),
+        )
+        latest = arbitrage_execution_store.get_execution(execution["execution_id"])
+        if latest and latest.get("state") == "paused":
+            return {"advanced": False, "reason": "placement_state_uncertain"}
+        finalize_arbitrage_user_cancelled(
+            execution["execution_id"], leg_index
+        )
+        return {"advanced": True, "reason": "chain_cancelled"}
+
+    finalize_arbitrage_user_cancelled(execution["execution_id"], leg_index)
+    return {"advanced": True, "reason": "chain_cancelled"}
+
+
+def request_arbitrage_chain_cancel(execution_id):
+    """Persist the stop intent first; cancellation is reconciled asynchronously."""
+    if arbitrage_execution_store is None:
+        raise RuntimeError("Хранилище автоисполнения не инициализировано")
+    execution = arbitrage_execution_store.get_active_execution()
+    if not execution or execution.get("execution_id") != str(execution_id):
+        raise ValueError("Активная арбитражная цепочка не найдена")
+    if execution.get("stop_reason") == "user_cancel_requested":
+        return advance_arbitrage_cancellation()
+    arbitrage_execution_store.set_execution_state(
+        execution["execution_id"], "cancel_requested",
+        reason="user_cancel_requested",
+        current_leg=int(execution.get("current_leg", 0)),
+    )
+    return advance_arbitrage_cancellation()
+
+
 def advance_arbitrage_after_fill(order_books, arbitrage_settings):
     """Reconcile actual fills, reprice the remaining route, or finalize its result."""
     if arbitrage_execution_store is None:
