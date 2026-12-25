@@ -1246,6 +1246,16 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
                         transactions,
                         exchange_name="Bynex",
                     )
+                    refreshed_leg = arbitrage_execution_store.get_leg(
+                        execution_leg["execution_id"],
+                        execution_leg["leg_index"],
+                    )
+                    arbitrage_execution_store.set_leg_state(
+                        execution_leg["execution_id"],
+                        execution_leg["leg_index"],
+                        refreshed_leg["state"],
+                        facts={"last_transactions_poll_at": utc_now()},
+                    )
                     if close_confirmed:
                         fill_progress = arbitrage_execution_store.get_leg_fill_progress(
                             execution_leg["execution_id"],
@@ -2966,6 +2976,29 @@ def advance_arbitrage_inactivity_timeout():
     )
     if progress["fully_filled"]:
         return {"advanced": False, "reason": "order_fully_filled"}
+    last_poll_at = progress.get("last_transactions_poll_at")
+    if not last_poll_at:
+        return {"advanced": False, "reason": "waiting_for_successful_transaction_poll"}
+    try:
+        last_poll_time = datetime.fromisoformat(
+            str(last_poll_at).replace("Z", "+00:00")
+        )
+        poll_interval_ms = 500
+        if isinstance(admin_settings, dict):
+            poll_interval_ms = int(admin_settings.get("server", {}).get(
+                "arbitrage_transaction_poll_interval_ms", 500
+            ))
+        poll_stale_after = max(2.0, min(5000, max(100, poll_interval_ms)) / 1000.0 * 3)
+        poll_age = (datetime.now(timezone.utc) - last_poll_time).total_seconds()
+    except (TypeError, ValueError, OverflowError):
+        return {"advanced": False, "reason": "invalid_transaction_poll_timestamp"}
+    if poll_age > poll_stale_after:
+        return {
+            "advanced": False,
+            "reason": "waiting_for_successful_transaction_poll",
+            "seconds_since_last_poll": max(0, poll_age),
+        }
+
     activity_at = progress.get("activity_reference_at")
     if not activity_at:
         arbitrage_execution_store.set_execution_state(
