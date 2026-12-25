@@ -3154,6 +3154,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
         super().do_GET()
 
     def do_POST(self):
+        global admin_settings
         parsed = urlparse(self.path)
 
         if parsed.path == "/api/bridge-session":
@@ -3182,6 +3183,9 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 current_settings, _ = load_settings()
                 if payload["revision"] != current_settings["revision"]:
                     raise ValueError("Configuration revision does not match saved settings")
+                # Keep server-side execution polling and timeout settings live
+                # after the admin UI saves a new revision.
+                admin_settings = current_settings
                 update = {
                     "revision": current_settings["revision"],
                     "settings": current_settings["bridge"],
