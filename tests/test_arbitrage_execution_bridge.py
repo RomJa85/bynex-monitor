@@ -1,4 +1,5 @@
 import os
+import sqlite3
 import tempfile
 import unittest
 from decimal import Decimal
@@ -591,6 +592,108 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         with patch.object(server, "arbitrage_execution_store", store):
             with self.assertRaisesRegex(ValueError, "безопасно возобновить"):
                 server.request_arbitrage_chain_resume(execution["execution_id"])
+
+    def make_open_execution_for_timeout(self, partial_amount=None, age_seconds=10):
+        store, execution = self.make_preparing_execution()
+        store.record_placement_intent(
+            execution["execution_id"], 0,
+            "arb-timeout-order-request-123",
+            "11", "3.04",
+        )
+        store.attach_placement_result(
+            execution["execution_id"], 0,
+            "arb-timeout-order-request-123", "5852669240",
+        )
+        if partial_amount is not None:
+            store.record_transactions(execution["execution_id"], 0, [{
+                "id": "tx-timeout-partial",
+                "amount": str(partial_amount),
+                "price": "3.04",
+                "fee": "0",
+                "feeCurrency": None,
+            }])
+        old_time = (
+            datetime.now(timezone.utc) - timedelta(seconds=age_seconds)
+        ).isoformat()
+        with sqlite3.connect(store.database_path) as connection:
+            if partial_amount is None:
+                connection.execute(
+                    "UPDATE arbitrage_execution_legs SET placed_at = ? WHERE execution_id = ? AND leg_index = 0",
+                    (old_time, execution["execution_id"]),
+                )
+            else:
+                connection.execute(
+                    "UPDATE arbitrage_execution_transactions SET received_at = ? WHERE execution_id = ? AND leg_index = 0",
+                    (old_time, execution["execution_id"]),
+                )
+        store.set_execution_state(
+            execution["execution_id"], "order_open", current_leg=0
+        )
+        return store, store.get_execution(execution["execution_id"])
+
+    def test_no_fill_timeout_cancels_open_order_after_five_seconds(self):
+        store, execution = self.make_open_execution_for_timeout(age_seconds=8)
+        bridge_store = Mock()
+        bridge_store.get_order_close_operation.return_value = None
+        bridge_store.enqueue_order_cancel.return_value = {
+            "created": True, "operation": {"state": "queued"},
+        }
+        with patch.object(server, "arbitrage_execution_store", store), \
+             patch.object(server, "bridge_command_store", bridge_store), \
+             patch.object(server, "admin_settings", {
+                 "server": {"arbitrage_no_transaction_timeout_seconds": 5},
+             }):
+            result = server.advance_arbitrage_inactivity_timeout()
+
+        self.assertEqual(result["reason"], "remainder_cancel_queued")
+        current = store.get_execution(execution["execution_id"])
+        self.assertEqual(current["state"], "cancelling_remainder")
+        self.assertEqual(current["stop_reason"], "no_new_transactions_timeout")
+        self.assertEqual(current["legs"][0]["state"], "cancel_requested")
+        bridge_store.enqueue_order_cancel.assert_called_once_with(
+            "Bynex", "5852669240", "arbitrage"
+        )
+
+    def test_partial_fill_timeout_uses_last_new_transaction_timestamp(self):
+        store, execution = self.make_open_execution_for_timeout(
+            partial_amount="5", age_seconds=8
+        )
+        bridge_store = Mock()
+        bridge_store.get_order_close_operation.return_value = None
+        bridge_store.enqueue_order_cancel.return_value = {
+            "created": True, "operation": {"state": "queued"},
+        }
+        with patch.object(server, "arbitrage_execution_store", store), \
+             patch.object(server, "bridge_command_store", bridge_store), \
+             patch.object(server, "admin_settings", {
+                 "server": {"arbitrage_no_transaction_timeout_seconds": 5},
+             }):
+            result = server.advance_arbitrage_inactivity_timeout()
+
+        self.assertEqual(result["reason"], "remainder_cancel_queued")
+        current = store.get_execution(execution["execution_id"])
+        self.assertEqual(current["legs"][0]["state"], "cancel_requested")
+        self.assertEqual(
+            current["legs"][0]["facts"]["cancel_reason"],
+            "no_new_transactions_timeout",
+        )
+
+    def test_full_fill_is_not_cancelled_by_inactivity_timeout(self):
+        store, execution = self.make_open_execution_for_timeout(
+            partial_amount="11", age_seconds=8
+        )
+        # The helper recorded the amount as a full fill and therefore the
+        # active execution remains order_open until the monitor advances it.
+        bridge_store = Mock()
+        with patch.object(server, "arbitrage_execution_store", store), \
+             patch.object(server, "bridge_command_store", bridge_store), \
+             patch.object(server, "admin_settings", {
+                 "server": {"arbitrage_no_transaction_timeout_seconds": 5},
+             }):
+            result = server.advance_arbitrage_inactivity_timeout()
+
+        self.assertEqual(result["reason"], "order_fully_filled")
+        bridge_store.enqueue_order_cancel.assert_not_called()
 
     def test_final_leg_completion_records_actual_profit_and_fee_currencies(self):
         store, execution = self.make_preparing_execution()
