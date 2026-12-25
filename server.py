@@ -2184,13 +2184,17 @@ def select_arbitrage_orders_to_cancel(open_orders, currency,
         pair = str(order.get("pair") or "").upper().strip()
         if pair not in priority:
             continue
+        order_id = str(order.get("id") or "").strip()
+        remaining_value = order.get("rest")
+        if remaining_value in (None, ""):
+            remaining_value = order.get("remaining_amount")
         try:
             base, quote = pair.split("-", 1)
             price = Decimal(str(order.get("price")))
-            remaining = Decimal(str(
-                order.get("rest", order.get("remaining_amount"))
-            ))
+            remaining = Decimal(str(remaining_value))
         except (InvalidOperation, TypeError, ValueError):
+            continue
+        if not order_id.isdigit():
             continue
         side_value = str(order.get("side") or order.get("order_type") or "").upper()
         if "SELL" in side_value:
@@ -2209,7 +2213,7 @@ def select_arbitrage_orders_to_cancel(open_orders, currency,
         ):
             continue
         candidates.append({
-            "id": str(order.get("id") or ""),
+            "id": order_id,
             "pair": pair,
             "side": side,
             "price": price,
