@@ -3643,7 +3643,9 @@ def monitor_loop():
                 )
                 if active_execution:
                     execution_state = active_execution.get("state")
-                    if execution_state == "preparing_balance":
+                    if active_execution.get("stop_reason") == "user_cancel_requested":
+                        advance_arbitrage_cancellation()
+                    elif execution_state == "preparing_balance":
                         advance_arbitrage_balance_preparation()
                     elif execution_state == "placing_order":
                         advance_arbitrage_placement()
