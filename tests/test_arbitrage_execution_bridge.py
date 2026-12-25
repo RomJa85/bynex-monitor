@@ -879,6 +879,7 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         with patch.object(server, "arbitrage_execution_store", store), \
              patch.object(server, "bridge_command_store", bridge_store), \
              patch.dict(server.orders_state, {
+                 "initialized": True,
                  "open": {
                      "Bynex:1001": {
                          "id": "1001", "pair": "USDT-BYN",
