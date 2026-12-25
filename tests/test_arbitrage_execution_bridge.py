@@ -874,6 +874,51 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
 
         self.assertIsNone(route)
 
+    def test_final_notification_uses_original_forecast_prices_and_actual_result(self):
+        payload = {
+            "execution_id": "execution-notification-123",
+            "result_status": "Успех",
+            "start_currency": "USDT",
+            "start_amount": "100",
+            "stop_reason": None,
+            "legs": [{
+                "pair": "USDT-BYN",
+                "side": "SELL",
+                "requested_price": "3.04",
+                "facts": {"forecast_limit_price": "3.04"},
+            }],
+            "actual_result": {
+                "spent_start_amount": "100",
+                "final_start_currency_amount": "101.2",
+                "profit": "1.2",
+                "profit_currency": "USDT",
+                "fees": {"BYN": "0.1"},
+            },
+        }
+
+        message = server.format_arbitrage_execution_notification(payload)
+
+        self.assertIn("USDT-BYN: 3.04", message)
+        self.assertIn("Результат: 1.2 USDT", message)
+        self.assertIn("0.1 BYN", message)
+
+    def test_failed_final_notification_does_not_report_profit(self):
+        payload = {
+            "execution_id": "execution-notification-456",
+            "result_status": "Неуспех",
+            "start_currency": "USDT",
+            "start_amount": "100",
+            "stop_reason": "market_not_profitable",
+            "legs": [],
+            "actual_result": {"profit": None},
+        }
+
+        message = server.format_arbitrage_execution_notification(payload)
+
+        self.assertIn("market_not_profitable", message)
+        self.assertIn("не рассчитывались", message)
+        self.assertNotIn("Результат:", message)
+
     def test_user_cancel_stops_chain_and_requests_active_order_cancel(self):
         self.store.attach_placement_result(
             self.execution_id, 0, self.request_id,
