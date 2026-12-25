@@ -2368,6 +2368,10 @@ def format_arbitrage_execution_notification(payload):
                     actual.get("final_start_currency_amount", "—"),
                 ), start_currency
             ),
+            "Объём расчёта P/L: {}".format(
+                "только завершённая часть" if actual.get("profit_scope") == "completed_portion_only"
+                else "полный цикл в стартовой валюте"
+            ),
             "Результат: {} {}".format(
                 actual.get("profit", "—"), actual.get("profit_currency", start_currency)
             ),
