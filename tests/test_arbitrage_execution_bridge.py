@@ -341,6 +341,62 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.assertEqual(execution["state"], "failed")
         self.assertEqual(execution["stop_reason"], "order_cancelled_without_fills")
 
+    def test_remaining_route_is_repriced_from_actual_intermediate_balance(self):
+        remaining_steps = [
+            {"edge": {
+                "from": "BYN", "to": "LTC", "pair": "LTC-BYN",
+                "side": "buy",
+            }},
+            {"edge": {
+                "from": "LTC", "to": "USDT", "pair": "LTC-USDT",
+                "side": "sell",
+            }},
+        ]
+        books = [
+            {"pair": "LTC-BYN", "book": {
+                "bids": [{"price": 300, "volume": 10}],
+                "asks": [{"price": 310, "volume": 10}],
+            }},
+            {"pair": "LTC-USDT", "book": {
+                "bids": [{"price": 400, "volume": 10}],
+                "asks": [{"price": 410, "volume": 10}],
+            }},
+        ]
+
+        route = server.recalculate_arbitrage_remaining_route(
+            remaining_steps, books, "BYN", 3, 0.001,
+            end_currency="USDT", reference_amount=3.5,
+        )
+
+        self.assertIsNotNone(route)
+        self.assertEqual(route["start_currency"], "BYN")
+        self.assertEqual(route["end_currency"], "USDT")
+        self.assertEqual(len(route["steps"]), 2)
+        self.assertGreater(route["final_amount"], 3.5)
+        self.assertGreater(route["profit"], 0)
+
+    def test_remaining_route_is_rejected_when_fresh_book_has_insufficient_depth(self):
+        remaining_steps = [{
+            "edge": {
+                "from": "BYN", "to": "LTC", "pair": "LTC-BYN",
+                "side": "buy",
+            }
+        }]
+        books = [{
+            "pair": "LTC-BYN",
+            "book": {
+                "bids": [{"price": 300, "volume": 10}],
+                "asks": [{"price": 310, "volume": 0.001}],
+            },
+        }]
+
+        route = server.recalculate_arbitrage_remaining_route(
+            remaining_steps, books, "BYN", 3, 0.001,
+            end_currency="LTC",
+        )
+
+        self.assertIsNone(route)
+
     def test_rejected_bridge_result_pauses_execution(self):
         with patch.object(server, "arbitrage_execution_store", self.store):
             server.reconcile_arbitrage_placement_result(
