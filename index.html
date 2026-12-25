@@ -4121,6 +4121,9 @@ function renderArbitrageExecutionDetail(item) {
         const forecastPrice = facts.forecast_limit_price ||
             (facts.forecast_step && facts.forecast_step.price) || "—";
         const placedPrice = leg.requested_price || "—";
+        const priceDeviation = averagePrice !== null && Number(forecastPrice) > 0
+            ? ((averagePrice / Number(forecastPrice)) - 1) * 100
+            : null;
         section.append(
             historyDetailLine("BYNEX order ID", leg.order_id || "—"),
             historyDetailLine("Расчётная лимитная цена", forecastPrice),
@@ -4128,6 +4131,7 @@ function renderArbitrageExecutionDetail(item) {
             historyDetailLine("Запрошено / исполнено", (leg.requested_amount || "—") +
                 " / " + (filledAmount > 0 ? filledAmount.toFixed(10) : "0")),
             historyDetailLine("Средняя фактическая цена", averagePrice === null ? "—" : averagePrice.toPrecision(10)),
+            historyDetailLine("Отклонение от расчётной цены", priceDeviation === null ? "—" : priceDeviation.toFixed(4) + "%"),
             historyDetailLine("Фактически потрачено", facts.actual_input_spent || "—"),
             historyDetailLine("Получено после комиссий", facts.actual_net_output || "—")
         );
