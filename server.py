@@ -1050,7 +1050,8 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
         # has independently fetched a fresh BYNEX open-order list and verified
         # that this exact order is absent. Non-empty transactions are left to
         # the normal history reconciliation because they may represent fills.
-        if open_order_absent and not transactions and operation is not None:
+        if (open_order_absent and operation is not None
+                and (not transactions or operation.get("source") == "arbitrage")):
             operation_state = operation.get("state")
             if operation_state == "confirmed":
                 close_confirmed = True
