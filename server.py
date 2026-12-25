@@ -2278,7 +2278,21 @@ def finalize_arbitrage_user_cancelled(execution_id, current_leg, reason="user_ca
             "facts": facts,
             "transactions": leg.get("transactions", []),
         })
-        for currency, amount in (facts.get("actual_fees") or {}).items():
+        leg_fees = facts.get("actual_fees") or {}
+        if not leg_fees:
+            transaction_fees = {}
+            for transaction in leg.get("transactions", []):
+                currency = str(transaction.get("fee_currency") or "").upper()
+                try:
+                    amount = Decimal(str(transaction.get("fee") or "0"))
+                except (InvalidOperation, ValueError, TypeError):
+                    continue
+                if currency and amount.is_finite() and amount > 0:
+                    transaction_fees[currency] = (
+                        Decimal(transaction_fees.get(currency, "0")) + amount
+                    )
+            leg_fees = transaction_fees
+        for currency, amount in leg_fees.items():
             fees[currency] = (
                 Decimal(fees.get(currency, "0")) + Decimal(str(amount))
             )
