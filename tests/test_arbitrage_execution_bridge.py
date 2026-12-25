@@ -127,6 +127,7 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         stale_time = (
             datetime.now(timezone.utc) - timedelta(seconds=12)
         ).isoformat()
+        recent_poll = datetime.now(timezone.utc).isoformat()
         bridge_store = Mock()
         bridge_store.get_order_close_operation.return_value = {
             "state": "queued", "source": "arbitrage",
@@ -139,6 +140,7 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
                  return_value={
                      "filled_amount": "20", "remaining_amount": "80",
                      "fully_filled": False, "activity_reference_at": stale_time,
+                     "last_transactions_poll_at": recent_poll,
                  },
              ), \
              patch.object(
@@ -151,15 +153,14 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
                      "arbitrage_transaction_poll_interval_ms": 300,
                  }
              }):
-            first = server.get_active_arbitrage_order_polling_state()
-            second = server.get_active_arbitrage_order_polling_state()
+            first = server.advance_arbitrage_inactivity_timeout()
+            second = server.advance_arbitrage_inactivity_timeout()
 
         request_cancel.assert_called_once_with(
             "Bynex", "5852669117", source="arbitrage"
         )
-        self.assertTrue(first["cancel_requested"])
-        self.assertEqual(first["execution_state"], "cancelling_remainder")
-        self.assertTrue(second["cancel_requested"])
+        self.assertEqual(first["reason"], "remainder_cancel_queued")
+        self.assertEqual(second["reason"], "waiting_for_remainder_cancel")
         self.assertEqual(
             self.store.get_execution(self.execution_id)["legs"][0]["state"],
             "cancel_requested",
@@ -178,12 +179,15 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         bridge_store.get_order_close_operation.return_value = {
             "state": "rejected", "source": "arbitrage",
         }
+        self.store.set_execution_state(
+            self.execution_id, "cancelling_remainder",
+            reason="no_new_transactions_timeout", current_leg=0
+        )
         with patch.object(server, "arbitrage_execution_store", self.store), \
              patch.object(server, "bridge_command_store", bridge_store):
-            state = server.get_active_arbitrage_order_polling_state()
+            state = server.advance_arbitrage_inactivity_timeout()
 
-        self.assertEqual(state["execution_state"], "paused")
-        self.assertEqual(state["pause_reason"], "remainder_cancel_rejected")
+        self.assertEqual(state["reason"], "remainder_cancel_rejected")
         execution = self.store.get_execution(self.execution_id)
         self.assertEqual(execution["state"], "paused")
         self.assertEqual(execution["legs"][0]["state"], "paused")
@@ -201,16 +205,19 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         bridge_store.get_order_close_operation.return_value = {
             "state": "rejected", "source": "arbitrage",
         }
+        self.store.set_execution_state(
+            self.execution_id, "cancelling_remainder",
+            reason="no_new_transactions_timeout", current_leg=0
+        )
         with patch.object(server, "arbitrage_execution_store", self.store), \
              patch.object(server, "bridge_command_store", bridge_store), \
              patch.object(
                  self.store, "get_leg_fill_progress",
                  return_value={"fully_filled": True, "filled_amount": "100"},
              ):
-            state = server.get_active_arbitrage_order_polling_state()
+            state = server.advance_arbitrage_inactivity_timeout()
 
-        self.assertEqual(state["execution_state"], "reconciling")
-        self.assertEqual(state["leg_state"], "filled")
+        self.assertEqual(state["reason"], "order_filled_before_cancel")
         execution = self.store.get_execution(self.execution_id)
         self.assertEqual(execution["state"], "reconciling")
         self.assertEqual(execution["legs"][0]["state"], "filled")
