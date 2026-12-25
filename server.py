@@ -1259,7 +1259,18 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
                                 "cancel_confirmation_source": "fresh_open_order_list",
                             },
                         )
-                        if Decimal(fill_progress["filled_amount"]) <= 0:
+                        current_execution = arbitrage_execution_store.get_execution(
+                            execution_leg["execution_id"]
+                        )
+                        if (
+                            current_execution
+                            and current_execution.get("stop_reason") == "user_cancel_requested"
+                        ):
+                            finalize_arbitrage_user_cancelled(
+                                execution_leg["execution_id"],
+                                execution_leg["leg_index"],
+                            )
+                        elif Decimal(fill_progress["filled_amount"]) <= 0:
                             arbitrage_execution_store.finalize_execution(
                                 execution_leg["execution_id"],
                                 False,
