@@ -2938,6 +2938,8 @@ def advance_arbitrage_inactivity_timeout():
 
     if execution.get("state") != "order_open":
         return {"advanced": False, "reason": "order_not_open"}
+    if leg.get("state") == "filled":
+        return {"advanced": False, "reason": "order_fully_filled"}
     if leg.get("state") not in ("order_open", "partially_filled"):
         return {"advanced": False, "reason": "leg_not_fillable"}
     order_id = str(leg.get("order_id") or "").strip()
@@ -4048,7 +4050,16 @@ def monitor_loop():
                         advance_arbitrage_balance_preparation()
                     elif execution_state == "placing_order":
                         advance_arbitrage_placement()
-                    elif execution_state in ("order_open", "reconciling"):
+                    elif (
+                        execution_state == "cancelling_remainder"
+                        and active_execution.get("stop_reason") == "no_new_transactions_timeout"
+                    ):
+                        advance_arbitrage_inactivity_timeout()
+                    elif execution_state == "order_open":
+                        inactivity = advance_arbitrage_inactivity_timeout()
+                        if inactivity.get("reason") == "order_fully_filled":
+                            advance_arbitrage_after_fill(order_books, arb)
+                    elif execution_state == "reconciling":
                         advance_arbitrage_after_fill(order_books, arb)
             except Exception as execution_error:
                 print(
