@@ -2141,7 +2141,8 @@ def find_arbitrage(edges, start_currency, start_amount, min_margin):
 
 
 def recalculate_arbitrage_remaining_route(remaining_steps, order_books,
-                                           start_currency, start_amount, fee):
+                                           start_currency, start_amount, fee,
+                                           end_currency=None, reference_amount=None):
     """Reprice a persisted route suffix using fresh books and actual available input."""
     if not isinstance(remaining_steps, list) or not remaining_steps:
         return None
@@ -2157,6 +2158,11 @@ def recalculate_arbitrage_remaining_route(remaining_steps, order_books,
     ):
         return None
 
+    expected_end_currency = str(
+        end_currency or (remaining_steps[-1].get("edge") or {}).get("to") or ""
+    ).upper().strip()
+    if not expected_end_currency:
+        return None
     edges = build_arbitrage_edges(order_books, fee_rate)
     recalculated_steps = []
     for original in remaining_steps:
@@ -2197,15 +2203,26 @@ def recalculate_arbitrage_remaining_route(remaining_steps, order_books,
         currency = target
         amount = result["output"]
 
-    if currency != str(start_currency).upper().strip():
+    if currency != expected_end_currency:
         return None
-    profit = amount - float(start_amount)
+    profit = None
+    margin = None
+    if reference_amount is not None:
+        try:
+            reference = float(reference_amount)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(reference) or reference <= 0:
+            return None
+        profit = amount - reference
+        margin = (amount / reference - 1) * 100
     return {
-        "currency": str(start_currency).upper().strip(),
-        "amount": float(start_amount),
-        "final": amount,
+        "start_currency": str(start_currency).upper().strip(),
+        "end_currency": currency,
+        "start_amount": float(start_amount),
+        "final_amount": amount,
         "profit": profit,
-        "margin": (amount / float(start_amount) - 1) * 100,
+        "margin": margin,
         "steps": recalculated_steps,
     }
 
