@@ -572,6 +572,8 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.assertEqual(current["legs"][0]["facts"]["actual_input_spent"], "10.5")
         self.assertEqual(current["legs"][0]["facts"]["cost_basis_start_currency"], "10.5")
         self.assertEqual(Decimal(current["legs"][0]["facts"]["actual_net_output"]), Decimal("31.82"))
+        self.assertEqual(current["legs"][0]["facts"]["unspent_input_amount"], "0.5")
+        self.assertEqual(current["legs"][0]["facts"]["unspent_input_currency"], "USDT")
 
     def make_full_route_books(self, final_bid="400"):
         return [
