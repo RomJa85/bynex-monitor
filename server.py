@@ -3502,6 +3502,11 @@ def reconcile_arbitrage_placement_result(command_id, status, result=None, error=
         return
     execution_id = leg_ref["execution_id"]
     leg_index = leg_ref["leg_index"]
+    execution_before = arbitrage_execution_store.get_execution(execution_id)
+    user_cancel_requested = bool(
+        execution_before
+        and execution_before.get("stop_reason") == "user_cancel_requested"
+    )
     payload = result if isinstance(result, dict) else {}
     outcome = payload.get("outcome")
     if status == "succeeded" and outcome == "confirmed":
@@ -3521,15 +3526,39 @@ def reconcile_arbitrage_placement_result(command_id, status, result=None, error=
             execution_id, leg_index, command_id,
             order_id=str(order_id), command_state="completed",
         )
-        arbitrage_execution_store.set_execution_state(
-            execution_id, "order_open", current_leg=leg_index,
-            details={"order_id": str(order_id)},
-        )
+        if user_cancel_requested:
+            arbitrage_execution_store.set_leg_state(
+                execution_id, leg_index, "cancel_requested",
+                facts={"cancel_reason": "user_cancel_requested"},
+            )
+            arbitrage_execution_store.set_execution_state(
+                execution_id, "cancelling_remainder",
+                reason="user_cancel_requested",
+                current_leg=leg_index,
+                details={"order_id": str(order_id)},
+            )
+            try:
+                request_order_close("Bynex", str(order_id), source="arbitrage")
+            except Exception as cancel_error:
+                arbitrage_execution_store.set_execution_state(
+                    execution_id, "paused",
+                    reason="user_cancel_request_failed",
+                    current_leg=leg_index,
+                    details={"error": str(cancel_error)[:500]},
+                )
+        else:
+            arbitrage_execution_store.set_execution_state(
+                execution_id, "order_open", current_leg=leg_index,
+                details={"order_id": str(order_id)},
+            )
         return
 
     uncertain = (
-        status != "failed"
-        and (outcome == "uncertain" or outcome not in ("rejected", "confirmed"))
+        outcome == "uncertain"
+        or (
+            status != "failed"
+            and outcome not in ("rejected", "confirmed")
+        )
     )
     arbitrage_execution_store.attach_placement_result(
         execution_id, leg_index, command_id,
