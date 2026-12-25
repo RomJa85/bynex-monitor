@@ -170,6 +170,28 @@ class ArbitrageExecutionStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "валюта"):
             self.store.get_leg_actual_output(self.execution_id, 0)
 
+    def test_pending_leg_plan_can_be_repriced_before_placement_intent(self):
+        self.store.add_leg(
+            self.execution_id, 1, "LTC-BYN", "BUY", "BYN", "LTC",
+            "0.1", "310",
+        )
+        updated = self.store.update_pending_leg_plan(
+            self.execution_id, 1, "0.12", "312",
+            facts={"recalculated_at": "2026-12-25T00:00:00+00:00"},
+        )
+        self.assertEqual(updated["requested_amount"], "0.12")
+        self.assertEqual(updated["requested_price"], "312")
+        self.assertEqual(updated["facts"]["recalculated_at"], "2026-12-25T00:00:00+00:00")
+
+    def test_pending_leg_plan_cannot_change_after_placement_intent(self):
+        self.store.record_placement_intent(
+            self.execution_id, 0, "request-id-already-placed-123", "100", "3.00"
+        )
+        with self.assertRaisesRegex(ValueError, "после сохранения намерения"):
+            self.store.update_pending_leg_plan(
+                self.execution_id, 0, "90", "3.01"
+            )
+
     def test_full_fill_is_distinguished_from_partial_fill(self):
         self.store.record_placement_intent(
             self.execution_id, 0, "request-id-full-fill-123", "100", "3.00"
