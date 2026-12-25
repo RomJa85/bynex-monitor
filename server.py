@@ -3781,6 +3781,14 @@ def monitor_loop():
                 type(error).__name__
             ))
 
+        try:
+            dispatch_arbitrage_execution_notifications()
+        except Exception as notification_error:
+            print(
+                "ARBITRAGE AUTO: ошибка отправки итогового уведомления ({}).".format(
+                    type(notification_error).__name__
+                )
+            )
         active_execution = (
             arbitrage_execution_store.get_active_execution()
             if arbitrage_execution_store is not None else None
