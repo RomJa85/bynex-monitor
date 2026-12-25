@@ -45,6 +45,47 @@ class ArbitrageExecutionStoreTests(unittest.TestCase):
         detail = self.store.get_execution(self.execution_id)
         self.assertEqual(detail["legs"][0]["transactions"][0]["transaction_id"], "tx-1")
 
+    def test_fill_progress_uses_last_new_transaction_not_last_poll(self):
+        self.store.record_placement_intent(
+            self.execution_id, 0, "request-id-progress-123", "100", "3.00"
+        )
+        self.store.attach_placement_result(
+            self.execution_id, 0, "command-progress", "5852669120"
+        )
+        tx = {"id": "tx-progress", "amount": "25", "price": "3.00"}
+        self.store.record_transactions(self.execution_id, 0, [tx])
+        first = self.store.get_leg_fill_progress(self.execution_id, 0)
+        self.store.record_transactions(self.execution_id, 0, [tx])
+        second = self.store.get_leg_fill_progress(self.execution_id, 0)
+
+        self.assertEqual(first["filled_amount"], "25")
+        self.assertEqual(first["remaining_amount"], "75")
+        self.assertTrue(first["has_fills"])
+        self.assertFalse(first["fully_filled"])
+        self.assertIsNotNone(first["last_transaction_at"])
+        self.assertEqual(
+            second["last_transaction_at"], first["last_transaction_at"]
+        )
+        self.assertEqual(
+            second["activity_reference_at"], first["activity_reference_at"]
+        )
+
+    def test_fill_progress_falls_back_to_order_placement_time_without_fills(self):
+        self.store.record_placement_intent(
+            self.execution_id, 0, "request-id-no-fill-123", "100", "3.00"
+        )
+        self.store.attach_placement_result(
+            self.execution_id, 0, "command-no-fill", "5852669121"
+        )
+        progress = self.store.get_leg_fill_progress(self.execution_id, 0)
+
+        self.assertEqual(progress["filled_amount"], "0")
+        self.assertFalse(progress["has_fills"])
+        self.assertIsNone(progress["last_transaction_at"])
+        self.assertEqual(progress["activity_reference_at"], self.store.get_leg(
+            self.execution_id, 0
+        )["placed_at"])
+
     def test_full_fill_is_distinguished_from_partial_fill(self):
         self.store.record_placement_intent(
             self.execution_id, 0, "request-id-full-fill-123", "100", "3.00"
