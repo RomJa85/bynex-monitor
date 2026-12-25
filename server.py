@@ -859,7 +859,7 @@ def retry_order_notifications():
 
 
 def get_active_arbitrage_order_polling_state():
-    """Return the active order and initiate a one-time cancel after fill inactivity."""
+    """Expose the durable active order to Bridge; never mutate execution state here."""
     poll_interval_ms = 500
     timeout_seconds = 5
     if isinstance(admin_settings, dict):
@@ -905,7 +905,17 @@ def get_active_arbitrage_order_polling_state():
     if not order_id:
         return {"active": False, "poll_interval_ms": 2000}
 
-    response = {
+    cancel_requested = (
+        leg.get("state") == "cancel_requested"
+        or execution.get("state") == "cancelling_remainder"
+        or execution.get("stop_reason") == "user_cancel_requested"
+    )
+    cancel_operation = None
+    if cancel_requested and bridge_command_store is not None:
+        cancel_operation = bridge_command_store.get_order_close_operation(
+            "Bynex", order_id
+        )
+    return {
         "active": True,
         "execution_id": execution.get("execution_id"),
         "leg_index": leg_index,
@@ -914,179 +924,9 @@ def get_active_arbitrage_order_polling_state():
         "execution_state": execution.get("state"),
         "poll_interval_ms": poll_interval_ms,
         "no_transaction_timeout_seconds": timeout_seconds,
-        "cancel_requested": False,
+        "cancel_requested": cancel_requested,
+        "cancel_operation": cancel_operation,
     }
-
-    # A cancellation request is persisted before it is queued. Subsequent
-    # polls observe the durable state and cannot enqueue a second DELETE.
-    if (
-        execution.get("state") == "order_open"
-        and leg.get("state") in ("order_open", "partially_filled")
-        and arbitrage_execution_store is not None
-        and bridge_command_store is not None
-    ):
-        try:
-            progress = arbitrage_execution_store.get_leg_fill_progress(
-                execution["execution_id"], leg_index
-            )
-            reference = progress.get("activity_reference_at")
-            if reference:
-                activity_at = datetime.fromisoformat(str(reference))
-                if activity_at.tzinfo is None:
-                    activity_at = activity_at.replace(tzinfo=timezone.utc)
-                inactive_seconds = (
-                    datetime.now(timezone.utc) - activity_at
-                ).total_seconds()
-            else:
-                inactive_seconds = 0
-
-            response.update({
-                "filled_amount": progress["filled_amount"],
-                "remaining_amount": progress["remaining_amount"],
-                "inactive_seconds": max(0, inactive_seconds),
-            })
-            if (
-                not progress["fully_filled"]
-                and inactive_seconds >= timeout_seconds
-            ):
-                arbitrage_execution_store.set_leg_state(
-                    execution["execution_id"], leg_index, "cancel_requested",
-                    facts={
-                        "cancel_reason": "no_new_transactions",
-                        "cancel_requested_at": utc_now(),
-                    },
-                )
-                arbitrage_execution_store.set_execution_state(
-                    execution["execution_id"], "cancelling_remainder",
-                    reason="no_new_transactions",
-                    current_leg=leg_index,
-                )
-                try:
-                    cancel = request_order_close(
-                        "Bynex", order_id, source="arbitrage"
-                    )
-                    response["cancel_requested"] = True
-                    response["cancel_operation"] = (
-                        cancel.get("operation") if isinstance(cancel, dict) else None
-                    )
-                    response["leg_state"] = "cancel_requested"
-                    response["execution_state"] = "cancelling_remainder"
-                except Exception as cancel_error:
-                    arbitrage_execution_store.set_leg_state(
-                        execution["execution_id"], leg_index, "paused",
-                        facts={
-                            "cancel_error": str(cancel_error)[:500],
-                            "cancel_reason": "no_new_transactions",
-                        },
-                    )
-                    arbitrage_execution_store.set_execution_state(
-                        execution["execution_id"], "paused",
-                        reason="remainder_cancel_request_failed",
-                        current_leg=leg_index,
-                    )
-                    response["execution_state"] = "paused"
-                    response["pause_reason"] = "remainder_cancel_request_failed"
-        except Exception as controller_error:
-            try:
-                arbitrage_execution_store.set_execution_state(
-                    execution["execution_id"], "paused",
-                    reason="fill_inactivity_check_failed",
-                    current_leg=leg_index,
-                    details={"error": str(controller_error)[:500]},
-                )
-            except Exception:
-                pass
-            response["execution_state"] = "paused"
-            response["pause_reason"] = "fill_inactivity_check_failed"
-
-    if leg.get("state") == "cancel_requested":
-        operation = (
-            bridge_command_store.get_order_close_operation("Bynex", order_id)
-            if bridge_command_store is not None else None
-        )
-        # Recover the crash window between persisting cancel_requested and
-        # committing the durable Bridge cancellation operation.
-        if operation is None and bridge_command_store is not None:
-            try:
-                cancel = request_order_close(
-                    "Bynex", order_id, source="arbitrage"
-                )
-                operation = cancel.get("operation") if isinstance(cancel, dict) else None
-            except Exception as recovery_error:
-                arbitrage_execution_store.set_leg_state(
-                    execution["execution_id"], leg_index, "paused",
-                    facts={"cancel_recovery_error": str(recovery_error)[:500]},
-                )
-                arbitrage_execution_store.set_execution_state(
-                    execution["execution_id"], "paused",
-                    reason="remainder_cancel_recovery_failed",
-                    current_leg=leg_index,
-                )
-                response["execution_state"] = "paused"
-                response["pause_reason"] = "remainder_cancel_recovery_failed"
-        response["cancel_operation"] = operation
-        response["cancel_requested"] = True
-        if operation and operation.get("state") == "rejected":
-            progress = arbitrage_execution_store.get_leg_fill_progress(
-                execution["execution_id"], leg_index
-            )
-            if progress["fully_filled"]:
-                arbitrage_execution_store.set_leg_state(
-                    execution["execution_id"], leg_index, "filled",
-                    facts={"filled_before_cancel_confirmation": True},
-                )
-                if execution.get("stop_reason") == "user_cancel_requested":
-                    finalize_arbitrage_user_cancelled(
-                        execution["execution_id"], leg_index
-                    )
-                    response["execution_state"] = "failed"
-                    response["pause_reason"] = None
-                else:
-                    arbitrage_execution_store.set_execution_state(
-                        execution["execution_id"], "reconciling",
-                        reason="order_filled_before_cancel",
-                        current_leg=leg_index,
-                    )
-                    response["execution_state"] = "reconciling"
-                    response["pause_reason"] = None
-                response["leg_state"] = "filled"
-            else:
-                arbitrage_execution_store.set_leg_state(
-                    execution["execution_id"], leg_index, "paused",
-                    facts={"cancel_error": "cancel_command_rejected"},
-                )
-                arbitrage_execution_store.set_execution_state(
-                    execution["execution_id"], "paused",
-                    reason="remainder_cancel_rejected",
-                    current_leg=leg_index,
-                )
-                response["leg_state"] = "paused"
-                response["execution_state"] = "paused"
-                response["pause_reason"] = "remainder_cancel_rejected"
-    elif (
-        execution.get("state") == "cancelling_remainder"
-        and leg.get("state") in ("cancelled", "filled")
-    ):
-        # Recover a restart between persisting the terminal leg state and
-        # updating/finalizing its parent execution.
-        progress = arbitrage_execution_store.get_leg_fill_progress(
-            execution["execution_id"], leg_index
-        )
-        if leg.get("state") == "cancelled" and Decimal(progress["filled_amount"]) <= 0:
-            arbitrage_execution_store.finalize_execution(
-                execution["execution_id"], False, {},
-                stop_reason="order_cancelled_without_fills",
-            )
-            response["execution_state"] = "failed"
-        else:
-            arbitrage_execution_store.set_execution_state(
-                execution["execution_id"], "reconciling",
-                reason="remainder_cancelled",
-                current_leg=leg_index,
-            )
-            response["execution_state"] = "reconciling"
-    return response
-
 
 def process_order_transactions(order_id, transactions, open_order_absent=False):
     """Store transaction diagnostics and confirm command cancellations via fresh open-list + empty transactions."""
