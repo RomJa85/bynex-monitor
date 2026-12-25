@@ -2397,6 +2397,7 @@ def persist_arbitrage_execution_plan(route, config_snapshot):
                     "amount_currency": leg["amount_currency"],
                     "expected_output": leg["expected_output"],
                     "expected_gross_output": leg["expected_gross_output"],
+                    "forecast_limit_price": leg["requested_price"],
                     "forecast_step": leg["forecast_step"],
                 },
             )
@@ -2447,6 +2448,94 @@ def finalize_arbitrage_user_cancelled(execution_id, current_leg, reason="user_ca
     return arbitrage_execution_store.finalize_execution(
         execution_id, False, actual_result, stop_reason=reason
     )
+
+
+def format_arbitrage_execution_notification(payload):
+    execution_id = str(payload.get("execution_id") or "")
+    result_status = str(payload.get("result_status") or "Неуспех")
+    start_currency = str(payload.get("start_currency") or "")
+    start_amount = str(payload.get("start_amount") or "")
+    stop_reason = str(payload.get("stop_reason") or "")
+    lines = [
+        "Автоарбитраж: {}".format(result_status),
+        "ID: {}".format(execution_id),
+        "Старт: {} {}".format(start_amount, start_currency),
+    ]
+    legs = payload.get("legs") or []
+    price_lines = []
+    for leg in legs:
+        facts = leg.get("facts") or {}
+        price = facts.get("forecast_limit_price") or leg.get("requested_price")
+        if price:
+            price_lines.append(
+                "{} {}: {}".format(leg.get("side"), leg.get("pair"), price)
+            )
+    if price_lines:
+        lines.append("Расчётные лимитные цены:")
+        lines.extend(
+            "{}. {}".format(index, item)
+            for index, item in enumerate(price_lines, start=1)
+        )
+
+    actual = payload.get("actual_result") or {}
+    if result_status == "Успех":
+        lines.extend([
+            "Фактически потрачено: {} {}".format(
+                actual.get("spent_start_amount", "—"), start_currency
+            ),
+            "Получено: {} {}".format(
+                actual.get("final_start_currency_amount", "—"), start_currency
+            ),
+            "Результат: {} {}".format(
+                actual.get("profit", "—"), actual.get("profit_currency", start_currency)
+            ),
+        ])
+    else:
+        lines.append("Цепочка остановлена: {}".format(
+            stop_reason or actual.get("reason") or "неизвестная причина"
+        ))
+        lines.append("Фактическая прибыль/убыток не рассчитывались.")
+
+    fees = actual.get("fees") or {}
+    if fees:
+        lines.append("Фактические комиссии:")
+        lines.extend(
+            "{} {}".format(amount, currency)
+            for currency, amount in sorted(fees.items())
+        )
+    return "\n".join(lines)[:3900]
+
+
+def dispatch_arbitrage_execution_notifications():
+    if arbitrage_execution_store is None:
+        return 0
+    pending = arbitrage_execution_store.list_pending_execution_notifications()
+    processed = 0
+    for item in pending:
+        execution_id = item["execution_id"]
+        notification_type = item["notification_type"]
+        if not telegram_notification_enabled(notification_type):
+            arbitrage_execution_store.mark_execution_notification(
+                execution_id, notification_type, "skipped"
+            )
+            processed += 1
+            continue
+        try:
+            message = format_arbitrage_execution_notification(item["payload"])
+            sent = send_telegram_message(message)
+            arbitrage_execution_store.mark_execution_notification(
+                execution_id,
+                notification_type,
+                "sent" if sent else "queued",
+                None if sent else "telegram_send_not_confirmed",
+            )
+            if sent:
+                processed += 1
+        except Exception as error:
+            arbitrage_execution_store.mark_execution_notification(
+                execution_id, notification_type, "queued", str(error)
+            )
+    return processed
 
 
 def advance_arbitrage_cancellation():
