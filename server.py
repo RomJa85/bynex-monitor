@@ -1213,12 +1213,20 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
                                 "cancel_confirmation_source": "fresh_open_order_list",
                             },
                         )
-                        arbitrage_execution_store.set_execution_state(
-                            execution_leg["execution_id"],
-                            "reconciling",
-                            reason="remainder_cancelled",
-                            current_leg=execution_leg["leg_index"],
-                        )
+                        if Decimal(fill_progress["filled_amount"]) <= 0:
+                            arbitrage_execution_store.finalize_execution(
+                                execution_leg["execution_id"],
+                                False,
+                                {},
+                                stop_reason="order_cancelled_without_fills",
+                            )
+                        else:
+                            arbitrage_execution_store.set_execution_state(
+                                execution_leg["execution_id"],
+                                "reconciling",
+                                reason="remainder_cancelled",
+                                current_leg=execution_leg["leg_index"],
+                            )
         except (ValueError, sqlite3.Error) as execution_error:
             print("ARBITRAGE EXECUTION: транзакции не сохранены ({}).".format(
                 type(execution_error).__name__
