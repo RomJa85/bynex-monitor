@@ -383,7 +383,7 @@ class ArbitrageExecutionStore:
             """, (execution_id, int(leg_index))).fetchone()
             if row is None:
                 raise ValueError("Этап не найден")
-            if row["state"] != "pending" or row["request_id"]:
+            if row["state"] not in ("pending", "paused") or row["request_id"]:
                 raise ValueError("Нельзя менять этап после сохранения намерения размещения")
             merged_facts = _decode(row["facts_json"], {})
             if facts:
@@ -392,7 +392,7 @@ class ArbitrageExecutionStore:
                 merged_facts.update(facts)
             connection.execute("""
                 UPDATE arbitrage_execution_legs
-                SET requested_amount = ?, requested_price = ?,
+                SET state = 'pending', requested_amount = ?, requested_price = ?,
                     facts_json = ?, last_checked_at = ?
                 WHERE execution_id = ? AND leg_index = ?
             """, (
@@ -401,7 +401,7 @@ class ArbitrageExecutionStore:
             ))
             self._event(
                 connection, execution_id, "pending_leg_plan_updated",
-                old_state="pending", new_state="pending",
+                old_state=row["state"], new_state="pending",
                 leg_index=int(leg_index),
                 details={"requested_amount": str(amount), "requested_price": str(price)},
             )
