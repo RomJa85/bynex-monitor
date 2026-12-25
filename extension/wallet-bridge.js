@@ -181,6 +181,7 @@
         if (instance.domRetryTimer !== null) clearTimeout(instance.domRetryTimer);
         if (instance.extendedBalancesTimer !== null) clearInterval(instance.extendedBalancesTimer);
         if (instance.ordersTimer !== null) clearInterval(instance.ordersTimer);
+        if (instance.arbitrageTransactionsTimer !== null) clearTimeout(instance.arbitrageTransactionsTimer);
         if (instance.connectionHeartbeatTimer !== null) clearInterval(instance.connectionHeartbeatTimer);
         instance = null;
         log("Bridge остановлен.");
@@ -815,6 +816,56 @@
         return result.close_confirmed === true;
     }
 
+    async function pollArbitrageExecutionTransactions() {
+        const activeInstance = instance;
+        if (!activeInstance || activeInstance.stopped || !activeInstance.apiUrl) return;
+        if (activeInstance.arbitrageTransactionsPolling) return;
+        activeInstance.arbitrageTransactionsPolling = true;
+        let nextDelayMs = 2000;
+        try {
+            const stateResponse = await localFetchLike("/api/arbitrage/active-order", {});
+            if (!stateResponse.ok) {
+                throw new Error("Не удалось получить активный ордер арбитража: HTTP " + stateResponse.status);
+            }
+            const state = await stateResponse.json();
+            if (state?.active === true && state.order_id != null) {
+                const rawAuthData = localStorage.getItem("bynex_token");
+                if (!rawAuthData) throw new Error("BYNEX token недоступен для проверки арбитражного ордера");
+                let authData;
+                try {
+                    authData = JSON.parse(rawAuthData);
+                } catch {
+                    throw new Error("Не удалось прочитать BYNEX token");
+                }
+                const token = typeof authData?.token === "string" ? authData.token : "";
+                if (!token) throw new Error("BYNEX token отсутствует");
+                if (instance !== activeInstance || activeInstance.stopped) return;
+                const transactionEndpoint = new URL(activeInstance.apiUrl);
+                transactionEndpoint.pathname = transactionEndpoint.pathname.replace(
+                    /\/api\/wallet-balance$/,
+                    "/api/orders/transactions"
+                );
+                await sendOrderTransactions(
+                    String(state.order_id), token, transactionEndpoint.toString()
+                );
+                const configuredInterval = Number(state.poll_interval_ms);
+                nextDelayMs = Number.isInteger(configuredInterval)
+                    ? Math.min(5000, Math.max(100, configuredInterval))
+                    : 500;
+            }
+        } catch (error) {
+            bridgeLogger.warn("Ускоренная проверка арбитражного ордера отложена:", error.message);
+            nextDelayMs = 1000;
+        } finally {
+            activeInstance.arbitrageTransactionsPolling = false;
+            if (instance === activeInstance && !activeInstance.stopped) {
+                activeInstance.arbitrageTransactionsTimer = setTimeout(
+                    pollArbitrageExecutionTransactions, nextDelayMs
+                );
+            }
+        }
+    }
+
     async function pollOrders() {
         const activeInstance = instance;
         if (!activeInstance || activeInstance.stopped || !activeInstance.apiUrl) return;
@@ -979,6 +1030,7 @@
         instance.ordersTimer = setInterval(
             pollOrders, instance.config.orders_interval_ms
         );
+        pollArbitrageExecutionTransactions();
 
         log("Bridge запущен. Перезагрузка страницы — каждые " +
             instance.config.reload_interval_minutes + " минут.");
@@ -1018,6 +1070,8 @@
             domRetryTimer: null,
             extendedBalancesTimer: null,
             ordersTimer: null,
+            arbitrageTransactionsTimer: null,
+            arbitrageTransactionsPolling: false,
             ordersPolling: false,
             ordersPollPending: false,
             orderHistorySyncing: false,
