@@ -5,6 +5,7 @@ execution intent and observed facts so the execution controller can reconcile
 them safely after a restart.
 """
 import json
+import math
 import os
 import sqlite3
 import uuid
@@ -433,7 +434,8 @@ class ArbitrageExecutionStore:
                 if amount is None or price is None:
                     raise ValueError("В транзакции отсутствует сумма или цена")
                 try:
-                    if float(amount) <= 0 or float(price) <= 0:
+                    if (not math.isfinite(float(amount)) or not math.isfinite(float(price))
+                            or float(amount) <= 0 or float(price) <= 0):
                         raise ValueError
                 except (TypeError, ValueError):
                     raise ValueError("Некорректная сумма или цена транзакции")
