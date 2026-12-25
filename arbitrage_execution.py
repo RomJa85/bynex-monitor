@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 
 
 ACTIVE_STATES = {
-    "created", "preparing_balance", "placing_order", "awaiting_order",
+    "created", "preparing_balance", "placing_order", "awaiting_order", "resume_requested",
     "order_open", "waiting_transactions", "cancelling_remainder",
     "reconciling", "paused", "cancel_requested",
 }
