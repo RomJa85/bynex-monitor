@@ -341,6 +341,61 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.assertEqual(execution["state"], "failed")
         self.assertEqual(execution["stop_reason"], "order_cancelled_without_fills")
 
+    def test_execution_plan_uses_worst_consumed_level_for_limit_prices(self):
+        route = {
+            "currency": "USDT",
+            "amount": 10,
+            "profit": 1,
+            "margin": 10,
+            "steps": [
+                {
+                    "edge": {"from": "USDT", "to": "BYN", "pair": "USDT-BYN", "side": "sell"},
+                    "in": 10, "out": 30, "gross_output": 30,
+                    "levels_used": [
+                        {"price": 3.05, "input_amount": 5, "gross_output": 15.25},
+                        {"price": 3.04, "input_amount": 5, "gross_output": 15.2},
+                    ],
+                },
+                {
+                    "edge": {"from": "BYN", "to": "LTC", "pair": "LTC-BYN", "side": "buy"},
+                    "in": 30, "out": 0.096, "gross_output": 0.0961,
+                    "levels_used": [
+                        {"price": 310, "input_amount": 15, "gross_output": 0.0484},
+                        {"price": 311, "input_amount": 15, "gross_output": 0.0477},
+                    ],
+                },
+                {
+                    "edge": {"from": "LTC", "to": "USDT", "pair": "LTC-USDT", "side": "sell"},
+                    "in": 0.096, "out": 9.5, "gross_output": 9.6,
+                    "levels_used": [
+                        {"price": 100, "input_amount": 0.048, "gross_output": 4.8},
+                        {"price": 99, "input_amount": 0.048, "gross_output": 4.752},
+                    ],
+                },
+            ],
+        }
+
+        plan = server.build_arbitrage_execution_plan(route)
+
+        self.assertEqual(plan["start_currency"], "USDT")
+        self.assertEqual(plan["legs"][0]["requested_price"], "3.04")
+        self.assertEqual(plan["legs"][1]["requested_price"], "311")
+        self.assertEqual(plan["legs"][2]["requested_price"], "99")
+        self.assertEqual(plan["legs"][0]["requested_amount"], "10")
+        self.assertEqual(plan["legs"][1]["input_amount"], "30")
+        self.assertGreater(Decimal(plan["legs"][1]["requested_amount"]), 0)
+
+    def test_execution_plan_rejects_steps_without_consumed_book_levels(self):
+        with self.assertRaisesRegex(ValueError, "уровни стакана"):
+            server.build_arbitrage_execution_plan({
+                "currency": "USDT", "amount": 10,
+                "steps": [{
+                    "edge": {"from": "USDT", "to": "BYN", "pair": "USDT-BYN", "side": "sell"},
+                    "in": 10, "out": 30, "gross_output": 30,
+                    "levels_used": [],
+                }],
+            })
+
     def test_remaining_route_is_repriced_from_actual_intermediate_balance(self):
         remaining_steps = [
             {"edge": {
