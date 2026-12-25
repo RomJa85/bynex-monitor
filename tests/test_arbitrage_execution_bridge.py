@@ -248,7 +248,7 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         )
         execution = self.store.get_execution(self.execution_id)
         self.assertEqual(execution["state"], "reconciling")
-        self.assertEqual(execution["legs"][0]["state"], "cancelled")
+        self.assertEqual(execution["legs"][0]["state"], "partially_filled_cancelled")
         self.assertEqual(len(execution["legs"][0]["transactions"]), 1)
 
     def test_arbitrage_cancel_does_not_depend_on_cached_open_order(self):
@@ -430,6 +430,101 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
             execution["execution_id"], "placing_order", current_leg=0
         )
         return store, store.get_execution(execution["execution_id"])
+
+    def prepare_first_leg_fill(self, amount="11", partial=False):
+        store, execution = self.make_preparing_execution()
+        store.record_placement_intent(
+            execution["execution_id"], 0,
+            "arb-first-leg-request-123456",
+            "11", "3.04",
+        )
+        store.attach_placement_result(
+            execution["execution_id"], 0,
+            "arb-first-leg-request-123456", "5852669220",
+        )
+        store.record_transactions(execution["execution_id"], 0, [{
+            "id": "tx-first-leg-fill",
+            "amount": amount,
+            "price": "3.04",
+            "fee": "0.1",
+            "feeCurrency": "BYN",
+        }])
+        if partial:
+            store.set_leg_state(
+                execution["execution_id"], 0, "partially_filled_cancelled"
+            )
+            store.set_execution_state(
+                execution["execution_id"], "reconciling", current_leg=0
+            )
+        else:
+            store.set_execution_state(
+                execution["execution_id"], "order_open", current_leg=0
+            )
+        return store, store.get_execution(execution["execution_id"])
+
+    def make_remaining_route_books(self, final_bid="400"):
+        return [
+            {"pair": "LTC-BYN", "book": {
+                "bids": [{"price": 300, "volume": 10}],
+                "asks": [{"price": 311, "volume": 10}],
+            }},
+            {"pair": "LTC-USDT", "book": {
+                "bids": [{"price": float(final_bid), "volume": 10}],
+                "asks": [{"price": 410, "volume": 10}],
+            }},
+        ]
+
+    def test_full_fill_reprices_remaining_legs_from_actual_output(self):
+        store, execution = self.prepare_first_leg_fill()
+        with patch.object(server, "arbitrage_execution_store", store):
+            result = server.advance_arbitrage_after_fill(
+                self.make_remaining_route_books(),
+                {"fee": 0.1, "min_margin": 0.3,
+                 "min_profit_by_currency": {"USDT": 0}, "threshold_logic": "and"},
+            )
+
+        current = store.get_execution(execution["execution_id"])
+        self.assertEqual(result["reason"], "next_leg_prepared")
+        self.assertEqual(current["state"], "preparing_balance")
+        self.assertEqual(current["current_leg"], 1)
+        self.assertEqual(current["legs"][0]["facts"]["actual_net_output"], "33.34")
+        self.assertEqual(current["legs"][0]["facts"]["cost_basis_start_currency"], "11")
+        self.assertEqual(current["legs"][1]["facts"]["balance_ready"], False)
+        self.assertGreater(
+            Decimal(current["legs"][1]["requested_amount"]), Decimal("0.1")
+        )
+
+    def test_partial_fill_continues_with_actual_net_output_and_proportional_cost_basis(self):
+        store, execution = self.prepare_first_leg_fill("10.5", partial=True)
+        with patch.object(server, "arbitrage_execution_store", store):
+            result = server.advance_arbitrage_after_fill(
+                self.make_remaining_route_books(),
+                {"fee": 0.1, "min_margin": 0.3,
+                 "min_profit_by_currency": {"USDT": 0}, "threshold_logic": "and"},
+            )
+
+        current = store.get_execution(execution["execution_id"])
+        self.assertEqual(result["reason"], "next_leg_prepared")
+        self.assertEqual(current["current_leg"], 1)
+        self.assertEqual(current["legs"][0]["state"], "partially_filled_cancelled")
+        self.assertEqual(current["legs"][0]["facts"]["actual_input_spent"], "10.5")
+        self.assertEqual(current["legs"][0]["facts"]["cost_basis_start_currency"], "10.5")
+        self.assertEqual(current["legs"][0]["facts"]["actual_net_output"], "31.82")
+
+    def test_unprofitable_remaining_route_stops_without_calculating_profit(self):
+        store, execution = self.prepare_first_leg_fill()
+        with patch.object(server, "arbitrage_execution_store", store):
+            result = server.advance_arbitrage_after_fill(
+                self.make_remaining_route_books(final_bid="100"),
+                {"fee": 0.1, "min_margin": 0.3,
+                 "min_profit_by_currency": {"USDT": 0}, "threshold_logic": "and"},
+            )
+
+        current = store.get_execution(execution["execution_id"])
+        self.assertEqual(result["reason"], "market_not_profitable")
+        self.assertEqual(current["state"], "failed")
+        self.assertEqual(current["stop_reason"], "market_not_profitable")
+        self.assertIsNone(current["actual_result"]["profit"])
 
     def test_placement_controller_persists_intent_and_queues_once(self):
         store, execution = self.make_placement_ready_execution()
