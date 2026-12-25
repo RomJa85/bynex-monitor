@@ -727,18 +727,28 @@
         const transactions = await response.json();
         if (!Array.isArray(transactions)) throw new Error("Некорректный ответ API транзакций");
 
-        const normalized = transactions.map(item => {
+        const normalized = transactions.map((item, index) => {
             if (!item || typeof item !== "object" || item.amount === null || item.amount === undefined) {
                 throw new Error("В транзакции отсутствует сумма исполнения");
             }
             const amount = String(item.amount).trim();
-            if (!/^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(amount) || !Number.isFinite(Number(amount)) || Number(amount) <= 0) {
+            if (!/^(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?$/.test(amount) || !Number.isFinite(Number(amount)) || Number(amount) <= 0) {
                 throw new Error("Некорректная сумма исполнения в транзакции");
             }
+            const price = String(item.price ?? "").trim();
+            if (!/^(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?$/.test(price) || !Number.isFinite(Number(price)) || Number(price) <= 0) {
+                throw new Error("Некорректная цена исполнения в транзакции");
+            }
+            const sourceId = item.id ?? item.transactionId ?? item.transaction_id;
+            const transactionId = sourceId == null || String(sourceId).trim() === ""
+                ? "row:" + index + ":" + String(item.date ?? "") + ":" + amount + ":" + price
+                : String(sourceId);
             return {
+                id: transactionId,
                 amount,
-                price: String(item.price ?? ""),
+                price,
                 fee: String(item.fee ?? "0"),
+                feeCurrency: item.feeCurrency ?? item.fee_currency ?? null,
                 totalWithoutFee: String(item.totalWithoutFee ?? "0"),
                 totalWithFee: String(item.totalWithFee ?? "0"),
                 date: item.date ?? null
