@@ -1007,18 +1007,35 @@ def get_active_arbitrage_order_polling_state():
         response["cancel_operation"] = operation
         response["cancel_requested"] = True
         if operation and operation.get("state") == "rejected":
-            arbitrage_execution_store.set_leg_state(
-                execution["execution_id"], leg_index, "paused",
-                facts={"cancel_error": "cancel_command_rejected"},
+            progress = arbitrage_execution_store.get_leg_fill_progress(
+                execution["execution_id"], leg_index
             )
-            arbitrage_execution_store.set_execution_state(
-                execution["execution_id"], "paused",
-                reason="remainder_cancel_rejected",
-                current_leg=leg_index,
-            )
-            response["leg_state"] = "paused"
-            response["execution_state"] = "paused"
-            response["pause_reason"] = "remainder_cancel_rejected"
+            if progress["fully_filled"]:
+                arbitrage_execution_store.set_leg_state(
+                    execution["execution_id"], leg_index, "filled",
+                    facts={"filled_before_cancel_confirmation": True},
+                )
+                arbitrage_execution_store.set_execution_state(
+                    execution["execution_id"], "reconciling",
+                    reason="order_filled_before_cancel",
+                    current_leg=leg_index,
+                )
+                response["leg_state"] = "filled"
+                response["execution_state"] = "reconciling"
+                response["pause_reason"] = None
+            else:
+                arbitrage_execution_store.set_leg_state(
+                    execution["execution_id"], leg_index, "paused",
+                    facts={"cancel_error": "cancel_command_rejected"},
+                )
+                arbitrage_execution_store.set_execution_state(
+                    execution["execution_id"], "paused",
+                    reason="remainder_cancel_rejected",
+                    current_leg=leg_index,
+                )
+                response["leg_state"] = "paused"
+                response["execution_state"] = "paused"
+                response["pause_reason"] = "remainder_cancel_rejected"
     return response
 
 
