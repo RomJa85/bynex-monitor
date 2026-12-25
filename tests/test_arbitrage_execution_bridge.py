@@ -408,6 +408,36 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
                     }},
                 )
 
+    def test_order_cancellation_selection_uses_liquidity_and_price_priority(self):
+        orders = [
+            {"id": "usdt-byn-low", "pair": "USDT-BYN", "side": "SELL", "price": "3.06", "rest": "10"},
+            {"id": "usdt-byn-high", "pair": "USDT-BYN", "side": "SELL", "price": "3.07", "rest": "10"},
+            {"id": "usdt-usd-sell", "pair": "USDT-USD", "side": "SELL", "price": "1.01", "rest": "30"},
+            {"id": "sol-buy", "pair": "SOL-USDT", "side": "BUY", "price": "100", "rest": "1"},
+            {"id": "not-locked-usdt", "pair": "LTC-BYN", "side": "SELL", "price": "300", "rest": "5"},
+        ]
+
+        selected = server.select_arbitrage_orders_to_cancel(
+            orders, "USDT", "0", "140"
+        )
+
+        self.assertTrue(selected["sufficient"])
+        self.assertEqual(
+            [item["order_id"] for item in selected["orders"]],
+            ["sol-buy", "usdt-usd-sell", "usdt-byn-high"],
+        )
+        self.assertEqual(selected["estimated_release"], "140.100")
+
+    def test_order_cancellation_selection_reports_insufficient_locked_balance(self):
+        selected = server.select_arbitrage_orders_to_cancel(
+            [{"id": "other", "pair": "LTC-BYN", "side": "SELL", "price": "300", "rest": "5"}],
+            "USDT", "2", "20",
+        )
+
+        self.assertFalse(selected["sufficient"])
+        self.assertEqual(selected["orders"], [])
+        self.assertEqual(selected["remaining_shortfall"], "18")
+
     def test_execution_plan_uses_worst_consumed_level_for_limit_prices(self):
         route = {
             "currency": "USDT",
