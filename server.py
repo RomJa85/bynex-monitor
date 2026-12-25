@@ -2223,6 +2223,15 @@ def persist_arbitrage_execution_plan(route, config_snapshot):
     arb = config_snapshot.get("arbitrage")
     if not isinstance(arb, dict) or not arb.get("auto_execution_enabled", False):
         raise ValueError("Автоисполнение арбитража выключено")
+    try:
+        route_profit = float(route.get("profit"))
+    except (AttributeError, TypeError, ValueError):
+        raise ValueError("Некорректная прибыль маршрута") from None
+    if (
+        not math.isfinite(route_profit) or route_profit <= 0
+        or not arbitrage_route_meets_threshold(route, arb)
+    ):
+        raise ValueError("Маршрут не соответствует условиям автоисполнения")
     if arbitrage_execution_store is None:
         raise RuntimeError("Хранилище автоисполнения не инициализировано")
 
