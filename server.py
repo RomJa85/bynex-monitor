@@ -2216,6 +2216,62 @@ def build_arbitrage_execution_plan(route):
     }
 
 
+def persist_arbitrage_execution_plan(route, config_snapshot):
+    """Persist the complete forecast and all three conservative limit-order legs."""
+    if not isinstance(config_snapshot, dict):
+        raise ValueError("Некорректный снимок конфигурации")
+    arb = config_snapshot.get("arbitrage")
+    if not isinstance(arb, dict) or not arb.get("auto_execution_enabled", False):
+        raise ValueError("Автоисполнение арбитража выключено")
+    if arbitrage_execution_store is None:
+        raise RuntimeError("Хранилище автоисполнения не инициализировано")
+
+    plan = build_arbitrage_execution_plan(route)
+    execution = arbitrage_execution_store.create_execution(
+        plan["start_currency"],
+        plan["start_amount"],
+        route,
+        dict(route),
+        config_snapshot,
+    )
+    execution_id = execution["execution_id"]
+    try:
+        for leg in plan["legs"]:
+            arbitrage_execution_store.add_leg(
+                execution_id,
+                leg["leg_index"],
+                leg["pair"],
+                leg["side"],
+                leg["input_currency"],
+                leg["output_currency"],
+                leg["requested_amount"],
+                leg["requested_price"],
+                facts={
+                    "input_amount": leg["input_amount"],
+                    "amount_currency": leg["amount_currency"],
+                    "expected_output": leg["expected_output"],
+                    "expected_gross_output": leg["expected_gross_output"],
+                    "forecast_step": leg["forecast_step"],
+                },
+            )
+        return arbitrage_execution_store.set_execution_state(
+            execution_id, "preparing_balance",
+            reason="execution_plan_persisted",
+            current_leg=0,
+        )
+    except Exception as error:
+        try:
+            arbitrage_execution_store.set_execution_state(
+                execution_id, "paused",
+                reason="execution_plan_persistence_failed",
+                current_leg=0,
+                details={"error": str(error)[:500]},
+            )
+        except Exception:
+            pass
+        raise
+
+
 def recalculate_arbitrage_remaining_route(remaining_steps, order_books,
                                            start_currency, start_amount, fee,
                                            end_currency=None, reference_amount=None):
