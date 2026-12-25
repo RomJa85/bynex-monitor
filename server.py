@@ -1484,12 +1484,31 @@ def validate_config(candidate):
             minimum = 0.0
         wallet_asset_minimums[currency] = minimum
 
+    raw_min_profit = arb.get("min_profit_by_currency", {})
+    if not isinstance(raw_min_profit, dict):
+        raw_min_profit = {}
+    min_profit_by_currency = {}
+    for currency in allowed_currencies:
+        try:
+            minimum_profit = float(raw_min_profit.get(currency, 0) or 0)
+        except (TypeError, ValueError):
+            raise ValueError("Минимальная прибыль должна быть числом: " + currency)
+        if not math.isfinite(minimum_profit) or minimum_profit < 0:
+            raise ValueError("Минимальная прибыль должна быть неотрицательной: " + currency)
+        min_profit_by_currency[currency] = minimum_profit
+
+    threshold_logic = str(arb.get("threshold_logic", "and")).lower().strip()
+    if threshold_logic not in ("and", "or"):
+        raise ValueError("Логика порогов должна быть И или ИЛИ")
+
     result["arbitrage"] = {
         "enabled": bool(arb.get("enabled", False)),
         "auto_execution_enabled": bool(arb.get("auto_execution_enabled", False)),
         "starting_assets": starting_assets,
         "wallet_sync_enabled": wallet_sync_enabled,
         "wallet_asset_minimums": wallet_asset_minimums,
+        "min_profit_by_currency": min_profit_by_currency,
+        "threshold_logic": threshold_logic,
         "fee": float(arb.get("fee") if arb.get("fee") is not None else 0.1),
         "min_margin": float(arb.get("min_margin") if arb.get("min_margin") is not None else 0.3),
     }
@@ -1829,6 +1848,29 @@ def calculate_arbitrage_routes(order_books, assets, fee, min_margin):
     return routes
 
 
+def arbitrage_route_meets_threshold(route, arb):
+    """Apply the same margin/profit gate to arbitrage signals and execution."""
+    if not isinstance(route, dict) or not isinstance(arb, dict):
+        return False
+    currency = str(route.get("currency") or "").upper().strip()
+    try:
+        margin = float(route.get("margin"))
+        profit = float(route.get("profit"))
+        min_margin = float(arb.get("min_margin", 0.3))
+        min_profit = float((arb.get("min_profit_by_currency") or {}).get(currency, 0))
+    except (TypeError, ValueError):
+        return False
+    if not all(math.isfinite(value) for value in (margin, profit, min_margin, min_profit)):
+        return False
+    margin_ok = margin >= min_margin
+    profit_ok = profit >= min_profit
+    return (
+        margin_ok and profit_ok
+        if arb.get("threshold_logic", "and") == "and"
+        else margin_ok or profit_ok
+    )
+
+
 def run_server_arbitrage(current_config, order_books=None):
     arb = current_config.get("arbitrage") or {}
     if not arb.get("enabled"):
@@ -2086,8 +2128,7 @@ def monitor_loop():
                         ))
                 qualifying_routes = [
                     route for route in routes
-                    if route["profit"] > 0 and
-                    route["margin"] >= float(arb.get("min_margin", 0.3))
+                    if route["profit"] > 0 and arbitrage_route_meets_threshold(route, arb)
                 ]
                 best = qualifying_routes[0] if qualifying_routes else None
                 if best and telegram_notification_enabled("arbitrage"):
