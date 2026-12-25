@@ -2223,13 +2223,23 @@ def persist_arbitrage_execution_plan(route, config_snapshot):
     plan = build_arbitrage_execution_plan(route)
     if len(plan["legs"]) != 3:
         raise ValueError("Новая арбитражная цепочка должна содержать три этапа")
-    execution = arbitrage_execution_store.create_execution(
-        plan["start_currency"],
-        plan["start_amount"],
-        route,
-        dict(route),
-        live_config_snapshot,
-    )
+    with lock:
+        latest_config_snapshot = (
+            json.loads(json.dumps(config))
+            if isinstance(config, dict) else live_config_snapshot
+        )
+        latest_arb = latest_config_snapshot.get("arbitrage") or {}
+        if not latest_arb.get("auto_execution_enabled", False):
+            raise ValueError("Автоисполнение арбитража выключено")
+        if not arbitrage_route_meets_threshold(route, latest_arb):
+            raise ValueError("Маршрут больше не соответствует актуальным порогам")
+        execution = arbitrage_execution_store.create_execution(
+            plan["start_currency"],
+            plan["start_amount"],
+            route,
+            dict(route),
+            latest_config_snapshot,
+        )
     execution_id = execution["execution_id"]
     try:
         for leg in plan["legs"]:
