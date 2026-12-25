@@ -1219,7 +1219,7 @@
 
             setCommandStage(command, "Баланс получен; проверка параметров ордера");
             if (commandType === "orders.balance") {
-                if (params.source !== "manual") {
+                if (!["manual", "arbitrage"].includes(params.source)) {
                     return { ok: false, error: "invalid_balance_source" };
                 }
                 return {
