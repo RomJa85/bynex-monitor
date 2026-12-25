@@ -1078,17 +1078,40 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
                 or {}
             )
             amount = str(current.get("amount", "0"))
+            is_arbitrage_cancel = (
+                operation is not None and operation.get("source") == "arbitrage"
+            )
+            executed_amount = Decimal("0")
+            if is_arbitrage_cancel:
+                executed_amount = sum(
+                    (Decimal(str(item["amount"])) for item in transactions),
+                    Decimal("0"),
+                )
+            try:
+                order_amount = Decimal(amount)
+            except (InvalidOperation, ValueError):
+                order_amount = executed_amount
+            remaining_amount = max(Decimal("0"), order_amount - executed_amount)
+            execution_percent = (
+                executed_amount / order_amount * Decimal("100")
+                if order_amount > 0 else Decimal("0")
+            )
+            final_status = (
+                "Частично исполнен, остаток отменён"
+                if is_arbitrage_cancel and executed_amount > 0
+                else "Отменён без исполнения"
+            )
             closed = {
                 **current,
                 "id": order_id,
                 "exchange_name": "Bynex",
                 "amount": amount,
-                "rest": amount,
-                "executed_amount": "0",
-                "remaining_amount": amount,
-                "execution_percent": "0",
+                "rest": str(remaining_amount) if is_arbitrage_cancel else amount,
+                "executed_amount": str(executed_amount) if is_arbitrage_cancel else "0",
+                "remaining_amount": str(remaining_amount) if is_arbitrage_cancel else amount,
+                "execution_percent": str(execution_percent) if is_arbitrage_cancel else "0",
                 "state": "closed",
-                "final_status": "Отменён без исполнения",
+                "final_status": final_status,
                 "close_confirmation_source": "transactions",
                 "closed_at": utc_now(),
                 "notification_sent": True,
