@@ -845,13 +845,32 @@
                     /\/api\/wallet-balance$/,
                     "/api/orders/transactions"
                 );
-                await sendOrderTransactions(
-                    String(state.order_id), token, transactionEndpoint.toString()
-                );
+                const cancelState = state.cancel_operation?.state;
+                const shouldVerifyCancellation = state.cancel_requested === true
+                    && ["awaiting_verification", "uncertain", "confirmed"].includes(cancelState);
+                if (shouldVerifyCancellation) {
+                    // Repeat the exchange-side open-list check after restart or
+                    // a lost response; this never issues another DELETE.
+                    const closeVerified = await verifyOrderCloseByTransactions(
+                        String(state.order_id), token, activeInstance
+                    );
+                    if (!closeVerified) {
+                        await sendOrderTransactions(
+                            String(state.order_id), token, transactionEndpoint.toString()
+                        );
+                    }
+                } else {
+                    await sendOrderTransactions(
+                        String(state.order_id), token, transactionEndpoint.toString()
+                    );
+                }
                 const configuredInterval = Number(state.poll_interval_ms);
-                nextDelayMs = Number.isInteger(configuredInterval)
+                const baseInterval = Number.isInteger(configuredInterval)
                     ? Math.min(5000, Math.max(100, configuredInterval))
                     : 500;
+                nextDelayMs = shouldVerifyCancellation
+                    ? Math.max(1000, baseInterval)
+                    : baseInterval;
             }
         } catch (error) {
             bridgeLogger.warn("Ускоренная проверка арбитражного ордера отложена:", error.message);
