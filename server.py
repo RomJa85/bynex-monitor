@@ -1123,7 +1123,7 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
         # that this exact order is absent. Non-empty transactions are left to
         # the normal history reconciliation because they may represent fills.
         if (open_order_absent and operation is not None
-                and (not transactions or operation.get("source") == "arbitrage")):
+                and (not transactions or operation.get("source") == "arbitrage" or execution_leg is not None)):
             operation_state = operation.get("state")
             if operation_state == "confirmed":
                 close_confirmed = True
@@ -1151,7 +1151,8 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
             )
             amount = str(current.get("amount", "0"))
             is_arbitrage_cancel = (
-                operation is not None and operation.get("source") == "arbitrage"
+                execution_leg is not None
+                or (operation is not None and operation.get("source") == "arbitrage")
             )
             if is_arbitrage_cancel and Decimal(amount or "0") <= 0 and execution_leg:
                 stored_leg = arbitrage_execution_store.get_leg(
