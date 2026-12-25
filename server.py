@@ -2701,6 +2701,179 @@ def request_arbitrage_chain_cancel(execution_id):
     return advance_arbitrage_cancellation()
 
 
+def request_arbitrage_chain_resume(execution_id):
+    """Persist a resume request; market profitability is checked in the monitor loop."""
+    if arbitrage_execution_store is None:
+        raise RuntimeError("Хранилище автоисполнения не инициализировано")
+    execution = arbitrage_execution_store.get_active_execution()
+    if not execution or execution.get("execution_id") != str(execution_id):
+        raise ValueError("Активная арбитражная цепочка не найдена")
+    if execution.get("state") != "paused":
+        raise ValueError("Продолжить можно только приостановленную цепочку")
+    if execution.get("stop_reason") == "user_cancel_requested":
+        raise ValueError("Отменённую пользователем цепочку нельзя продолжить")
+    leg_index = int(execution.get("current_leg", 0))
+    leg = next((
+        item for item in execution.get("legs", [])
+        if int(item.get("leg_index", -1)) == leg_index
+    ), None)
+    if (
+        leg is None
+        or leg.get("order_id")
+        or leg.get("request_id")
+        or (leg.get("facts") or {}).get("balance_cancel_order_id")
+        or leg.get("state") not in ("pending", "paused")
+    ):
+        raise ValueError("Состояние этапа не позволяет безопасно возобновить цепочку")
+    arbitrage_execution_store.set_execution_state(
+        execution["execution_id"], "resume_requested",
+        reason="user_resume_requested",
+        current_leg=leg_index,
+    )
+    return {"accepted": True, "execution_id": execution["execution_id"]}
+
+
+def advance_arbitrage_resume(order_books, arbitrage_settings):
+    """Resume only after a fresh profitable calculation of the remaining route."""
+    if arbitrage_execution_store is None:
+        return {"advanced": False, "reason": "execution_storage_unavailable"}
+    execution = arbitrage_execution_store.get_active_execution()
+    if (
+        not execution
+        or execution.get("state") != "resume_requested"
+        or execution.get("stop_reason") != "user_resume_requested"
+    ):
+        return {"advanced": False, "reason": "no_resume_request"}
+
+    leg_index = int(execution.get("current_leg", 0))
+    legs = execution.get("legs") or []
+    leg = next((
+        item for item in legs
+        if int(item.get("leg_index", -1)) == leg_index
+    ), None)
+    if (
+        leg is None or leg.get("order_id") or leg.get("request_id")
+        or (leg.get("facts") or {}).get("balance_cancel_order_id")
+        or leg.get("state") not in ("pending", "paused")
+    ):
+        arbitrage_execution_store.set_execution_state(
+            execution["execution_id"], "paused",
+            reason="resume_rejected_unresolved_external_action",
+            current_leg=leg_index,
+        )
+        return {"advanced": False, "reason": "unresolved_external_action"}
+
+    route_steps = (
+        (execution.get("route_snapshot") or {}).get("steps") or []
+    )
+    remaining_steps = route_steps[leg_index:]
+    if leg_index == 0:
+        input_currency = execution["start_currency"]
+        input_amount = Decimal(str(execution["start_amount"]))
+        cost_basis = input_amount
+    else:
+        previous_facts = dict(legs[leg_index - 1].get("facts") or {})
+        try:
+            input_currency = str(legs[leg_index - 1]["output_currency"]).upper()
+            input_amount = Decimal(str(previous_facts["actual_net_output"]))
+            cost_basis = Decimal(str(previous_facts["cost_basis_start_currency"]))
+        except (KeyError, InvalidOperation, TypeError, ValueError):
+            arbitrage_execution_store.set_execution_state(
+                execution["execution_id"], "paused",
+                reason="resume_actual_basis_unavailable",
+                current_leg=leg_index,
+            )
+            return {"advanced": False, "reason": "resume_actual_basis_unavailable"}
+
+    required_pairs = {
+        str((step.get("edge") or {}).get("pair") or "").upper()
+        for step in remaining_steps if isinstance(step, dict)
+    }
+    available_pairs = {
+        str(item.get("pair") or "").upper()
+        for item in (order_books or []) if isinstance(item, dict)
+    }
+    if not required_pairs.issubset(available_pairs):
+        return {"advanced": False, "reason": "waiting_for_fresh_orderbooks"}
+
+    fee_rate = float((arbitrage_settings or {}).get("fee", 0.1)) / 100.0
+    recalculated = recalculate_arbitrage_remaining_route(
+        remaining_steps,
+        order_books,
+        input_currency,
+        input_amount,
+        fee_rate,
+        end_currency=execution["start_currency"],
+        reference_amount=cost_basis,
+    )
+    if (
+        recalculated is None
+        or recalculated["profit"] is None
+        or recalculated["profit"] <= 0
+        or not arbitrage_route_meets_threshold({
+            "currency": execution["start_currency"],
+            "profit": recalculated["profit"],
+            "margin": recalculated["margin"],
+        }, arbitrage_settings or {})
+    ):
+        arbitrage_execution_store.finalize_execution(
+            execution["execution_id"],
+            False,
+            {
+                "completed_legs": leg_index,
+                "profit": None,
+                "profit_currency": None,
+                "reason": "resume_route_not_profitable",
+            },
+            stop_reason="resume_route_not_profitable",
+        )
+        return {"advanced": True, "reason": "resume_route_not_profitable"}
+
+    try:
+        plan = build_arbitrage_execution_plan(recalculated)
+        for offset, planned_leg in enumerate(plan["legs"], start=leg_index):
+            arbitrage_execution_store.update_pending_leg_plan(
+                execution["execution_id"],
+                offset,
+                planned_leg["requested_amount"],
+                planned_leg["requested_price"],
+                facts={
+                    "input_amount": planned_leg["input_amount"],
+                    "amount_currency": planned_leg["amount_currency"],
+                    "expected_output": planned_leg["expected_output"],
+                    "expected_gross_output": planned_leg["expected_gross_output"],
+                    "latest_calculation": planned_leg["forecast_step"],
+                    "balance_ready": False,
+                    "balance_attempt": 0,
+                    "balance_request_id": "",
+                    "balance_cancel_order_id": "",
+                },
+            )
+    except Exception as error:
+        arbitrage_execution_store.set_execution_state(
+            execution["execution_id"], "paused",
+            reason="resume_plan_update_failed",
+            current_leg=leg_index,
+            details={"error": str(error)[:500]},
+        )
+        return {"advanced": False, "reason": "resume_plan_update_failed"}
+
+    arbitrage_execution_store.set_execution_state(
+        execution["execution_id"], "preparing_balance",
+        reason="user_resumed_after_profitable_recalculation",
+        current_leg=leg_index,
+        details={
+            "recalculated_profit": recalculated["profit"],
+            "recalculated_margin": recalculated["margin"],
+        },
+    )
+    return {
+        "advanced": True,
+        "reason": "resumed_after_profitable_recalculation",
+        "remaining_route": recalculated,
+    }
+
+
 def advance_arbitrage_after_fill(order_books, arbitrage_settings):
     """Reconcile actual fills, reprice the remaining route, or finalize its result."""
     if arbitrage_execution_store is None:
