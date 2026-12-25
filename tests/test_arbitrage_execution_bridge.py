@@ -228,6 +228,7 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
 
     def test_arbitrage_cancel_does_not_depend_on_cached_open_order(self):
         bridge_store = Mock()
+        bridge_store.get_order_close_operation.return_value = None
         bridge_store.enqueue_order_cancel.return_value = {
             "created": True,
             "operation": {"state": "queued", "source": "arbitrage"},
