@@ -408,6 +408,24 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
                     }},
                 )
 
+    def test_arbitrage_balance_request_uses_durable_request_id(self):
+        bridge_store = Mock()
+        bridge_store.enqueue_order_balance.return_value = {
+            "command_id": "arb-balance-request-123",
+            "status": "queued",
+        }
+        with patch.object(server, "bridge_command_store", bridge_store):
+            result = server.request_order_balance(
+                "USDT-BYN", source="arbitrage",
+                request_id="arb-balance-request-123",
+            )
+
+        self.assertEqual(result["status"], "queued")
+        bridge_store.enqueue_order_balance.assert_called_once_with(
+            "USDT-BYN", source="arbitrage",
+            request_id="arb-balance-request-123",
+        )
+
     def test_order_cancellation_selection_uses_liquidity_and_price_priority(self):
         orders = [
             {"id": "usdt-byn-low", "pair": "USDT-BYN", "side": "SELL", "price": "3.06", "rest": "10"},
