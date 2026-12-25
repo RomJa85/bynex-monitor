@@ -3182,6 +3182,11 @@ def monitor_loop():
             arb = current_config.get("arbitrage") or {}
             arbitrage_enabled = bool(arb.get("enabled"))
             cards = current_config["cards"]
+            active_execution = (
+                arbitrage_execution_store.get_active_execution()
+                if arbitrage_execution_store is not None else None
+            )
+            execution_active = active_execution is not None
 
             configured_controllers = sum(
                 1
@@ -3189,9 +3194,19 @@ def monitor_loop():
                 for side in ("bid", "ask")
                 if str((card.get(side) or {}).get("value", "")).strip()
             )
-            pairs = sorted({card["pair"] for card in cards}) if (
-                price_monitor_enabled or arbitrage_enabled
-            ) else []
+            pair_set = {
+                card["pair"] for card in cards
+            } if (price_monitor_enabled or arbitrage_enabled) else set()
+            if active_execution:
+                route_steps = (
+                    active_execution.get("route_snapshot") or {}
+                ).get("steps") or []
+                for step in route_steps:
+                    edge = step.get("edge") if isinstance(step, dict) else None
+                    pair = str((edge or {}).get("pair") or "").upper().strip()
+                    if pair:
+                        pair_set.add(pair)
+            pairs = sorted(pair_set)
 
             update_metrics(
                 last_cycle_started_at=utc_now(),
@@ -3203,7 +3218,7 @@ def monitor_loop():
 
             # Оба серверных режима независимы: автоарбитраж может работать,
             # даже если обычный авто-мониторинг BID/ASK выключен.
-            if not price_monitor_enabled and not arbitrage_enabled:
+            if not price_monitor_enabled and not arbitrage_enabled and not execution_active:
                 update_metrics(
                     last_cycle_completed_at=utc_now(),
                     last_cycle_duration_seconds=round(time.perf_counter() - cycle_started, 3),
@@ -3387,6 +3402,48 @@ def monitor_loop():
                             round(best["margin"], 4), "%"
                         )
 
+                if (
+                    best and arb.get("auto_execution_enabled")
+                    and not execution_active
+                ):
+                    try:
+                        created = persist_arbitrage_execution_plan(
+                            best, current_config
+                        )
+                        print(
+                            "ARBITRAGE AUTO: создана цепочка {}.".format(
+                                created["execution_id"]
+                            )
+                        )
+                    except (ValueError, RuntimeError, sqlite3.Error) as start_error:
+                        print(
+                            "ARBITRAGE AUTO: запуск цепочки отклонён ({}).".format(
+                                type(start_error).__name__
+                            )
+                        )
+
+            # An active chain continues even when the auto-execution toggle is
+            # switched off; that toggle gates only the creation of new chains.
+            try:
+                active_execution = (
+                    arbitrage_execution_store.get_active_execution()
+                    if arbitrage_execution_store is not None else None
+                )
+                if active_execution:
+                    execution_state = active_execution.get("state")
+                    if execution_state == "preparing_balance":
+                        advance_arbitrage_balance_preparation()
+                    elif execution_state == "placing_order":
+                        advance_arbitrage_placement()
+                    elif execution_state in ("order_open", "reconciling"):
+                        advance_arbitrage_after_fill(order_books, arb)
+            except Exception as execution_error:
+                print(
+                    "ARBITRAGE AUTO: ошибка контроллера ({}) — цепочка не повторяет ордер.".format(
+                        type(execution_error).__name__
+                    )
+                )
+
             with lock:
                 monitor_metrics["cycles"] += 1
                 monitor_metrics["last_cycle_completed_at"] = utc_now()
@@ -3421,11 +3478,16 @@ def monitor_loop():
                 type(error).__name__
             ))
 
+        active_execution = (
+            arbitrage_execution_store.get_active_execution()
+            if arbitrage_execution_store is not None else None
+        )
         with lock:
             interval = int(config.get("interval", 2)) if config else 2
             active = bool(config and (
                 config.get("auto_enabled") or
                 (config.get("arbitrage") or {}).get("enabled")
+                or active_execution is not None
             ))
         wake_event.wait(interval if active else 1)
 
