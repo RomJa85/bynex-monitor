@@ -627,6 +627,13 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
                     "UPDATE arbitrage_execution_transactions SET received_at = ? WHERE execution_id = ? AND leg_index = 0",
                     (old_time, execution["execution_id"]),
                 )
+        current_leg = store.get_leg(execution["execution_id"], 0)
+        store.set_leg_state(
+            execution["execution_id"], 0, current_leg["state"],
+            facts={
+                "last_transactions_poll_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
         store.set_execution_state(
             execution["execution_id"], "order_open", current_leg=0
         )
