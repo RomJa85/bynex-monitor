@@ -94,6 +94,7 @@ class ArbitrageExecutionStoreTests(unittest.TestCase):
             "profit_currency": "USDT",
             "fees": [{"amount": "0.01", "currency": "BYN"}],
         }
+        self.store.set_leg_state(self.execution_id, 0, "filled")
         finalized = self.store.finalize_execution(
             self.execution_id, True, result
         )
@@ -103,6 +104,22 @@ class ArbitrageExecutionStoreTests(unittest.TestCase):
         self.assertEqual(len(history), 1)
         self.assertEqual(history[0]["result_status"], "Успех")
         self.assertEqual(history[0]["actual_result"]["profit"], "1.10")
+
+    def test_success_cannot_be_recorded_before_all_legs_are_filled(self):
+        result = {
+            "spent_start_amount": "100",
+            "final_start_currency_amount": "101",
+            "profit": "1",
+            "profit_currency": "USDT",
+        }
+        with self.assertRaises(ValueError):
+            self.store.finalize_execution(self.execution_id, True, result)
+
+    def test_failed_execution_cannot_contain_calculated_profit(self):
+        with self.assertRaises(ValueError):
+            self.store.finalize_execution(
+                self.execution_id, False, {"profit": "0.5"}
+            )
 
     def test_failed_execution_can_store_realized_facts_without_revaluation(self):
         result = {
