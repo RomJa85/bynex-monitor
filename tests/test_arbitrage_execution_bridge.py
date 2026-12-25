@@ -603,6 +603,7 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         store.attach_placement_result(
             execution["execution_id"], 0,
             "arb-timeout-order-request-123", "5852669240",
+            command_state="completed",
         )
         if partial_amount is not None:
             store.record_transactions(execution["execution_id"], 0, [{
