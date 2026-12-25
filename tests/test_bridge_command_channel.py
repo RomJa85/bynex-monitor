@@ -34,6 +34,22 @@ class BridgeCommandChannelTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.enqueue("diagnostics.ping", {"unexpected": True})
 
+    def test_arbitrage_balance_check_uses_stable_command_id(self):
+        first = self.store.enqueue_order_balance(
+            "USDT-BYN", source="arbitrage",
+            request_id="arb-balance-check-request-123",
+        )
+        second = self.store.enqueue_order_balance(
+            "USDT-BYN", source="arbitrage",
+            request_id="arb-balance-check-request-123",
+        )
+
+        self.assertEqual(first["command_type"], "orders.balance")
+        self.assertEqual(first["params"], {
+            "pair": "USDT-BYN", "source": "arbitrage",
+        })
+        self.assertEqual(first["command_id"], second["command_id"])
+
     def test_order_cancel_is_deduplicated_by_exchange_and_order_id(self):
         first = self.store.enqueue_order_cancel("Bynex", "5852669117", "manual")
         second = self.store.enqueue_order_cancel("Bynex", "5852669117", "monitor_event")
