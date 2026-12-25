@@ -29,7 +29,7 @@ from admin_settings import (
 from collections import defaultdict, deque
 from contextlib import closing
 from datetime import datetime, timezone, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_UP
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse, parse_qs
@@ -2138,6 +2138,82 @@ def find_arbitrage(edges, start_currency, start_amount, min_margin):
                 })
     routes.sort(key=lambda route: route["margin"], reverse=True)
     return routes
+
+
+def build_arbitrage_execution_plan(route):
+    """Convert a calculated route into conservative, exchange-valid limit orders."""
+    if not isinstance(route, dict) or not isinstance(route.get("steps"), list):
+        raise ValueError("Некорректный арбитражный маршрут")
+    currency = str(route.get("currency") or "").upper().strip()
+    try:
+        start_amount = Decimal(str(route.get("amount")))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError("Некорректная стартовая сумма маршрута") from None
+    if not currency or not start_amount.is_finite() or start_amount <= 0:
+        raise ValueError("Некорректные стартовая валюта или сумма")
+
+    planned_legs = []
+    for index, step in enumerate(route["steps"]):
+        if not isinstance(step, dict) or not isinstance(step.get("edge"), dict):
+            raise ValueError("В маршруте отсутствует описание этапа")
+        edge = step["edge"]
+        pair = str(edge.get("pair") or "").upper().strip()
+        side = str(edge.get("side") or "").lower().strip()
+        input_currency = str(edge.get("from") or "").upper().strip()
+        output_currency = str(edge.get("to") or "").upper().strip()
+        if side not in ("buy", "sell") or not pair or not input_currency or not output_currency:
+            raise ValueError("Некорректное направление этапа")
+        levels = step.get("levels_used")
+        if not isinstance(levels, list) or not levels:
+            raise ValueError("Для этапа отсутствуют использованные уровни стакана")
+        try:
+            level_prices = [Decimal(str(level["price"])) for level in levels]
+            input_amount = Decimal(str(step["in"]))
+        except (KeyError, InvalidOperation, TypeError, ValueError):
+            raise ValueError("Некорректные цены или объём этапа") from None
+        if (
+            input_amount <= 0
+            or any(not price.is_finite() or price <= 0 for price in level_prices)
+        ):
+            raise ValueError("Цена и объём этапа должны быть положительными")
+        rules = pair_rules(pair)
+        decimals = int(rules["price_decimals"])
+        quantum = Decimal("1").scaleb(-decimals)
+        worst_price = (
+            max(level_prices) if side == "buy" else min(level_prices)
+        )
+        rounding = ROUND_DOWN if side == "buy" else ROUND_UP
+        limit_price = worst_price.quantize(quantum, rounding=rounding)
+        price_text = format(limit_price, "f")
+        normalized = normalize_order_request(
+            pair, side.upper(), price_text, str(input_amount),
+            source="server_trigger", taker_fee=DEFAULT_TAKER_FEE,
+        )
+        planned_legs.append({
+            "leg_index": index,
+            "pair": pair,
+            "side": side.upper(),
+            "input_currency": input_currency,
+            "output_currency": output_currency,
+            "input_amount": str(input_amount),
+            "requested_amount": normalized["base_amount"],
+            "requested_price": price_text,
+            "amount_currency": normalized["amount_currency"],
+            "expected_output": str(step.get("out")),
+            "expected_gross_output": str(step.get("gross_output")),
+            "forecast_step": step,
+        })
+
+    if len(planned_legs) != 3:
+        raise ValueError("Арбитражная цепочка должна содержать ровно три этапа")
+    if planned_legs[-1]["output_currency"] != currency:
+        raise ValueError("Последний этап маршрута не возвращает стартовую валюту")
+    return {
+        "start_currency": currency,
+        "start_amount": str(start_amount),
+        "forecast": dict(route),
+        "legs": planned_legs,
+    }
 
 
 def recalculate_arbitrage_remaining_route(remaining_steps, order_books,
