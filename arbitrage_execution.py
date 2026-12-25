@@ -24,8 +24,8 @@ ALLOWED_STATES = ACTIVE_STATES | TERMINAL_STATES
 
 LEG_STATES = {
     "pending", "placement_intent", "placement_queued", "order_open",
-    "partially_filled", "filled", "cancel_requested", "cancelled",
-    "paused", "failed",
+    "partially_filled", "filled", "partially_filled_cancelled",
+    "cancel_requested", "cancelled", "paused", "failed",
 }
 
 
@@ -543,7 +543,7 @@ class ArbitrageExecutionStore:
             connection.execute("""
                 UPDATE arbitrage_execution_legs
                 SET last_checked_at = ?, state = CASE
-                    WHEN state IN ('cancel_requested', 'cancelled', 'paused', 'failed')
+                    WHEN state IN ('cancel_requested', 'partially_filled_cancelled', 'cancelled', 'paused', 'failed')
                         THEN state
                     WHEN ? = 1 THEN 'filled'
                     WHEN ? = 1 THEN 'partially_filled'
@@ -631,7 +631,10 @@ class ArbitrageExecutionStore:
                 SELECT state FROM arbitrage_execution_legs
                 WHERE execution_id = ? ORDER BY leg_index
             """, (execution_id,)).fetchall()
-            if succeeded and (not legs or any(leg["state"] != "filled" for leg in legs)):
+            if succeeded and (not legs or any(
+                leg["state"] not in ("filled", "partially_filled_cancelled")
+                for leg in legs
+            )):
                 raise ValueError("Успех возможен только после подтверждения всех этапов")
             connection.execute("""
                 UPDATE arbitrage_executions
