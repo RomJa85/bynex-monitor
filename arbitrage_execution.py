@@ -293,6 +293,44 @@ class ArbitrageExecutionStore:
             connection.commit()
         return self.get_execution(execution_id)
 
+    def set_leg_state(self, execution_id, leg_index, new_state, facts=None):
+        if new_state not in LEG_STATES:
+            raise ValueError("Неизвестное состояние этапа")
+        with closing(self._connect()) as connection:
+            row = connection.execute("""
+                SELECT state, facts_json FROM arbitrage_execution_legs
+                WHERE execution_id = ? AND leg_index = ?
+            """, (execution_id, int(leg_index))).fetchone()
+            if row is None:
+                raise ValueError("Этап не найден")
+            old_state = row["state"]
+            if old_state in ("filled", "cancelled", "failed") and new_state != old_state:
+                raise ValueError("Нельзя изменить завершённый этап")
+            merged_facts = _decode(row["facts_json"], {})
+            if facts:
+                if not isinstance(facts, dict):
+                    raise ValueError("Факты этапа должны быть объектом")
+                merged_facts.update(facts)
+            connection.execute("""
+                UPDATE arbitrage_execution_legs
+                SET state = ?, facts_json = ?, last_checked_at = ?
+                WHERE execution_id = ? AND leg_index = ?
+            """, (
+                new_state, _json(merged_facts), utc_now(),
+                execution_id, int(leg_index),
+            ))
+            self._event(
+                connection, execution_id, "leg_state_changed",
+                old_state=old_state, new_state=new_state,
+                leg_index=int(leg_index), details=facts or {},
+            )
+            connection.execute(
+                "UPDATE arbitrage_executions SET updated_at = ? WHERE execution_id = ?",
+                (utc_now(), execution_id),
+            )
+            connection.commit()
+        return self.get_leg(execution_id, int(leg_index))
+
     def record_placement_intent(self, execution_id, leg_index, request_id,
                                 requested_amount, requested_price):
         request_id = str(request_id or "").strip()
