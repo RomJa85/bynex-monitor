@@ -636,11 +636,11 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
                  "open": {
                      "Bynex:1001": {
                          "id": "1001", "pair": "USDT-BYN",
-                         "side": "SELL", "price": "3.07", "rest": "20",
+                         "side": "Продажа", "order_type": "sellLimitOrder", "price": "3.07", "rest": "20",
                      },
                      "Bynex:1002": {
                          "id": "1002", "pair": "USDT-BYN",
-                         "side": "SELL", "price": "3.06", "rest": "20",
+                         "side": "Продажа", "order_type": "sellLimitOrder", "price": "3.06", "rest": "20",
                      },
                  },
              }, clear=False):
@@ -676,9 +676,9 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         orders = [
             {"id": "1004", "pair": "USDT-BYN", "side": "SELL", "price": "3.06", "rest": "10"},
             {"id": "1003", "pair": "USDT-BYN", "side": "SELL", "price": "3.07", "rest": "10"},
-            {"id": "1002", "pair": "USDT-USD", "side": "SELL", "price": "1.01", "rest": "30"},
-            {"id": "1001", "pair": "SOL-USDT", "side": "BUY", "price": "100", "rest": "1"},
-            {"id": "1005", "pair": "LTC-BYN", "side": "SELL", "price": "300", "rest": "5"},
+            {"id": "1002", "pair": "USDT-USD", "side": "Продажа", "order_type": "sellLimitOrder", "price": "1.01", "rest": "30"},
+            {"id": "1001", "pair": "SOL-USDT", "side": "Покупка", "order_type": "buyLimitOrder", "price": "100", "rest": "1"},
+            {"id": "1005", "pair": "LTC-BYN", "side": "Продажа", "order_type": "sellLimitOrder", "price": "300", "rest": "5"},
         ]
 
         selected = server.select_arbitrage_orders_to_cancel(
