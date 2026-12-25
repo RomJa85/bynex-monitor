@@ -395,6 +395,19 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
                     {"arbitrage": {"auto_execution_enabled": False}},
                 )
 
+    def test_persist_arbitrage_execution_plan_enforces_profit_thresholds(self):
+        with patch.object(server, "arbitrage_execution_store", self.store):
+            with self.assertRaisesRegex(ValueError, "условия автоисполнения"):
+                server.persist_arbitrage_execution_plan(
+                    self.make_persistable_route(),
+                    {"arbitrage": {
+                        "auto_execution_enabled": True,
+                        "min_margin": 0.3,
+                        "min_profit_by_currency": {"USDT": 2},
+                        "threshold_logic": "and",
+                    }},
+                )
+
     def test_execution_plan_uses_worst_consumed_level_for_limit_prices(self):
         route = {
             "currency": "USDT",
