@@ -2814,6 +2814,13 @@ def advance_arbitrage_inactivity_timeout():
                     current_leg=leg_index,
                 )
                 return {"advanced": True, "reason": "order_filled_before_cancel"}
+            arbitrage_execution_store.set_leg_state(
+                execution["execution_id"], leg_index, "paused",
+                facts={
+                    "cancel_error": "cancel_command_rejected",
+                    "cancel_rejected_at": utc_now(),
+                },
+            )
             arbitrage_execution_store.set_execution_state(
                 execution["execution_id"], "paused",
                 reason="remainder_cancel_rejected",
