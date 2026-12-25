@@ -586,7 +586,7 @@ class ArbitrageExecutionStore:
         """Return durable fill totals and the timestamp of the newest actual fill."""
         with closing(self._connect()) as connection:
             leg = connection.execute("""
-                SELECT requested_amount, placed_at, state
+                SELECT requested_amount, placed_at, state, facts_json
                 FROM arbitrage_execution_legs
                 WHERE execution_id = ? AND leg_index = ?
             """, (execution_id, int(leg_index))).fetchone()
@@ -603,6 +603,7 @@ class ArbitrageExecutionStore:
             (Decimal(str(row["amount"])) for row in totals), Decimal("0")
         )
         requested_amount = Decimal(str(leg["requested_amount"] or "0"))
+        leg_facts = _decode(leg["facts_json"], {})
         last_transaction_at = (
             totals[0]["received_at"] if totals else None
         )
@@ -616,6 +617,7 @@ class ArbitrageExecutionStore:
             "has_fills": filled_amount > 0,
             "fully_filled": requested_amount > 0 and filled_amount >= requested_amount,
             "last_transaction_at": last_transaction_at,
+            "last_transactions_poll_at": leg_facts.get("last_transactions_poll_at"),
             "activity_reference_at": last_transaction_at or leg["placed_at"],
         }
 
