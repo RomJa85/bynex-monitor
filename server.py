@@ -2750,6 +2750,25 @@ def advance_arbitrage_inactivity_timeout():
 
     stop_reason = execution.get("stop_reason")
     if execution.get("state") == "cancelling_remainder" and stop_reason == "no_new_transactions_timeout":
+        # Recover a crash after the confirmed cancel and durable leg-state write,
+        # but before the parent execution was advanced.
+        if leg.get("state") in ("cancelled", "filled", "partially_filled_cancelled"):
+            progress = arbitrage_execution_store.get_leg_fill_progress(
+                execution["execution_id"], leg_index
+            )
+            if leg.get("state") == "cancelled" and Decimal(progress["filled_amount"]) <= 0:
+                arbitrage_execution_store.finalize_execution(
+                    execution["execution_id"], False, {},
+                    stop_reason="order_cancelled_without_fills",
+                )
+                return {"advanced": True, "reason": "order_cancelled_without_fills"}
+            arbitrage_execution_store.set_execution_state(
+                execution["execution_id"], "reconciling",
+                reason="remainder_cancelled",
+                current_leg=leg_index,
+            )
+            return {"advanced": True, "reason": "remainder_cancelled"}
+
         order_id = str(leg.get("order_id") or "").strip()
         if not order_id:
             arbitrage_execution_store.set_execution_state(
