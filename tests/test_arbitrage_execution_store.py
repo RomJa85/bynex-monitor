@@ -67,6 +67,19 @@ class ArbitrageExecutionStoreTests(unittest.TestCase):
         self.assertEqual(active["legs"][0]["state"], "placement_intent")
         self.assertEqual(active["legs"][0]["request_id"], "request-id-1234567890")
 
+    def test_leg_can_be_found_by_exchange_order_id(self):
+        self.store.record_placement_intent(
+            self.execution_id, 0, "request-id-1234567890", "100", "3.00"
+        )
+        self.store.attach_placement_result(
+            self.execution_id, 0, "command-1", "5852669117"
+        )
+        self.assertEqual(
+            self.store.find_leg_by_order_id("5852669117"),
+            {"execution_id": self.execution_id, "leg_index": 0},
+        )
+        self.assertIsNone(self.store.find_leg_by_order_id("missing"))
+
     def test_transaction_insert_is_idempotent(self):
         self.store.record_placement_intent(
             self.execution_id, 0, "request-id-1234567890", "100", "3.00"
