@@ -2988,7 +2988,7 @@ def advance_arbitrage_inactivity_timeout():
             poll_interval_ms = int(admin_settings.get("server", {}).get(
                 "arbitrage_transaction_poll_interval_ms", 500
             ))
-        poll_stale_after = max(2.0, min(5000, max(100, poll_interval_ms)) / 1000.0 * 3)
+        poll_stale_after = max(1.5, min(5000, max(100, poll_interval_ms)) / 1000.0 * 0.75)
         poll_age = (datetime.now(timezone.utc) - last_poll_time).total_seconds()
     except (TypeError, ValueError, OverflowError):
         return {"advanced": False, "reason": "invalid_transaction_poll_timestamp"}
