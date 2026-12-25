@@ -4088,9 +4088,9 @@ function renderArbitrageExecutionDetail(item) {
     actualSummary.lastChild.textContent = "Фактический итог";
     if (actual.profit !== null && actual.profit !== undefined) {
         actualSummary.append(
-            historyDetailLine("Потрачено", (actual.spent_start_amount || "—") + " " + item.start_currency),
-            historyDetailLine("Получено", (actual.final_start_currency_amount || "—") + " " + item.start_currency),
-            historyDetailLine("Прибыль / убыток", (actual.profit || "—") + " " + (actual.profit_currency || item.start_currency))
+            historyDetailLine("Потрачено", (actual.spent_start_amount ?? "—") + " " + item.start_currency),
+            historyDetailLine("Получено", (actual.final_start_currency_amount ?? "—") + " " + item.start_currency),
+            historyDetailLine("Прибыль / убыток", (actual.profit ?? "—") + " " + (actual.profit_currency || item.start_currency))
         );
     } else {
         actualSummary.append(historyDetailLine(
