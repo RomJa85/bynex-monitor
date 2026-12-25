@@ -124,7 +124,7 @@ def validate_command(command_type, params):
         raise ValueError("Unsupported exchange")
     if not order_id or len(order_id) > 80 or not order_id.isdigit():
         raise ValueError("Invalid order_id")
-    if source not in ("manual", "monitor_event"):
+    if source not in ("manual", "monitor_event", "arbitrage"):
         raise ValueError("Invalid close source")
     return {
         "exchange_name": exchange_name,
