@@ -4123,7 +4123,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             )
             or (
                 origin in ("http://127.0.0.1:8000", "http://localhost:8000")
-                and path == "/api/arbitrage/cancel"
+                and path in ("/api/arbitrage/cancel", "/api/arbitrage/resume")
             )
             or wallet_origin_allowed(origin, path)
             or (
@@ -4172,6 +4172,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             "/api/orders/placement-status",
             "/api/arbitrage/history",
             "/api/arbitrage/cancel",
+            "/api/arbitrage/resume",
             "/api/arbitrage/history/export",
             "/api/arbitrage/calculate",
             "/api/diagnostics/events",
@@ -5268,6 +5269,42 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 self.send_json(200, get_active_arbitrage_order_polling_state())
             except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
                 self.send_json(400, {"error": str(error)})
+            return
+
+        if parsed.path == "/api/arbitrage/resume":
+            origin = self.headers.get("Origin")
+            host = self.headers.get("Host", "")
+            same_host_origin = False
+            if origin:
+                try:
+                    parsed_origin = urlparse(origin)
+                    same_host_origin = (
+                        parsed_origin.scheme in ("http", "https")
+                        and parsed_origin.netloc == host
+                    )
+                except ValueError:
+                    same_host_origin = False
+            if origin not in (
+                GITHUB_ORIGIN, "http://127.0.0.1:8000", "http://localhost:8000"
+            ) and not same_host_origin:
+                self.send_json(403, {"error": "Origin not allowed"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 4096:
+                    raise ValueError("Некорректный размер запроса")
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("Ожидался JSON-объект")
+                execution_id = str(payload.get("execution_id") or "").strip()
+                if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", execution_id):
+                    raise ValueError("Некорректный идентификатор цепочки")
+                result = request_arbitrage_chain_resume(execution_id)
+                self.send_json(200, result)
+            except ValueError as error:
+                self.send_json(400, {"error": str(error)})
+            except (RuntimeError, sqlite3.Error) as error:
+                self.send_json(503, {"error": str(error)})
             return
 
         if parsed.path == "/api/arbitrage/cancel":
