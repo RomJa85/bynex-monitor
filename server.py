@@ -2775,6 +2775,17 @@ class BynexHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/arbitrage/history":
             params = parse_qs(parsed.query)
             try:
+                execution_id = params.get("execution_id", [None])[0]
+                if execution_id is not None:
+                    item = (
+                        arbitrage_execution_store.get_execution(execution_id)
+                        if arbitrage_execution_store is not None else None
+                    )
+                    if item is None:
+                        self.send_json(404, {"error": "Исполнение не найдено"})
+                    else:
+                        self.send_json(200, item)
+                    return
                 record_id = params.get("id", [None])[0]
                 if record_id is not None:
                     try:
