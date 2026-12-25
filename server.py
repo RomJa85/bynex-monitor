@@ -2418,8 +2418,8 @@ def advance_arbitrage_after_fill(order_books, arbitrage_settings):
         return {"advanced": False, "reason": "current_leg_not_terminal"}
 
     facts = dict(leg.get("facts") or {})
-    if facts.get("actual_flow_reconciled") is True:
-        return {"advanced": False, "reason": "actual_flow_already_reconciled"}
+    # Recompute idempotently until the next-leg plan or terminal result is
+    # committed; this recovers a restart between flow facts and state advance.
 
     try:
         flow = arbitrage_execution_store.get_leg_actual_output(
