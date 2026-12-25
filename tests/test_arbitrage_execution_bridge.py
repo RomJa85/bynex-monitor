@@ -54,6 +54,31 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.assertEqual(execution["legs"][0]["request_id"], self.request_id)
         self.assertIsNone(execution["legs"][0]["order_id"])
 
+    def test_active_execution_transactions_are_processed_without_cancel_queue(self):
+        self.store.attach_placement_result(
+            self.execution_id, 0, self.request_id,
+            order_id="5852669117", command_state="completed",
+        )
+        transactions = [{
+            "id": "tx-1", "amount": "10", "price": "3.00",
+            "fee": "0.01", "feeCurrency": "BYN",
+        }]
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "bridge_command_store", None), \
+             patch.dict(server.orders_state, {
+                 "pending": {}, "open": {}, "closed": [],
+             }, clear=False):
+            result = server.process_order_transactions(
+                "5852669117", transactions
+            )
+        self.assertIsNotNone(result)
+        self.assertEqual(result["id"], "5852669117")
+        execution = self.store.get_execution(self.execution_id)
+        self.assertEqual(len(execution["legs"][0]["transactions"]), 1)
+        self.assertEqual(
+            execution["legs"][0]["transactions"][0]["transaction_id"], "tx-1"
+        )
+
     def test_rejected_bridge_result_pauses_execution(self):
         with patch.object(server, "arbitrage_execution_store", self.store):
             server.reconcile_arbitrage_placement_result(
