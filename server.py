@@ -3018,9 +3018,22 @@ def advance_arbitrage_after_fill(order_books, arbitrage_settings):
     start_currency = str(execution["start_currency"]).upper()
     if leg_index == len(legs) - 1:
         profit = net_output - cost_basis
+        try:
+            first_leg_input_spent = Decimal(str(
+                (legs[0].get("facts") or {}).get("actual_input_spent", cost_basis)
+            ))
+            unspent_start_amount = max(
+                Decimal("0"),
+                Decimal(str(execution["start_amount"])) - first_leg_input_spent,
+            )
+        except (InvalidOperation, TypeError, ValueError):
+            unspent_start_amount = Decimal("0")
+        ending_start_balance = unspent_start_amount + net_output
         actual_result = {
             "spent_start_amount": str(cost_basis),
             "final_start_currency_amount": str(net_output),
+            "unspent_start_currency_amount": str(unspent_start_amount),
+            "ending_start_currency_balance": str(ending_start_balance),
             "profit": str(profit),
             "profit_currency": start_currency,
             "fees": {
