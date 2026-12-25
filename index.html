@@ -4126,7 +4126,7 @@ function renderArbitrageExecutionDetail(item) {
             historyDetailLine("Расчётная лимитная цена", forecastPrice),
             historyDetailLine("Лимитная цена размещения", placedPrice),
             historyDetailLine("Запрошено / исполнено", (leg.requested_amount || "—") +
-                " / " + (filledAmount > 0 ? filledAmount.toPrecision(10).replace(/\.?0+$/, "") : "0")),
+                " / " + (filledAmount > 0 ? filledAmount.toFixed(10) : "0")),
             historyDetailLine("Средняя фактическая цена", averagePrice === null ? "—" : averagePrice.toPrecision(10)),
             historyDetailLine("Фактически потрачено", facts.actual_input_spent || "—"),
             historyDetailLine("Получено после комиссий", facts.actual_net_output || "—")
