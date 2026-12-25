@@ -650,6 +650,57 @@ class ArbitrageExecutionStore:
             **dict(row), "raw": _decode(row["raw_json"], {}),
         } for row in rows]
 
+    def get_leg_actual_output(self, execution_id, leg_index):
+        """Calculate received output only from persisted exchange transactions and fees."""
+        leg = self.get_leg(execution_id, int(leg_index))
+        if leg is None:
+            raise ValueError("Этап не найден")
+        transactions = self.get_leg_transactions(execution_id, int(leg_index))
+        input_currency = str(leg["input_currency"]).upper()
+        output_currency = str(leg["output_currency"]).upper()
+        side = str(leg["side"]).upper()
+        gross_output = Decimal("0")
+        net_output = Decimal("0")
+        fees = {}
+
+        for transaction in transactions:
+            try:
+                amount = Decimal(str(transaction["amount"]))
+                price = Decimal(str(transaction["price"]))
+                fee = Decimal(str(
+                    transaction["fee"] if transaction["fee"] is not None else "0"
+                ))
+            except (InvalidOperation, TypeError, ValueError):
+                raise ValueError("Некорректные факты фактической транзакции") from None
+            if (
+                not amount.is_finite() or amount <= 0
+                or not price.is_finite() or price <= 0
+                or not fee.is_finite() or fee < 0
+            ):
+                raise ValueError("Некорректные сумма, цена или комиссия транзакции")
+
+            fee_currency = str(transaction["fee_currency"] or "").upper().strip()
+            if fee > 0 and not fee_currency:
+                raise ValueError("Для фактической комиссии не указана валюта")
+
+            gross = amount * price if side == "SELL" else amount
+            net = gross - fee if fee_currency == output_currency else gross
+            if net < 0:
+                raise ValueError("Комиссия превышает полученный объём")
+            gross_output += gross
+            net_output += net
+            if fee > 0:
+                fees[fee_currency] = fees.get(fee_currency, Decimal("0")) + fee
+
+        return {
+            "input_currency": input_currency,
+            "output_currency": output_currency,
+            "gross_output": str(gross_output),
+            "net_output": str(net_output),
+            "fees": {currency: str(amount) for currency, amount in fees.items()},
+            "transaction_count": len(transactions),
+        }
+
     def get_leg(self, execution_id, leg_index):
         with closing(self._connect()) as connection:
             row = connection.execute("""
