@@ -3131,7 +3131,15 @@ def advance_arbitrage_after_fill(order_books, arbitrage_settings):
             start_currency, Decimal("0")
         )
         ending_start_balance = unspent_start_amount + net_output
+        has_intermediate_residuals = any(
+            currency != start_currency and amount > 0
+            for currency, amount in residual_assets.items()
+        )
         actual_result = {
+            "profit_scope": (
+                "completed_portion_only"
+                if has_intermediate_residuals else "full_start_currency_cycle"
+            ),
             "spent_start_amount": str(cost_basis),
             "final_start_currency_amount": str(net_output),
             "unspent_start_currency_amount": str(unspent_start_amount),
