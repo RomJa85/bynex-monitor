@@ -2544,10 +2544,12 @@ def advance_arbitrage_cancellation():
     if request_id:
         command = bridge_command_store.get(request_id)
         if command is None:
-            finalize_arbitrage_user_cancelled(
-                execution["execution_id"], leg_index
+            arbitrage_execution_store.set_execution_state(
+                execution["execution_id"], "paused",
+                reason="user_cancel_waiting_unknown_placement",
+                current_leg=leg_index,
             )
-            return {"advanced": True, "reason": "chain_cancelled_before_placement"}
+            return {"advanced": False, "reason": "placement_state_unknown"}
         status = command.get("status")
         if status in ("queued", "sent", "received", "running"):
             return {"advanced": False, "reason": "waiting_for_inflight_placement"}
@@ -3747,10 +3749,8 @@ def reconcile_arbitrage_placement_result(command_id, status, result=None, error=
 
     uncertain = (
         outcome == "uncertain"
-        or (
-            status != "failed"
-            and outcome not in ("rejected", "confirmed")
-        )
+        or outcome not in ("rejected", "confirmed")
+        or (status != "succeeded" and outcome == "confirmed")
     )
     arbitrage_execution_store.attach_placement_result(
         execution_id, leg_index, command_id,
