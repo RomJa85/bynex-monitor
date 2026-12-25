@@ -398,8 +398,10 @@ class ArbitrageExecutionStore:
                 raise ValueError("Этап не найден")
             if row["order_id"] and order_id and str(row["order_id"]) != str(order_id):
                 raise ValueError("Для этапа уже привязан другой BYNEX order ID")
-            state = "placement_queued" if command_state == "queued" else (
-                "paused" if command_state in ("uncertain", "rejected") else "placement_queued"
+            state = (
+                "order_open" if command_state == "completed" and order_id
+                else "placement_queued" if command_state in ("queued", "running")
+                else "paused"
             )
             connection.execute("""
                 UPDATE arbitrage_execution_legs
