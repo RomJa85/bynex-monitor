@@ -3310,17 +3310,33 @@ def advance_arbitrage_placement():
         leg = arbitrage_execution_store.get_leg(
             execution["execution_id"], leg_index
         )
+        facts = dict(leg.get("facts") or {})
 
     command = bridge_command_store.get(request_id)
     if command is None:
+        if facts.get("placement_enqueue_attempted") is True:
+            arbitrage_execution_store.set_execution_state(
+                execution["execution_id"], "paused",
+                reason="placement_command_missing_after_enqueue_attempt",
+                current_leg=leg_index,
+                details={"request_id": request_id},
+            )
+            return {"advanced": False, "reason": "placement_state_unknown"}
+        arbitrage_execution_store.set_leg_state(
+            execution["execution_id"], leg_index, leg["state"],
+            facts={
+                "placement_enqueue_attempted": True,
+                "placement_enqueue_attempted_at": utc_now(),
+            },
+        )
         try:
             queued = request_order_placement(
                 leg["pair"], leg["side"], leg["requested_price"],
                 facts["input_amount"], request_id, source="server_trigger",
             )
         except Exception as error:
-            # The stable request ID is already durable. On the next pass we
-            # query Bridge first and only enqueue if no command was persisted.
+            # A missing Bridge record after this durable marker is ambiguous;
+            # the next pass pauses instead of sending the placement again.
             return {
                 "advanced": False,
                 "reason": "placement_enqueue_pending_reconciliation",
