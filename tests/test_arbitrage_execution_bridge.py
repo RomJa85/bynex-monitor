@@ -341,6 +341,57 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.assertEqual(execution["state"], "failed")
         self.assertEqual(execution["stop_reason"], "order_cancelled_without_fills")
 
+    def make_persistable_route(self):
+        return {
+            "currency": "USDT", "amount": 11, "profit": 1, "margin": 9,
+            "steps": [
+                {
+                    "edge": {"from": "USDT", "to": "BYN", "pair": "USDT-BYN", "side": "sell"},
+                    "in": 11, "out": 33.49, "gross_output": 33.49,
+                    "levels_used": [{"price": 3.04, "input_amount": 11, "gross_output": 33.44}],
+                },
+                {
+                    "edge": {"from": "BYN", "to": "LTC", "pair": "LTC-BYN", "side": "buy"},
+                    "in": 33.49, "out": 0.1075, "gross_output": 0.1076,
+                    "levels_used": [{"price": 311, "input_amount": 33.49, "gross_output": 0.1076}],
+                },
+                {
+                    "edge": {"from": "LTC", "to": "USDT", "pair": "LTC-USDT", "side": "sell"},
+                    "in": 0.1076, "out": 10.6, "gross_output": 10.7,
+                    "levels_used": [{"price": 99, "input_amount": 0.1076, "gross_output": 10.6524}],
+                },
+            ],
+        }
+
+    def test_persist_arbitrage_execution_plan_creates_three_durable_legs(self):
+        with patch.object(server, "arbitrage_execution_store", self.store):
+            execution = server.persist_arbitrage_execution_plan(
+                self.make_persistable_route(),
+                {"arbitrage": {"auto_execution_enabled": True}, "revision": 12},
+            )
+
+        self.assertEqual(execution["state"], "preparing_balance")
+        self.assertEqual(execution["current_leg"], 0)
+        self.assertEqual(execution["start_currency"], "USDT")
+        self.assertEqual(len(execution["legs"]), 3)
+        self.assertEqual(execution["legs"][0]["requested_price"], "3.04")
+        self.assertEqual(execution["legs"][1]["side"], "BUY")
+        self.assertEqual(
+            execution["legs"][1]["facts"]["amount_currency"], "BYN"
+        )
+        self.assertEqual(
+            execution["forecast"]["steps"][0]["price"],
+            self.make_persistable_route()["steps"][0].get("price"),
+        )
+
+    def test_persist_arbitrage_execution_plan_requires_explicit_enable(self):
+        with patch.object(server, "arbitrage_execution_store", self.store):
+            with self.assertRaisesRegex(ValueError, "выключено"):
+                server.persist_arbitrage_execution_plan(
+                    self.make_persistable_route(),
+                    {"arbitrage": {"auto_execution_enabled": False}},
+                )
+
     def test_execution_plan_uses_worst_consumed_level_for_limit_prices(self):
         route = {
             "currency": "USDT",
