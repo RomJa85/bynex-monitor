@@ -874,6 +874,115 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
 
         self.assertIsNone(route)
 
+    def test_user_cancel_stops_chain_and_requests_active_order_cancel(self):
+        self.store.attach_placement_result(
+            self.execution_id, 0, self.request_id,
+            order_id="5852669230", command_state="completed",
+        )
+        self.store.set_execution_state(
+            self.execution_id, "order_open", current_leg=0
+        )
+        bridge_store = Mock()
+        bridge_store.get_order_close_operation.return_value = None
+        bridge_store.enqueue_order_cancel.return_value = {
+            "created": True, "operation": {"state": "queued"},
+        }
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "bridge_command_store", bridge_store):
+            result = server.request_arbitrage_chain_cancel(self.execution_id)
+
+        self.assertEqual(result["reason"], "active_order_cancel_queued")
+        execution = self.store.get_execution(self.execution_id)
+        self.assertEqual(execution["state"], "cancelling_remainder")
+        self.assertEqual(execution["stop_reason"], "user_cancel_requested")
+        self.assertEqual(execution["legs"][0]["state"], "cancel_requested")
+        bridge_store.enqueue_order_cancel.assert_called_once_with(
+            "Bynex", "5852669230", "arbitrage"
+        )
+
+    def test_user_cancel_waits_for_inflight_placement_result(self):
+        self.store.record_placement_intent(
+            self.execution_id, 0, self.request_id, "100", "3.00"
+        )
+        self.store.attach_placement_result(
+            self.execution_id, 0, self.request_id, command_state="queued"
+        )
+        bridge_store = Mock()
+        bridge_store.get.return_value = {"status": "running"}
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "bridge_command_store", bridge_store):
+            result = server.request_arbitrage_chain_cancel(self.execution_id)
+
+        self.assertEqual(result["reason"], "waiting_for_inflight_placement")
+        execution = self.store.get_execution(self.execution_id)
+        self.assertEqual(execution["state"], "cancel_requested")
+        self.assertEqual(execution["stop_reason"], "user_cancel_requested")
+        self.assertIsNone(execution["legs"][0]["order_id"])
+
+    def test_confirmed_inflight_placement_is_cancelled_when_user_requested_stop(self):
+        self.store.record_placement_intent(
+            self.execution_id, 0, self.request_id, "100", "3.00"
+        )
+        self.store.attach_placement_result(
+            self.execution_id, 0, self.request_id, command_state="queued"
+        )
+        self.store.set_execution_state(
+            self.execution_id, "cancel_requested",
+            reason="user_cancel_requested", current_leg=0,
+        )
+        bridge_store = Mock()
+        bridge_store.get_order_close_operation.return_value = None
+        bridge_store.enqueue_order_cancel.return_value = {
+            "created": True, "operation": {"state": "queued"},
+        }
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "bridge_command_store", bridge_store):
+            server.reconcile_arbitrage_placement_result(
+                self.request_id, "succeeded",
+                result={"outcome": "confirmed", "order_id": "5852669231"},
+            )
+
+        execution = self.store.get_execution(self.execution_id)
+        self.assertEqual(execution["state"], "cancelling_remainder")
+        self.assertEqual(execution["stop_reason"], "user_cancel_requested")
+        self.assertEqual(execution["legs"][0]["state"], "cancel_requested")
+        bridge_store.enqueue_order_cancel.assert_called_once_with(
+            "Bynex", "5852669231", "arbitrage"
+        )
+
+    def test_user_cancel_finalizes_only_after_order_close_confirmation(self):
+        self.store.attach_placement_result(
+            self.execution_id, 0, self.request_id,
+            order_id="5852669232", command_state="completed",
+        )
+        self.store.set_leg_state(self.execution_id, 0, "cancel_requested")
+        self.store.set_execution_state(
+            self.execution_id, "cancelling_remainder",
+            reason="user_cancel_requested", current_leg=0,
+        )
+        bridge_store = Mock()
+        bridge_store.get_order_close_operation.return_value = {
+            "state": "awaiting_verification", "source": "arbitrage",
+        }
+        bridge_store.update_order_close_state.return_value = True
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "bridge_command_store", bridge_store), \
+             patch.dict(server.orders_state, {
+                 "pending": {}, "open": {}, "closed": [],
+             }, clear=False):
+            result = server.process_order_transactions(
+                "5852669232", [{
+                    "id": "tx-user-cancel", "amount": "20",
+                    "price": "3.00", "fee": "0", "feeCurrency": None,
+                }], open_order_absent=True
+            )
+
+        self.assertTrue(result["close_confirmed"])
+        execution = self.store.get_execution(self.execution_id)
+        self.assertEqual(execution["state"], "failed")
+        self.assertEqual(execution["stop_reason"], "user_cancelled")
+        self.assertIsNone(execution["actual_result"]["profit"])
+
     def test_rejected_bridge_result_pauses_execution(self):
         with patch.object(server, "arbitrage_execution_store", self.store):
             server.reconcile_arbitrage_placement_result(
