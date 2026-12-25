@@ -2400,6 +2400,235 @@ def persist_arbitrage_execution_plan(route, config_snapshot):
         raise
 
 
+def advance_arbitrage_after_fill(order_books, arbitrage_settings):
+    """Reconcile actual fills, reprice the remaining route, or finalize its result."""
+    if arbitrage_execution_store is None:
+        return {"advanced": False, "reason": "execution_storage_unavailable"}
+    execution = arbitrage_execution_store.get_active_execution()
+    if not execution or execution.get("state") not in ("order_open", "reconciling"):
+        return {"advanced": False, "reason": "no_reconciled_fill_to_advance"}
+
+    leg_index = int(execution.get("current_leg", 0))
+    legs = execution.get("legs") or []
+    leg = next((
+        item for item in legs
+        if int(item.get("leg_index", -1)) == leg_index
+    ), None)
+    if leg is None or leg.get("state") not in ("filled", "partially_filled_cancelled"):
+        return {"advanced": False, "reason": "current_leg_not_terminal"}
+
+    facts = dict(leg.get("facts") or {})
+    if facts.get("actual_flow_reconciled") is True:
+        return {"advanced": False, "reason": "actual_flow_already_reconciled"}
+
+    try:
+        flow = arbitrage_execution_store.get_leg_actual_output(
+            execution["execution_id"], leg_index
+        )
+        input_spent = Decimal(flow["input_spent"])
+        net_output = Decimal(flow["net_output"])
+        if input_spent <= 0 or net_output <= 0:
+            raise ValueError("Фактический объём входа или выхода равен нулю")
+
+        if leg_index == 0:
+            cost_basis = input_spent
+        else:
+            previous_facts = dict(legs[leg_index - 1].get("facts") or {})
+            previous_basis = Decimal(str(previous_facts["cost_basis_start_currency"]))
+            previous_output = Decimal(str(previous_facts["actual_net_output"]))
+            if previous_output <= 0 or input_spent > previous_output:
+                raise ValueError("Фактический расход не согласуется с предыдущим этапом")
+            cost_basis = previous_basis * input_spent / previous_output
+        if cost_basis <= 0 or not cost_basis.is_finite():
+            raise ValueError("Не удалось определить себестоимость фактически исполненной части")
+    except Exception as error:
+        arbitrage_execution_store.set_execution_state(
+            execution["execution_id"], "paused",
+            reason="actual_fill_reconciliation_failed",
+            current_leg=leg_index,
+            details={"error": str(error)[:500]},
+        )
+        return {"advanced": False, "reason": "actual_fill_reconciliation_failed"}
+
+    arbitrage_execution_store.set_leg_state(
+        execution["execution_id"], leg_index, leg["state"],
+        facts={
+            "actual_flow_reconciled": True,
+            "actual_input_spent": str(input_spent),
+            "actual_net_output": str(net_output),
+            "actual_gross_output": flow["gross_output"],
+            "actual_fees": flow["fees"],
+            "cost_basis_start_currency": str(cost_basis),
+            "actual_flow_reconciled_at": utc_now(),
+        },
+    )
+
+    aggregated_fees = {}
+    for completed_leg in legs[:leg_index + 1]:
+        leg_fees = dict((completed_leg.get("facts") or {}).get("actual_fees") or {})
+        if completed_leg is leg:
+            leg_fees = flow["fees"]
+        for currency, fee_amount in leg_fees.items():
+            aggregated_fees[currency] = (
+                Decimal(aggregated_fees.get(currency, "0")) + Decimal(str(fee_amount))
+            )
+
+    actual_legs = []
+    for completed_leg in legs[:leg_index + 1]:
+        stored_facts = dict(completed_leg.get("facts") or {})
+        if completed_leg is leg:
+            stored_facts.update({
+                "actual_input_spent": str(input_spent),
+                "actual_net_output": str(net_output),
+                "actual_gross_output": flow["gross_output"],
+                "actual_fees": flow["fees"],
+                "cost_basis_start_currency": str(cost_basis),
+            })
+        actual_legs.append({
+            "leg_index": completed_leg["leg_index"],
+            "pair": completed_leg["pair"],
+            "side": completed_leg["side"],
+            "input_currency": completed_leg["input_currency"],
+            "output_currency": completed_leg["output_currency"],
+            "state": completed_leg["state"],
+            "requested_amount": completed_leg["requested_amount"],
+            "requested_price": completed_leg["requested_price"],
+            "facts": stored_facts,
+            "transactions": completed_leg.get("transactions", []),
+        })
+
+    start_currency = str(execution["start_currency"]).upper()
+    if leg_index == len(legs) - 1:
+        profit = net_output - cost_basis
+        actual_result = {
+            "spent_start_amount": str(cost_basis),
+            "final_start_currency_amount": str(net_output),
+            "profit": str(profit),
+            "profit_currency": start_currency,
+            "fees": {
+                currency: str(amount)
+                for currency, amount in aggregated_fees.items()
+            },
+            "legs": actual_legs,
+            "completed_legs": leg_index + 1,
+        }
+        arbitrage_execution_store.finalize_execution(
+            execution["execution_id"], True, actual_result
+        )
+        return {
+            "advanced": True, "reason": "execution_completed",
+            "actual_result": actual_result,
+        }
+
+    remaining_steps = (
+        (execution.get("route_snapshot") or {}).get("steps") or []
+    )[leg_index + 1:]
+    try:
+        fee_rate = float((arbitrage_settings or {}).get("fee", 0.1)) / 100.0
+        recalculated = recalculate_arbitrage_remaining_route(
+            remaining_steps,
+            order_books,
+            flow["output_currency"],
+            net_output,
+            fee_rate,
+            end_currency=start_currency,
+            reference_amount=cost_basis,
+        )
+    except Exception as error:
+        arbitrage_execution_store.set_execution_state(
+            execution["execution_id"], "paused",
+            reason="remaining_route_recalculation_failed",
+            current_leg=leg_index,
+            details={"error": str(error)[:500]},
+        )
+        return {"advanced": False, "reason": "remaining_route_recalculation_failed"}
+
+    if recalculated is None:
+        arbitrage_execution_store.set_execution_state(
+            execution["execution_id"], "paused",
+            reason="remaining_route_unavailable",
+            current_leg=leg_index,
+        )
+        return {"advanced": False, "reason": "remaining_route_unavailable"}
+
+    gate_route = {
+        "currency": start_currency,
+        "profit": recalculated["profit"],
+        "margin": recalculated["margin"],
+    }
+    if (
+        recalculated["profit"] is None
+        or recalculated["profit"] <= 0
+        or not arbitrage_route_meets_threshold(gate_route, arbitrage_settings or {})
+    ):
+        arbitrage_execution_store.finalize_execution(
+            execution["execution_id"],
+            False,
+            {
+                "completed_legs": leg_index + 1,
+                "legs": actual_legs,
+                "fees": {
+                    currency: str(amount)
+                    for currency, amount in aggregated_fees.items()
+                },
+                "profit": None,
+                "profit_currency": None,
+                "reason": "market_not_profitable",
+            },
+            stop_reason="market_not_profitable",
+        )
+        return {"advanced": True, "reason": "market_not_profitable"}
+
+    try:
+        suffix_plan = build_arbitrage_execution_plan(recalculated)
+        for offset, planned_leg in enumerate(suffix_plan["legs"], start=leg_index + 1):
+            arbitrage_execution_store.update_pending_leg_plan(
+                execution["execution_id"],
+                offset,
+                planned_leg["requested_amount"],
+                planned_leg["requested_price"],
+                facts={
+                    "input_amount": planned_leg["input_amount"],
+                    "amount_currency": planned_leg["amount_currency"],
+                    "expected_output": planned_leg["expected_output"],
+                    "expected_gross_output": planned_leg["expected_gross_output"],
+                    "latest_calculation": planned_leg["forecast_step"],
+                    "balance_ready": False,
+                    "balance_attempt": 0,
+                    "balance_request_id": "",
+                    "balance_cancel_order_id": "",
+                },
+            )
+    except Exception as error:
+        arbitrage_execution_store.set_execution_state(
+            execution["execution_id"], "paused",
+            reason="remaining_leg_plan_update_failed",
+            current_leg=leg_index,
+            details={"error": str(error)[:500]},
+        )
+        return {"advanced": False, "reason": "remaining_leg_plan_update_failed"}
+
+    arbitrage_execution_store.set_execution_state(
+        execution["execution_id"], "preparing_balance",
+        reason="remaining_route_recalculated",
+        current_leg=leg_index + 1,
+        details={
+            "actual_output_currency": flow["output_currency"],
+            "actual_output_amount": str(net_output),
+            "start_currency_cost_basis": str(cost_basis),
+        },
+    )
+    return {
+        "advanced": True,
+        "reason": "next_leg_prepared",
+        "next_leg": leg_index + 1,
+        "actual_output_currency": flow["output_currency"],
+        "actual_output_amount": str(net_output),
+        "cost_basis_start_currency": str(cost_basis),
+        "remaining_route": recalculated,
+    }
+
+
 def advance_arbitrage_placement():
     """Queue the current leg exactly once, using its persisted placement intent."""
     if arbitrage_execution_store is None or bridge_command_store is None:
