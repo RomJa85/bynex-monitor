@@ -509,7 +509,7 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.assertEqual(current["legs"][0]["state"], "partially_filled_cancelled")
         self.assertEqual(current["legs"][0]["facts"]["actual_input_spent"], "10.5")
         self.assertEqual(current["legs"][0]["facts"]["cost_basis_start_currency"], "10.5")
-        self.assertEqual(current["legs"][0]["facts"]["actual_net_output"], "31.82")
+        self.assertEqual(Decimal(current["legs"][0]["facts"]["actual_net_output"]), Decimal("31.82"))
 
     def test_final_leg_completion_records_actual_profit_and_fee_currencies(self):
         store, execution = self.make_preparing_execution()
