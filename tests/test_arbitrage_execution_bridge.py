@@ -639,6 +639,27 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         )
         return store, store.get_execution(execution["execution_id"])
 
+    def test_empty_successful_transaction_poll_updates_poll_freshness(self):
+        self.store.attach_placement_result(
+            self.execution_id, 0, self.request_id,
+            order_id="5852669241", command_state="completed",
+        )
+        self.store.set_execution_state(
+            self.execution_id, "order_open", current_leg=0
+        )
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "bridge_command_store", None), \
+             patch.dict(server.orders_state, {
+                 "pending": {}, "open": {}, "closed": [],
+             }, clear=False):
+            result = server.process_order_transactions(
+                "5852669241", [], open_order_absent=False
+            )
+
+        progress = self.store.get_leg_fill_progress(self.execution_id, 0)
+        self.assertIsNotNone(progress["last_transactions_poll_at"])
+        self.assertEqual(progress["filled_amount"], "0")
+
     def test_no_fill_timeout_cancels_open_order_after_five_seconds(self):
         store, execution = self.make_open_execution_for_timeout(age_seconds=8)
         bridge_store = Mock()
