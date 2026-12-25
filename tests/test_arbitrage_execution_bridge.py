@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from decimal import Decimal
 from datetime import datetime, timezone, timedelta
 from unittest.mock import Mock, patch
 
