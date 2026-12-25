@@ -99,6 +99,7 @@ class ArbitrageExecutionStoreTests(unittest.TestCase):
         }])
 
         actual = self.store.get_leg_actual_output(self.execution_id, 0)
+        self.assertEqual(actual["input_spent"], "2")
         self.assertEqual(actual["gross_output"], "6.00")
         self.assertEqual(actual["net_output"], "5.90")
         self.assertEqual(actual["fees"], {"BYN": "0.1"})
@@ -120,9 +121,40 @@ class ArbitrageExecutionStoreTests(unittest.TestCase):
         }])
 
         actual = self.store.get_leg_actual_output(self.execution_id, 1)
+        self.assertEqual(actual["input_spent"], "30.00")
         self.assertEqual(actual["gross_output"], "10")
         self.assertEqual(actual["net_output"], "9.98")
         self.assertEqual(actual["fees"], {"USDT": "0.02"})
+
+    def test_actual_flow_adds_fee_charged_in_input_currency(self):
+        self.store.record_placement_intent(
+            self.execution_id, 0, "request-id-input-fee-123", "100", "3.00"
+        )
+        self.store.attach_placement_result(
+            self.execution_id, 0, "command-input-fee", "5852669133"
+        )
+        self.store.record_transactions(self.execution_id, 0, [{
+            "id": "tx-input-fee", "amount": "2", "price": "3.00",
+            "fee": "0.1", "feeCurrency": "USDT",
+        }])
+
+        actual = self.store.get_leg_actual_output(self.execution_id, 0)
+        self.assertEqual(actual["input_spent"], "2.1")
+        self.assertEqual(actual["net_output"], "6.00")
+
+    def test_actual_flow_rejects_fee_in_unrelated_currency(self):
+        self.store.record_placement_intent(
+            self.execution_id, 0, "request-id-third-fee-123", "100", "3.00"
+        )
+        self.store.attach_placement_result(
+            self.execution_id, 0, "command-third-fee", "5852669134"
+        )
+        self.store.record_transactions(self.execution_id, 0, [{
+            "id": "tx-third-fee", "amount": "2", "price": "3.00",
+            "fee": "0.1", "feeCurrency": "BTC",
+        }])
+        with self.assertRaisesRegex(ValueError, "третьей валюте"):
+            self.store.get_leg_actual_output(self.execution_id, 0)
 
     def test_actual_output_rejects_fee_without_currency(self):
         self.store.record_placement_intent(
