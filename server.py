@@ -2140,6 +2140,76 @@ def find_arbitrage(edges, start_currency, start_amount, min_margin):
     return routes
 
 
+def recalculate_arbitrage_remaining_route(remaining_steps, order_books,
+                                           start_currency, start_amount, fee):
+    """Reprice a persisted route suffix using fresh books and actual available input."""
+    if not isinstance(remaining_steps, list) or not remaining_steps:
+        return None
+    currency = str(start_currency or "").upper().strip()
+    try:
+        amount = float(start_amount)
+        fee_rate = float(fee)
+    except (TypeError, ValueError):
+        return None
+    if (
+        not currency or not math.isfinite(amount) or amount <= 0
+        or not math.isfinite(fee_rate) or fee_rate < 0 or fee_rate >= 1
+    ):
+        return None
+
+    edges = build_arbitrage_edges(order_books, fee_rate)
+    recalculated_steps = []
+    for original in remaining_steps:
+        original_edge = original.get("edge") if isinstance(original, dict) else None
+        if not isinstance(original_edge, dict):
+            return None
+        target = str(original_edge.get("to") or "").upper().strip()
+        pair = str(original_edge.get("pair") or "").upper().strip()
+        side = str(original_edge.get("side") or "").lower().strip()
+        edge = next((
+            candidate for candidate in edges
+            if candidate["from"] == currency
+            and candidate["to"] == target
+            and candidate["pair"] == pair
+            and candidate["side"] == side
+        ), None)
+        if edge is None:
+            return None
+        result = execute_arbitrage_edge(edge, amount)
+        if result is None:
+            return None
+        recalculated_steps.append({
+            "edge": {
+                "from": edge["from"],
+                "to": edge["to"],
+                "pair": edge["pair"],
+                "direction": edge["direction"],
+                "side": edge["side"],
+            },
+            "in": result["input"],
+            "out": result["output"],
+            "price": result["average_price"],
+            "gross_output": result["gross_output"],
+            "fee_amount": result["fee_amount"],
+            "fee_currency": result["fee_currency"],
+            "levels_used": result["levels_used"],
+        })
+        currency = target
+        amount = result["output"]
+
+    if currency != str(start_currency).upper().strip():
+        return None
+    profit = amount - float(start_amount)
+    return {
+        "currency": str(start_currency).upper().strip(),
+        "amount": float(start_amount),
+        "final": amount,
+        "profit": profit,
+        "margin": (amount / float(start_amount) - 1) * 100,
+        "steps": recalculated_steps,
+    }
+
+
 def calculate_arbitrage_routes(order_books, assets, fee, min_margin):
     """Единая функция расчёта для ручного и автоматического арбитража."""
     if len(order_books) < 3:
