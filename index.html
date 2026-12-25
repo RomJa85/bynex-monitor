@@ -4102,6 +4102,9 @@ function renderArbitrageExecutionDetail(item) {
     Object.entries(actual.fees || {}).forEach(([currency, amount]) => {
         actualSummary.append(historyDetailLine("Комиссии · " + currency, amount));
     });
+    Object.entries(actual.residual_assets || {}).forEach(([currency, amount]) => {
+        actualSummary.append(historyDetailLine("Остаток актива · " + currency, amount));
+    });
     historyDetail.append(actualSummary);
 
     (item.legs || []).forEach(leg => {
