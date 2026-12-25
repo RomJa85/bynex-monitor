@@ -1155,6 +1155,11 @@ input[type="checkbox"] {
                         Автоарбитраж
                         <input type="checkbox" id="autoArbitrage">
                     </label>
+
+                    <label class="arb-toggle-control">
+                        Автоисполнение арбитража
+                        <input type="checkbox" id="autoArbitrageExecution">
+                    </label>
                 </div>
             </div>
         </section>
@@ -2517,6 +2522,7 @@ function buildCurrentConfig() {
         cards,
         arbitrage: {
             enabled: Boolean(document.getElementById("autoArbitrage")?.checked),
+            auto_execution_enabled: Boolean(document.getElementById("autoArbitrageExecution")?.checked),
             starting_assets: Array.from(document.querySelectorAll("#arbAssets .arb-asset-row"))
                 .map(row => ({
                     currency: row.querySelector(".arb-asset-currency").value,
@@ -2586,6 +2592,7 @@ function applyServerConfig(config) {
             if (el) el.checked = Boolean(value);
         };
         setCheck("autoArbitrage", arb.enabled);
+        setCheck("autoArbitrageExecution", arb.auto_execution_enabled === true);
         setCheck("arbWalletSync", arb.wallet_sync_enabled !== false);
         walletAssetMinimums = arb.wallet_asset_minimums && typeof arb.wallet_asset_minimums === "object"
             ? {
