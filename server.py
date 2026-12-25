@@ -2705,11 +2705,48 @@ def advance_arbitrage_resume(order_books, arbitrage_settings):
             "margin": recalculated["margin"],
         }, arbitrage_settings or {})
     ):
+        completed_legs = []
+        resume_fees = {}
+        resume_residuals = {}
+        for completed_leg in legs[:leg_index]:
+            completed_facts = dict(completed_leg.get("facts") or {})
+            completed_legs.append({
+                "leg_index": completed_leg["leg_index"],
+                "pair": completed_leg["pair"],
+                "side": completed_leg["side"],
+                "state": completed_leg["state"],
+                "facts": completed_facts,
+                "transactions": completed_leg.get("transactions", []),
+            })
+            for currency, amount in (completed_facts.get("actual_fees") or {}).items():
+                resume_fees[currency] = (
+                    Decimal(resume_fees.get(currency, "0")) + Decimal(str(amount))
+                )
+            residual_currency = str(
+                completed_facts.get("unspent_input_currency") or ""
+            ).upper()
+            residual_amount = Decimal(str(
+                completed_facts.get("unspent_input_amount") or "0"
+            ))
+            if residual_currency and residual_amount > 0:
+                resume_residuals[residual_currency] = (
+                    Decimal(resume_residuals.get(residual_currency, "0"))
+                    + residual_amount
+                )
         arbitrage_execution_store.finalize_execution(
             execution["execution_id"],
             False,
             {
-                "completed_legs": leg_index,
+                "completed_legs": len(completed_legs),
+                "legs": completed_legs,
+                "fees": {
+                    currency: str(amount)
+                    for currency, amount in resume_fees.items()
+                },
+                "residual_assets": {
+                    currency: str(amount)
+                    for currency, amount in resume_residuals.items()
+                },
                 "profit": None,
                 "profit_currency": None,
                 "reason": "resume_route_not_profitable",
