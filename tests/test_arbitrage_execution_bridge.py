@@ -364,7 +364,10 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         }
 
     def test_persist_arbitrage_execution_plan_creates_three_durable_legs(self):
-        with patch.object(server, "arbitrage_execution_store", self.store):
+        plan_store = ArbitrageExecutionStore(
+            os.path.join(self.temp.name, "plan-execution.db")
+        )
+        with patch.object(server, "arbitrage_execution_store", plan_store):
             execution = server.persist_arbitrage_execution_plan(
                 self.make_persistable_route(),
                 {"arbitrage": {"auto_execution_enabled": True}, "revision": 12},
@@ -380,8 +383,8 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
             execution["legs"][1]["facts"]["amount_currency"], "BYN"
         )
         self.assertEqual(
-            execution["forecast"]["steps"][0]["price"],
-            self.make_persistable_route()["steps"][0].get("price"),
+            execution["forecast"]["steps"][0]["edge"]["pair"],
+            "USDT-BYN",
         )
 
     def test_persist_arbitrage_execution_plan_requires_explicit_enable(self):
