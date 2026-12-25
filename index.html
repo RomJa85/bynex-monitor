@@ -4018,6 +4018,32 @@ function renderActiveArbitrageExecution(execution) {
         }
     });
     container.append(cancelButton);
+
+    if (execution.state === "paused") {
+        const resumeButton = document.createElement("button");
+        resumeButton.type = "button";
+        resumeButton.className = "history-secondary";
+        resumeButton.textContent = "Перепроверить и продолжить";
+        resumeButton.addEventListener("click", async () => {
+            resumeButton.disabled = true;
+            try {
+                const response = await fetch(API_BASE + "/api/arbitrage/resume", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ execution_id: execution.execution_id }),
+                    cache: "no-store",
+                });
+                const result = await response.json();
+                if (!response.ok) throw new Error(result.error || ("HTTP " + response.status));
+                summary.textContent += " · запрошена проверка прибыльности оставшегося маршрута";
+                await loadArbitrageHistory();
+            } catch (error) {
+                summary.textContent += " · продолжение отклонено: " + error.message;
+                resumeButton.disabled = false;
+            }
+        });
+        container.append(resumeButton);
+    }
 }
 
 async function loadArbitrageExecutionDetail(executionId) {
