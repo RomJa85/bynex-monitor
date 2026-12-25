@@ -79,6 +79,40 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
             execution["legs"][0]["transactions"][0]["transaction_id"], "tx-1"
         )
 
+    def test_active_order_polling_state_exposes_current_known_order(self):
+        self.store.attach_placement_result(
+            self.execution_id, 0, self.request_id,
+            order_id="5852669117", command_state="completed",
+        )
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "admin_settings", {
+                 "server": {"arbitrage_transaction_poll_interval_ms": 350}
+             }):
+            state = server.get_active_arbitrage_order_polling_state()
+        self.assertTrue(state["active"])
+        self.assertEqual(state["execution_id"], self.execution_id)
+        self.assertEqual(state["order_id"], "5852669117")
+        self.assertEqual(state["leg_index"], 0)
+        self.assertEqual(state["poll_interval_ms"], 350)
+
+    def test_active_order_polling_state_clamps_invalid_interval(self):
+        self.store.attach_placement_result(
+            self.execution_id, 0, self.request_id,
+            order_id="5852669117", command_state="completed",
+        )
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "admin_settings", {
+                 "server": {"arbitrage_transaction_poll_interval_ms": 1}
+             }):
+            state = server.get_active_arbitrage_order_polling_state()
+        self.assertEqual(state["poll_interval_ms"], 100)
+
+    def test_active_order_polling_state_is_idle_without_known_order_id(self):
+        with patch.object(server, "arbitrage_execution_store", self.store):
+            state = server.get_active_arbitrage_order_polling_state()
+        self.assertFalse(state["active"])
+        self.assertEqual(state["poll_interval_ms"], 2000)
+
     def test_rejected_bridge_result_pauses_execution(self):
         with patch.object(server, "arbitrage_execution_store", self.store):
             server.reconcile_arbitrage_placement_result(
