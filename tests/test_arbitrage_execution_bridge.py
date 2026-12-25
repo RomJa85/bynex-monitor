@@ -298,7 +298,7 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.assertEqual(execution["state"], "failed")
         self.assertEqual(execution["result_status"], "Неуспех")
         self.assertEqual(execution["stop_reason"], "order_cancelled_without_fills")
-        self.assertIsNone(execution["actual_result"])
+        self.assertEqual(execution["actual_result"], {})
 
     def test_rejected_bridge_result_pauses_execution(self):
         with patch.object(server, "arbitrage_execution_store", self.store):
