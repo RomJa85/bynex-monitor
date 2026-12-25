@@ -344,32 +344,32 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
     def test_execution_plan_uses_worst_consumed_level_for_limit_prices(self):
         route = {
             "currency": "USDT",
-            "amount": 10,
+            "amount": 11,
             "profit": 1,
             "margin": 10,
             "steps": [
                 {
                     "edge": {"from": "USDT", "to": "BYN", "pair": "USDT-BYN", "side": "sell"},
-                    "in": 10, "out": 30, "gross_output": 30,
+                    "in": 11, "out": 33.49, "gross_output": 33.49,
                     "levels_used": [
                         {"price": 3.05, "input_amount": 5, "gross_output": 15.25},
-                        {"price": 3.04, "input_amount": 5, "gross_output": 15.2},
+                        {"price": 3.04, "input_amount": 6, "gross_output": 18.24},
                     ],
                 },
                 {
                     "edge": {"from": "BYN", "to": "LTC", "pair": "LTC-BYN", "side": "buy"},
-                    "in": 30, "out": 0.096, "gross_output": 0.0961,
+                    "in": 33.49, "out": 0.1075, "gross_output": 0.1076,
                     "levels_used": [
-                        {"price": 310, "input_amount": 15, "gross_output": 0.0484},
-                        {"price": 311, "input_amount": 15, "gross_output": 0.0477},
+                        {"price": 310, "input_amount": 16, "gross_output": 0.0516},
+                        {"price": 311, "input_amount": 17.49, "gross_output": 0.0562},
                     ],
                 },
                 {
                     "edge": {"from": "LTC", "to": "USDT", "pair": "LTC-USDT", "side": "sell"},
-                    "in": 0.096, "out": 9.5, "gross_output": 9.6,
+                    "in": 0.1076, "out": 10.6, "gross_output": 10.7,
                     "levels_used": [
-                        {"price": 100, "input_amount": 0.048, "gross_output": 4.8},
-                        {"price": 99, "input_amount": 0.048, "gross_output": 4.752},
+                        {"price": 100, "input_amount": 0.0538, "gross_output": 5.38},
+                        {"price": 99, "input_amount": 0.0538, "gross_output": 5.3262},
                     ],
                 },
             ],
@@ -381,8 +381,8 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.assertEqual(plan["legs"][0]["requested_price"], "3.04")
         self.assertEqual(plan["legs"][1]["requested_price"], "311")
         self.assertEqual(plan["legs"][2]["requested_price"], "99")
-        self.assertEqual(plan["legs"][0]["requested_amount"], "10")
-        self.assertEqual(plan["legs"][1]["input_amount"], "30")
+        self.assertEqual(plan["legs"][0]["requested_amount"], "11")
+        self.assertEqual(plan["legs"][1]["input_amount"], "33.49")
         self.assertGreater(Decimal(plan["legs"][1]["requested_amount"]), 0)
 
     def test_execution_plan_rejects_steps_without_consumed_book_levels(self):
