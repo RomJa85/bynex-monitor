@@ -300,6 +300,47 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.assertEqual(execution["stop_reason"], "order_cancelled_without_fills")
         self.assertEqual(execution["actual_result"], {})
 
+    def test_cancel_intent_recovers_missing_bridge_operation(self):
+        self.store.attach_placement_result(
+            self.execution_id, 0, self.request_id,
+            order_id="5852669117", command_state="completed",
+        )
+        self.store.set_leg_state(self.execution_id, 0, "cancel_requested")
+        self.store.set_execution_state(
+            self.execution_id, "cancelling_remainder", current_leg=0
+        )
+        bridge_store = Mock()
+        bridge_store.get_order_close_operation.return_value = None
+        bridge_store.enqueue_order_cancel.return_value = {
+            "created": True, "operation": {"state": "queued", "source": "arbitrage"},
+        }
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "bridge_command_store", bridge_store):
+            state = server.get_active_arbitrage_order_polling_state()
+
+        self.assertTrue(state["cancel_requested"])
+        self.assertEqual(state["cancel_operation"]["state"], "queued")
+        bridge_store.enqueue_order_cancel.assert_called_once_with(
+            "Bynex", "5852669117", "arbitrage"
+        )
+
+    def test_restart_recovers_cancelled_leg_without_fills(self):
+        self.store.attach_placement_result(
+            self.execution_id, 0, self.request_id,
+            order_id="5852669117", command_state="completed",
+        )
+        self.store.set_leg_state(self.execution_id, 0, "cancelled")
+        self.store.set_execution_state(
+            self.execution_id, "cancelling_remainder", current_leg=0
+        )
+        with patch.object(server, "arbitrage_execution_store", self.store):
+            state = server.get_active_arbitrage_order_polling_state()
+
+        self.assertEqual(state["execution_state"], "failed")
+        execution = self.store.get_execution(self.execution_id)
+        self.assertEqual(execution["state"], "failed")
+        self.assertEqual(execution["stop_reason"], "order_cancelled_without_fills")
+
     def test_rejected_bridge_result_pauses_execution(self):
         with patch.object(server, "arbitrage_execution_store", self.store):
             server.reconcile_arbitrage_placement_result(
