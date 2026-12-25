@@ -516,11 +516,11 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
 
     def test_order_cancellation_selection_uses_liquidity_and_price_priority(self):
         orders = [
-            {"id": "usdt-byn-low", "pair": "USDT-BYN", "side": "SELL", "price": "3.06", "rest": "10"},
-            {"id": "usdt-byn-high", "pair": "USDT-BYN", "side": "SELL", "price": "3.07", "rest": "10"},
-            {"id": "usdt-usd-sell", "pair": "USDT-USD", "side": "SELL", "price": "1.01", "rest": "30"},
-            {"id": "sol-buy", "pair": "SOL-USDT", "side": "BUY", "price": "100", "rest": "1"},
-            {"id": "not-locked-usdt", "pair": "LTC-BYN", "side": "SELL", "price": "300", "rest": "5"},
+            {"id": "1004", "pair": "USDT-BYN", "side": "SELL", "price": "3.06", "rest": "10"},
+            {"id": "1003", "pair": "USDT-BYN", "side": "SELL", "price": "3.07", "rest": "10"},
+            {"id": "1002", "pair": "USDT-USD", "side": "SELL", "price": "1.01", "rest": "30"},
+            {"id": "1001", "pair": "SOL-USDT", "side": "BUY", "price": "100", "rest": "1"},
+            {"id": "1005", "pair": "LTC-BYN", "side": "SELL", "price": "300", "rest": "5"},
         ]
 
         selected = server.select_arbitrage_orders_to_cancel(
@@ -530,7 +530,7 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.assertTrue(selected["sufficient"])
         self.assertEqual(
             [item["order_id"] for item in selected["orders"]],
-            ["sol-buy", "usdt-usd-sell", "usdt-byn-high"],
+            ["1001", "1002", "1003"],
         )
         self.assertEqual(Decimal(selected["estimated_release"]), Decimal("140.1"))
 
