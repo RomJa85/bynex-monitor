@@ -1097,7 +1097,10 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
                 if order_amount > 0 else Decimal("0")
             )
             final_status = (
-                "Частично исполнен, остаток отменён"
+                "Исполнен полностью"
+                if is_arbitrage_cancel and order_amount > 0
+                and executed_amount >= order_amount
+                else "Частично исполнен, остаток отменён"
                 if is_arbitrage_cancel and executed_amount > 0
                 else "Отменён без исполнения"
             )
@@ -1159,10 +1162,17 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
                         exchange_name="Bynex",
                     )
                     if close_confirmed:
+                        fill_progress = arbitrage_execution_store.get_leg_fill_progress(
+                            execution_leg["execution_id"],
+                            execution_leg["leg_index"],
+                        )
+                        terminal_leg_state = (
+                            "filled" if fill_progress["fully_filled"] else "cancelled"
+                        )
                         arbitrage_execution_store.set_leg_state(
                             execution_leg["execution_id"],
                             execution_leg["leg_index"],
-                            "cancelled",
+                            terminal_leg_state,
                             facts={
                                 "cancel_confirmed_at": utc_now(),
                                 "cancel_confirmation_source": "fresh_open_order_list",
