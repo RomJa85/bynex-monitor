@@ -157,6 +157,22 @@ class ArbitrageExecutionStore:
 
                 CREATE INDEX IF NOT EXISTS idx_arb_exec_events
                     ON arbitrage_execution_events(execution_id, id);
+
+                CREATE TABLE IF NOT EXISTS arbitrage_execution_notifications (
+                    execution_id TEXT NOT NULL,
+                    notification_type TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    state TEXT NOT NULL DEFAULT 'queued',
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    sent_at TEXT,
+                    PRIMARY KEY(execution_id, notification_type),
+                    FOREIGN KEY(execution_id)
+                        REFERENCES arbitrage_executions(execution_id)
+                        ON DELETE CASCADE
+                );
             """)
             connection.commit()
 
@@ -241,7 +257,7 @@ class ArbitrageExecutionStore:
             raise ValueError("Некорректные параметры этапа")
         with closing(self._connect()) as connection:
             execution = connection.execute(
-                "SELECT state FROM arbitrage_executions WHERE execution_id = ?",
+                "SELECT state, forecast_json, start_currency, start_amount FROM arbitrage_executions WHERE execution_id = ?",
                 (execution_id,),
             ).fetchone()
             if execution is None:
@@ -651,8 +667,73 @@ class ArbitrageExecutionStore:
                 details={"result_status": result_status,
                          "stop_reason": stop_reason},
             )
+            leg_rows = connection.execute("""
+                SELECT leg_index, pair, side, requested_price, facts_json
+                FROM arbitrage_execution_legs
+                WHERE execution_id = ? ORDER BY leg_index
+            """, (execution_id,)).fetchall()
+            notification_payload = {
+                "execution_id": execution_id,
+                "state": state,
+                "result_status": result_status,
+                "start_currency": row["start_currency"],
+                "start_amount": row["start_amount"],
+                "stop_reason": stop_reason,
+                "forecast": _decode(row["forecast_json"], {}),
+                "actual_result": actual_result,
+                "legs": [{
+                    "leg_index": leg["leg_index"],
+                    "pair": leg["pair"],
+                    "side": leg["side"],
+                    "requested_price": leg["requested_price"],
+                    "facts": _decode(leg["facts_json"], {}),
+                } for leg in leg_rows],
+            }
+            now = utc_now()
+            connection.execute("""
+                INSERT OR IGNORE INTO arbitrage_execution_notifications (
+                    execution_id, notification_type, payload_json, state,
+                    attempts, created_at, updated_at
+                ) VALUES (?, 'arbitrage', ?, 'queued', 0, ?, ?)
+            """, (execution_id, _json(notification_payload), now, now))
             connection.commit()
         return self.get_execution(execution_id)
+
+    def list_pending_execution_notifications(self, limit=20, retry_after_seconds=30):
+        limit = min(100, max(1, int(limit)))
+        retry_after_seconds = min(3600, max(1, int(retry_after_seconds)))
+        cutoff = datetime.now(timezone.utc).timestamp() - retry_after_seconds
+        cutoff_text = datetime.fromtimestamp(cutoff, timezone.utc).isoformat()
+        with closing(self._connect()) as connection:
+            rows = connection.execute("""
+                SELECT * FROM arbitrage_execution_notifications
+                WHERE state = 'queued'
+                  AND (attempts = 0 OR updated_at <= ?)
+                ORDER BY created_at LIMIT ?
+            """, (cutoff_text, limit)).fetchall()
+        return [{
+            **dict(row),
+            "payload": _decode(row["payload_json"], {}),
+        } for row in rows]
+
+    def mark_execution_notification(self, execution_id, notification_type,
+                                    state, error=None):
+        if state not in ("sent", "skipped", "queued"):
+            raise ValueError("Некорректное состояние уведомления")
+        now = utc_now()
+        with closing(self._connect()) as connection:
+            connection.execute("""
+                UPDATE arbitrage_execution_notifications
+                SET state = ?, attempts = attempts + 1,
+                    last_error = ?, updated_at = ?,
+                    sent_at = CASE WHEN ? = 'sent' THEN ? ELSE sent_at END
+                WHERE execution_id = ? AND notification_type = ?
+            """, (
+                state, str(error)[:500] if error else None, now,
+                state, now, execution_id, notification_type,
+            ))
+            connection.commit()
+        return True
 
     def find_leg_by_request_id(self, request_id):
         request_id = str(request_id or "").strip()
