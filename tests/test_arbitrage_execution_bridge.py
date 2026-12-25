@@ -420,6 +420,69 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
             )
         return store, execution
 
+    def make_placement_ready_execution(self):
+        store, execution = self.make_preparing_execution()
+        store.set_leg_state(
+            execution["execution_id"], 0, "pending",
+            facts={"balance_ready": True},
+        )
+        store.set_execution_state(
+            execution["execution_id"], "placing_order", current_leg=0
+        )
+        return store, store.get_execution(execution["execution_id"])
+
+    def test_placement_controller_persists_intent_and_queues_once(self):
+        store, execution = self.make_placement_ready_execution()
+        bridge_store = Mock()
+        bridge_store.get.return_value = None
+        with patch.object(server, "arbitrage_execution_store", store), \
+             patch.object(server, "bridge_command_store", bridge_store), \
+             patch.object(
+                 server, "request_order_placement",
+                 return_value={
+                     "created": True, "command_id": "arb-place-command",
+                     "status": "queued",
+                 },
+             ) as place:
+            first = server.advance_arbitrage_placement()
+            bridge_store.get.return_value = {"status": "queued"}
+            second = server.advance_arbitrage_placement()
+
+        leg = store.get_execution(execution["execution_id"])["legs"][0]
+        self.assertEqual(first["reason"], "placement_queued")
+        self.assertEqual(second["reason"], "waiting_for_placement_result")
+        self.assertEqual(leg["state"], "placement_queued")
+        self.assertEqual(leg["request_id"], first["request_id"])
+        place.assert_called_once_with(
+            "USDT-BYN", "SELL", "3.04", "11",
+            first["request_id"], source="server_trigger",
+        )
+
+    def test_placement_controller_reconciles_confirmed_order_id(self):
+        store, execution = self.make_placement_ready_execution()
+        request_id = "arb-place-confirmed-request-123"
+        store.record_placement_intent(
+            execution["execution_id"], 0, request_id, "11", "3.04"
+        )
+        store.set_leg_state(
+            execution["execution_id"], 0, "placement_intent",
+            facts={"balance_ready": True, "input_amount": "11"},
+        )
+        bridge_store = Mock()
+        bridge_store.get.return_value = {
+            "status": "succeeded",
+            "result": {"outcome": "confirmed", "order_id": "5852669199"},
+        }
+        with patch.object(server, "arbitrage_execution_store", store), \
+             patch.object(server, "bridge_command_store", bridge_store):
+            result = server.advance_arbitrage_placement()
+
+        self.assertEqual(result["execution_state"], "order_open")
+        self.assertEqual(result["order_id"], "5852669199")
+        current = store.get_execution(execution["execution_id"])
+        self.assertEqual(current["legs"][0]["order_id"], "5852669199")
+        self.assertEqual(current["legs"][0]["state"], "order_open")
+
     def test_balance_preparation_advances_only_after_confirmed_available_balance(self):
         store, execution = self.make_preparing_execution()
         request_id = "arb-balance-check-request-123"
