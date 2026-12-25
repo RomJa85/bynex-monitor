@@ -636,7 +636,7 @@ class ArbitrageExecutionStore:
             raise ValueError("Для неуспешной цепочки нельзя рассчитывать прибыль/убыток")
         with closing(self._connect()) as connection:
             row = connection.execute(
-                "SELECT state FROM arbitrage_executions WHERE execution_id = ?",
+                "SELECT state, forecast_json, start_currency, start_amount FROM arbitrage_executions WHERE execution_id = ?",
                 (execution_id,),
             ).fetchone()
             if row is None:
