@@ -582,6 +582,28 @@ class ArbitrageExecutionStore:
         return {"received": len(transactions), "inserted": inserted,
                 "transactions": self.get_leg_transactions(execution_id, int(leg_index))}
 
+    def record_transaction_poll(self, execution_id, leg_index, checked_at=None):
+        """Persist successful poll freshness without creating a state event per poll."""
+        checked_at = checked_at or utc_now()
+        with closing(self._connect()) as connection:
+            row = connection.execute("""
+                SELECT facts_json FROM arbitrage_execution_legs
+                WHERE execution_id = ? AND leg_index = ?
+            """, (execution_id, int(leg_index))).fetchone()
+            if row is None:
+                raise ValueError("Этап не найден")
+            facts = _decode(row["facts_json"], {})
+            facts["last_transactions_poll_at"] = str(checked_at)
+            connection.execute("""
+                UPDATE arbitrage_execution_legs
+                SET facts_json = ?, last_checked_at = ?
+                WHERE execution_id = ? AND leg_index = ?
+            """, (
+                _json(facts), str(checked_at), execution_id, int(leg_index),
+            ))
+            connection.commit()
+        return self.get_leg(execution_id, int(leg_index))
+
     def get_leg_fill_progress(self, execution_id, leg_index):
         """Return durable fill totals and the timestamp of the newest actual fill."""
         with closing(self._connect()) as connection:
