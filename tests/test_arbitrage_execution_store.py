@@ -293,6 +293,28 @@ class ArbitrageExecutionStoreTests(unittest.TestCase):
         self.assertEqual(history[0]["result_status"], "Успех")
         self.assertEqual(history[0]["actual_result"]["profit"], "1.10")
 
+    def test_finalization_queues_one_durable_notification(self):
+        self.store.set_leg_state(self.execution_id, 0, "filled")
+        result = {
+            "spent_start_amount": "100",
+            "final_start_currency_amount": "101",
+            "profit": "1",
+            "profit_currency": "USDT",
+        }
+        self.store.finalize_execution(self.execution_id, True, result)
+
+        pending = self.store.list_pending_execution_notifications()
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["execution_id"], self.execution_id)
+        self.assertEqual(pending[0]["payload"]["result_status"], "Успех")
+        self.assertEqual(pending[0]["payload"]["actual_result"]["profit"], "1")
+        self.store.mark_execution_notification(
+            self.execution_id, "arbitrage", "sent"
+        )
+        self.assertEqual(
+            self.store.list_pending_execution_notifications(), []
+        )
+
     def test_success_cannot_be_recorded_before_all_legs_are_filled(self):
         result = {
             "spent_start_amount": "100",
