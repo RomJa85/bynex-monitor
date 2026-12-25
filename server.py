@@ -2256,9 +2256,10 @@ def build_arbitrage_execution_plan(route):
     """Convert a calculated route into conservative, exchange-valid limit orders."""
     if not isinstance(route, dict) or not isinstance(route.get("steps"), list):
         raise ValueError("Некорректный арбитражный маршрут")
-    currency = str(route.get("currency") or "").upper().strip()
+    currency = str(route.get("currency") or route.get("start_currency") or "").upper().strip()
+    expected_end_currency = str(route.get("end_currency") or currency).upper().strip()
     try:
-        start_amount = Decimal(str(route.get("amount")))
+        start_amount = Decimal(str(route.get("amount", route.get("start_amount"))))
     except (InvalidOperation, TypeError, ValueError):
         raise ValueError("Некорректная стартовая сумма маршрута") from None
     if not currency or not start_amount.is_finite() or start_amount <= 0:
@@ -2316,12 +2317,13 @@ def build_arbitrage_execution_plan(route):
             "forecast_step": step,
         })
 
-    if len(planned_legs) != 3:
-        raise ValueError("Арбитражная цепочка должна содержать ровно три этапа")
-    if planned_legs[-1]["output_currency"] != currency:
-        raise ValueError("Последний этап маршрута не возвращает стартовую валюту")
+    if not planned_legs or len(planned_legs) > 3:
+        raise ValueError("Маршрут должен содержать от одного до трёх этапов")
+    if planned_legs[-1]["output_currency"] != expected_end_currency:
+        raise ValueError("Последний этап маршрута не возвращает целевую валюту")
     return {
         "start_currency": currency,
+        "end_currency": expected_end_currency,
         "start_amount": str(start_amount),
         "forecast": dict(route),
         "legs": planned_legs,
