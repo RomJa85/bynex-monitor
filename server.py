@@ -2151,6 +2151,64 @@ def monitor_loop():
 
 
 
+def reconcile_arbitrage_placement_result(command_id, status, result=None, error=None):
+    """Attach the durable Bridge placement result to its execution leg."""
+    if arbitrage_execution_store is None:
+        return
+    leg_ref = arbitrage_execution_store.find_leg_by_request_id(command_id)
+    if leg_ref is None:
+        return
+    execution_id = leg_ref["execution_id"]
+    leg_index = leg_ref["leg_index"]
+    payload = result if isinstance(result, dict) else {}
+    outcome = payload.get("outcome")
+    if status == "succeeded" and outcome == "confirmed":
+        order_id = payload.get("order_id")
+        if order_id is None or not str(order_id).isdigit():
+            arbitrage_execution_store.attach_placement_result(
+                execution_id, leg_index, command_id,
+                command_state="uncertain",
+            )
+            arbitrage_execution_store.set_execution_state(
+                execution_id, "paused",
+                reason="confirmed_placement_without_order_id",
+                current_leg=leg_index,
+            )
+            return
+        arbitrage_execution_store.attach_placement_result(
+            execution_id, leg_index, command_id,
+            order_id=str(order_id), command_state="completed",
+        )
+        arbitrage_execution_store.set_execution_state(
+            execution_id, "order_open", current_leg=leg_index,
+            details={"order_id": str(order_id)},
+        )
+        return
+
+    uncertain = (
+        status != "failed"
+        and (outcome == "uncertain" or outcome not in ("rejected", "confirmed"))
+    )
+    arbitrage_execution_store.attach_placement_result(
+        execution_id, leg_index, command_id,
+        command_state="uncertain" if uncertain else "rejected",
+    )
+    reason = (
+        payload.get("reason")
+        or error
+        or ("placement_result_uncertain" if uncertain else "placement_rejected")
+    )
+    arbitrage_execution_store.set_leg_state(
+        execution_id, leg_index, "paused",
+        facts={"placement_outcome": outcome or status, "placement_error": str(reason)[:500]},
+    )
+    arbitrage_execution_store.set_execution_state(
+        execution_id, "paused",
+        reason=str(reason)[:500],
+        current_leg=leg_index,
+    )
+
+
 class BynexHandler(SimpleHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -2404,6 +2462,16 @@ class BynexHandler(SimpleHTTPRequestHandler):
                             command_id, data.get("status"),
                             result=data.get("result"), error=data.get("error")
                         )
+                        if stored:
+                            try:
+                                reconcile_arbitrage_placement_result(
+                                    command_id, data.get("status"),
+                                    result=data.get("result"), error=data.get("error")
+                                )
+                            except (ValueError, sqlite3.Error) as execution_error:
+                                print("ARBITRAGE EXECUTION: результат размещения не согласован ({}).".format(
+                                    type(execution_error).__name__
+                                ))
                         send_message({
                             "protocol": PROTOCOL_VERSION,
                             "message_id": str(uuid.uuid4()),
@@ -2434,6 +2502,17 @@ class BynexHandler(SimpleHTTPRequestHandler):
                                     result=cached_result.get("result"),
                                     error=cached_result.get("error")
                                 )
+                                if stored:
+                                    try:
+                                        reconcile_arbitrage_placement_result(
+                                            cached_id, cached_status,
+                                            result=cached_result.get("result"),
+                                            error=cached_result.get("error")
+                                        )
+                                    except (ValueError, sqlite3.Error) as execution_error:
+                                        print("ARBITRAGE EXECUTION: сохранённый результат не согласован ({}).".format(
+                                            type(execution_error).__name__
+                                        ))
                                 send_message({
                                     "protocol": PROTOCOL_VERSION,
                                     "message_id": str(uuid.uuid4()),
