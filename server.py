@@ -1004,6 +1004,26 @@ def get_active_arbitrage_order_polling_state():
             bridge_command_store.get_order_close_operation("Bynex", order_id)
             if bridge_command_store is not None else None
         )
+        # Recover the crash window between persisting cancel_requested and
+        # committing the durable Bridge cancellation operation.
+        if operation is None and bridge_command_store is not None:
+            try:
+                cancel = request_order_close(
+                    "Bynex", order_id, source="arbitrage"
+                )
+                operation = cancel.get("operation") if isinstance(cancel, dict) else None
+            except Exception as recovery_error:
+                arbitrage_execution_store.set_leg_state(
+                    execution["execution_id"], leg_index, "paused",
+                    facts={"cancel_recovery_error": str(recovery_error)[:500]},
+                )
+                arbitrage_execution_store.set_execution_state(
+                    execution["execution_id"], "paused",
+                    reason="remainder_cancel_recovery_failed",
+                    current_leg=leg_index,
+                )
+                response["execution_state"] = "paused"
+                response["pause_reason"] = "remainder_cancel_recovery_failed"
         response["cancel_operation"] = operation
         response["cancel_requested"] = True
         if operation and operation.get("state") == "rejected":
@@ -1036,6 +1056,28 @@ def get_active_arbitrage_order_polling_state():
                 response["leg_state"] = "paused"
                 response["execution_state"] = "paused"
                 response["pause_reason"] = "remainder_cancel_rejected"
+    elif (
+        execution.get("state") == "cancelling_remainder"
+        and leg.get("state") in ("cancelled", "filled")
+    ):
+        # Recover a restart between persisting the terminal leg state and
+        # updating/finalizing its parent execution.
+        progress = arbitrage_execution_store.get_leg_fill_progress(
+            execution["execution_id"], leg_index
+        )
+        if leg.get("state") == "cancelled" and Decimal(progress["filled_amount"]) <= 0:
+            arbitrage_execution_store.finalize_execution(
+                execution["execution_id"], False, {},
+                stop_reason="order_cancelled_without_fills",
+            )
+            response["execution_state"] = "failed"
+        else:
+            arbitrage_execution_store.set_execution_state(
+                execution["execution_id"], "reconciling",
+                reason="remainder_cancelled",
+                current_leg=leg_index,
+            )
+            response["execution_state"] = "reconciling"
     return response
 
 
