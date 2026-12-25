@@ -4081,12 +4081,27 @@ function renderArbitrageExecutionDetail(item) {
         historyDetailLine("Старт", historyNumber(item.start_amount) + " " + item.start_currency),
         historyDetailLine("Причина остановки", item.stop_reason || "—")
     );
-    const actual = document.createElement("pre");
-    actual.style.whiteSpace = "pre-wrap";
-    actual.style.overflowWrap = "anywhere";
-    actual.textContent = "Фактический результат:\n" +
-        JSON.stringify(item.actual_result || {}, null, 2);
-    historyDetail.append(actual);
+    const actual = item.actual_result || {};
+    const actualSummary = document.createElement("section");
+    actualSummary.className = "history-detail-step";
+    actualSummary.append(document.createElement("h4"));
+    actualSummary.lastChild.textContent = "Фактический итог";
+    if (actual.profit !== null && actual.profit !== undefined) {
+        actualSummary.append(
+            historyDetailLine("Потрачено", (actual.spent_start_amount || "—") + " " + item.start_currency),
+            historyDetailLine("Получено", (actual.final_start_currency_amount || "—") + " " + item.start_currency),
+            historyDetailLine("Прибыль / убыток", (actual.profit || "—") + " " + (actual.profit_currency || item.start_currency))
+        );
+    } else {
+        actualSummary.append(historyDetailLine(
+            "Прибыль / убыток", "Не рассчитывались: цепочка не завершена в стартовой валюте"
+        ));
+    }
+    Object.entries(actual.fees || {}).forEach(([currency, amount]) => {
+        actualSummary.append(historyDetailLine("Комиссии · " + currency, amount));
+    });
+    historyDetail.append(actualSummary);
+
     (item.legs || []).forEach(leg => {
         const section = document.createElement("section");
         section.className = "history-detail-step";
@@ -4094,12 +4109,32 @@ function renderArbitrageExecutionDetail(item) {
         heading.textContent = (Number(leg.leg_index) + 1) + ". " +
             leg.pair + " · " + leg.side + " · " + leg.state;
         section.append(heading);
+        const facts = leg.facts || {};
+        const transactions = leg.transactions || [];
+        const filledAmount = transactions.reduce(
+            (sum, tx) => sum + (Number(tx.amount) || 0), 0
+        );
+        const quoteVolume = transactions.reduce(
+            (sum, tx) => sum + (Number(tx.amount) || 0) * (Number(tx.price) || 0), 0
+        );
+        const averagePrice = filledAmount > 0 ? quoteVolume / filledAmount : null;
+        const forecastPrice = facts.forecast_limit_price ||
+            (facts.forecast_step && facts.forecast_step.price) || "—";
+        const placedPrice = leg.requested_price || "—";
         section.append(
             historyDetailLine("BYNEX order ID", leg.order_id || "—"),
-            historyDetailLine("Запрошенный объём", leg.requested_amount || "—"),
-            historyDetailLine("Цена ордера", leg.requested_price || "—")
+            historyDetailLine("Расчётная лимитная цена", forecastPrice),
+            historyDetailLine("Лимитная цена размещения", placedPrice),
+            historyDetailLine("Запрошено / исполнено", (leg.requested_amount || "—") +
+                " / " + (filledAmount > 0 ? filledAmount.toPrecision(10).replace(/\\.?0+$/, "") : "0")),
+            historyDetailLine("Средняя фактическая цена", averagePrice === null ? "—" : averagePrice.toPrecision(10)),
+            historyDetailLine("Фактически потрачено", facts.actual_input_spent || "—"),
+            historyDetailLine("Получено после комиссий", facts.actual_net_output || "—")
         );
-        (leg.transactions || []).forEach(tx => {
+        Object.entries(facts.actual_fees || {}).forEach(([currency, amount]) => {
+            section.append(historyDetailLine("Фактическая комиссия · " + currency, amount));
+        });
+        transactions.forEach(tx => {
             section.append(historyDetailLine(
                 "Транзакция " + tx.transaction_id,
                 tx.amount + " @ " + tx.price +
