@@ -3787,7 +3787,8 @@ def monitor_loop():
 
             price_monitor_enabled = bool(current_config["auto_enabled"])
             arb = current_config.get("arbitrage") or {}
-            arbitrage_enabled = bool(arb.get("enabled"))
+            auto_execution_enabled = bool(arb.get("auto_execution_enabled"))
+            arbitrage_enabled = bool(arb.get("enabled") or auto_execution_enabled)
             cards = current_config["cards"]
             active_execution = (
                 arbitrage_execution_store.get_active_execution()
@@ -4118,7 +4119,8 @@ def monitor_loop():
             interval = int(config.get("interval", 2)) if config else 2
             active = bool(config and (
                 config.get("auto_enabled") or
-                (config.get("arbitrage") or {}).get("enabled")
+                (config.get("arbitrage") or {}).get("enabled") or
+                (config.get("arbitrage") or {}).get("auto_execution_enabled")
                 or active_execution is not None
             ))
         wake_event.wait(interval if active else 1)
