@@ -186,6 +186,33 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.assertEqual(execution["state"], "paused")
         self.assertEqual(execution["legs"][0]["state"], "paused")
 
+    def test_rejected_cancel_is_resolved_when_transactions_show_full_fill(self):
+        self.store.attach_placement_result(
+            self.execution_id, 0, self.request_id,
+            order_id="5852669117", command_state="completed",
+        )
+        self.store.set_leg_state(self.execution_id, 0, "cancel_requested")
+        self.store.set_execution_state(
+            self.execution_id, "cancelling_remainder", current_leg=0
+        )
+        bridge_store = Mock()
+        bridge_store.get_order_close_operation.return_value = {
+            "state": "rejected", "source": "arbitrage",
+        }
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "bridge_command_store", bridge_store), \
+             patch.object(
+                 self.store, "get_leg_fill_progress",
+                 return_value={"fully_filled": True, "filled_amount": "100"},
+             ):
+            state = server.get_active_arbitrage_order_polling_state()
+
+        self.assertEqual(state["execution_state"], "reconciling")
+        self.assertEqual(state["leg_state"], "filled")
+        execution = self.store.get_execution(self.execution_id)
+        self.assertEqual(execution["state"], "reconciling")
+        self.assertEqual(execution["legs"][0]["state"], "filled")
+
     def test_arbitrage_cancel_confirmation_keeps_partial_transactions(self):
         self.store.attach_placement_result(
             self.execution_id, 0, self.request_id,
