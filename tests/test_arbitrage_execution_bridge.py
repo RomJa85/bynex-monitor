@@ -866,6 +866,8 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.assertEqual(current["state"], "succeeded")
         self.assertEqual(current["actual_result"]["spent_start_amount"], "11")
         self.assertEqual(current["actual_result"]["final_start_currency_amount"], "42.7500")
+        self.assertEqual(current["actual_result"]["unspent_start_currency_amount"], "0.00")
+        self.assertEqual(current["actual_result"]["ending_start_currency_balance"], "42.7500")
         self.assertEqual(current["actual_result"]["profit"], "31.7500")
         self.assertEqual(
             current["actual_result"]["fees"],
@@ -1254,6 +1256,8 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
             "actual_result": {
                 "spent_start_amount": "100",
                 "final_start_currency_amount": "101.2",
+                "unspent_start_currency_amount": "0",
+                "ending_start_currency_balance": "101.2",
                 "profit": "1.2",
                 "profit_currency": "USDT",
                 "fees": {"BYN": "0.1"},
@@ -1264,6 +1268,7 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
 
         self.assertIn("USDT-BYN: 3.04", message)
         self.assertIn("Результат: 1.2 USDT", message)
+        self.assertIn("Итоговый баланс стартовой валюты: 101.2 USDT", message)
         self.assertIn("0.1 BYN", message)
 
     def test_failed_final_notification_does_not_report_profit(self):
