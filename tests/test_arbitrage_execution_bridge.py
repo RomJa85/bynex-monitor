@@ -559,18 +559,18 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         store, execution = self.make_preparing_execution()
         store.set_leg_state(execution["execution_id"], 0, "paused")
         store.set_execution_state(
-            self.execution_id, "paused",
+            execution["execution_id"], "paused",
             reason="balance_check_failed", current_leg=0,
         )
         with patch.object(server, "arbitrage_execution_store", store):
-            server.request_arbitrage_chain_resume(self.execution_id)
+            server.request_arbitrage_chain_resume(execution["execution_id"])
             result = server.advance_arbitrage_resume(
                 self.make_full_route_books(final_bid="100"),
                 {"fee": 0.1, "min_margin": 0.3,
                  "min_profit_by_currency": {"USDT": 0}, "threshold_logic": "and"},
             )
 
-        current = store.get_execution(self.execution_id)
+        current = store.get_execution(execution["execution_id"])
         self.assertEqual(result["reason"], "resume_route_not_profitable")
         self.assertEqual(current["state"], "failed")
         self.assertIsNone(current["actual_result"]["profit"])
