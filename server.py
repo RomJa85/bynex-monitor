@@ -3545,6 +3545,8 @@ def advance_arbitrage_balance_preparation():
         return {"advanced": True, "reason": "balance_sufficient"}
 
     with lock:
+        if not orders_state.get("initialized"):
+            return {"advanced": False, "reason": "waiting_for_open_orders_snapshot"}
         open_orders = [dict(item) for item in orders_state["open"].values()]
     selection = select_arbitrage_orders_to_cancel(
         open_orders, input_currency, available, input_amount
