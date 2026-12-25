@@ -270,6 +270,36 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
             "Bynex", "5852669117", "arbitrage"
         )
 
+    def test_cancelled_order_without_fills_finalizes_chain_as_failure(self):
+        self.store.attach_placement_result(
+            self.execution_id, 0, self.request_id,
+            order_id="5852669117", command_state="completed",
+        )
+        self.store.set_leg_state(self.execution_id, 0, "cancel_requested")
+        self.store.set_execution_state(
+            self.execution_id, "cancelling_remainder", current_leg=0
+        )
+        bridge_store = Mock()
+        bridge_store.get_order_close_operation.return_value = {
+            "state": "awaiting_verification", "source": "arbitrage",
+        }
+        bridge_store.update_order_close_state.return_value = True
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "bridge_command_store", bridge_store), \
+             patch.dict(server.orders_state, {
+                 "pending": {}, "open": {}, "closed": [],
+             }, clear=False):
+            result = server.process_order_transactions(
+                "5852669117", [], open_order_absent=True
+            )
+
+        self.assertTrue(result["close_confirmed"])
+        execution = self.store.get_execution(self.execution_id)
+        self.assertEqual(execution["state"], "failed")
+        self.assertEqual(execution["result_status"], "Неуспех")
+        self.assertEqual(execution["stop_reason"], "order_cancelled_without_fills")
+        self.assertIsNone(execution["actual_result"])
+
     def test_rejected_bridge_result_pauses_execution(self):
         with patch.object(server, "arbitrage_execution_store", self.store):
             server.reconcile_arbitrage_placement_result(
