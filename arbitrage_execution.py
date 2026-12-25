@@ -192,6 +192,19 @@ class ArbitrageExecutionStore:
         now = utc_now()
         with closing(self._connect()) as connection:
             try:
+                connection.execute("BEGIN IMMEDIATE")
+                active_states = tuple(sorted(ACTIVE_STATES))
+                placeholders = ",".join("?" for _ in active_states)
+                active = connection.execute(
+                    "SELECT execution_id FROM arbitrage_executions "
+                    "WHERE state IN ({}) LIMIT 1".format(placeholders),
+                    active_states,
+                ).fetchone()
+                if active is not None:
+                    raise ValueError(
+                        "Уже существует активная арбитражная цепочка: " +
+                        active["execution_id"]
+                    )
                 connection.execute("""
                     INSERT INTO arbitrage_executions (
                         execution_id, created_at, updated_at, state,
@@ -563,7 +576,13 @@ class ArbitrageExecutionStore:
         item["forecast"] = _decode(item.pop("forecast_json"), {})
         item["actual_result"] = _decode(item.pop("actual_result_json"), None)
         item["config_snapshot"] = _decode(item.pop("config_snapshot_json"), {})
-        item["legs"] = [self.get_leg(execution_id, leg["leg_index"]) for leg in legs]
+        item["legs"] = []
+        for leg_row in legs:
+            leg = self.get_leg(execution_id, leg_row["leg_index"])
+            leg["transactions"] = self.get_leg_transactions(
+                execution_id, leg_row["leg_index"]
+            )
+            item["legs"].append(leg)
         item["events"] = [{
             **dict(event), "details": _decode(event["details_json"], {}),
         } for event in events]
