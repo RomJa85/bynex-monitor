@@ -75,6 +75,24 @@ class WalletStartingAssetsTests(unittest.TestCase):
             manual,
         )
 
+    def test_auto_execution_is_disabled_by_default(self):
+        config = server.validate_config({
+            "cards": [{"id": "1", "pair": "USDT-BYN"}],
+            "arbitrage": {"enabled": True},
+        })
+        self.assertTrue(config["arbitrage"]["enabled"])
+        self.assertFalse(config["arbitrage"]["auto_execution_enabled"])
+
+    def test_auto_execution_flag_is_persisted_in_validated_config(self):
+        config = server.validate_config({
+            "cards": [{"id": "1", "pair": "USDT-BYN"}],
+            "arbitrage": {
+                "enabled": True,
+                "auto_execution_enabled": True,
+            },
+        })
+        self.assertTrue(config["arbitrage"]["auto_execution_enabled"])
+
     def test_config_preserves_three_currency_minimums(self):
         config = server.validate_config({
             "cards": [{"id": "1", "pair": "USDT-BYN"}],
