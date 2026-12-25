@@ -86,6 +86,58 @@ class ArbitrageExecutionStoreTests(unittest.TestCase):
             self.execution_id, 0
         )["placed_at"])
 
+    def test_actual_sell_output_subtracts_fee_in_received_currency(self):
+        self.store.record_placement_intent(
+            self.execution_id, 0, "request-id-actual-sell-123", "100", "3.00"
+        )
+        self.store.attach_placement_result(
+            self.execution_id, 0, "command-actual-sell", "5852669130"
+        )
+        self.store.record_transactions(self.execution_id, 0, [{
+            "id": "tx-actual-sell", "amount": "2", "price": "3.00",
+            "fee": "0.1", "feeCurrency": "BYN",
+        }])
+
+        actual = self.store.get_leg_actual_output(self.execution_id, 0)
+        self.assertEqual(actual["gross_output"], "6.00")
+        self.assertEqual(actual["net_output"], "5.90")
+        self.assertEqual(actual["fees"], {"BYN": "0.1"})
+        self.assertEqual(actual["output_currency"], "BYN")
+
+    def test_actual_buy_output_subtracts_fee_only_when_fee_is_in_output_currency(self):
+        self.store.add_leg(
+            self.execution_id, 1, "USDT-BYN", "BUY", "BYN", "USDT", "300", "3.00"
+        )
+        self.store.record_placement_intent(
+            self.execution_id, 1, "request-id-actual-buy-123", "100", "3.00"
+        )
+        self.store.attach_placement_result(
+            self.execution_id, 1, "command-actual-buy", "5852669131"
+        )
+        self.store.record_transactions(self.execution_id, 1, [{
+            "id": "tx-actual-buy", "amount": "10", "price": "3.00",
+            "fee": "0.02", "feeCurrency": "USDT",
+        }])
+
+        actual = self.store.get_leg_actual_output(self.execution_id, 1)
+        self.assertEqual(actual["gross_output"], "10")
+        self.assertEqual(actual["net_output"], "9.98")
+        self.assertEqual(actual["fees"], {"USDT": "0.02"})
+
+    def test_actual_output_rejects_fee_without_currency(self):
+        self.store.record_placement_intent(
+            self.execution_id, 0, "request-id-missing-fee-123", "100", "3.00"
+        )
+        self.store.attach_placement_result(
+            self.execution_id, 0, "command-missing-fee", "5852669132"
+        )
+        self.store.record_transactions(self.execution_id, 0, [{
+            "id": "tx-missing-fee-currency", "amount": "2", "price": "3.00",
+            "fee": "0.1",
+        }])
+        with self.assertRaisesRegex(ValueError, "валюта"):
+            self.store.get_leg_actual_output(self.execution_id, 0)
+
     def test_full_fill_is_distinguished_from_partial_fill(self):
         self.store.record_placement_intent(
             self.execution_id, 0, "request-id-full-fill-123", "100", "3.00"
