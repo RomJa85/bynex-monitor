@@ -511,6 +511,87 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.assertEqual(current["legs"][0]["facts"]["cost_basis_start_currency"], "10.5")
         self.assertEqual(Decimal(current["legs"][0]["facts"]["actual_net_output"]), Decimal("31.82"))
 
+    def make_full_route_books(self, final_bid="400"):
+        return [
+            {"pair": "USDT-BYN", "book": {
+                "bids": [{"price": 3.04, "volume": 100}],
+                "asks": [{"price": 3.05, "volume": 100}],
+            }},
+            {"pair": "LTC-BYN", "book": {
+                "bids": [{"price": 300, "volume": 10}],
+                "asks": [{"price": 311, "volume": 10}],
+            }},
+            {"pair": "LTC-USDT", "book": {
+                "bids": [{"price": float(final_bid), "volume": 10}],
+                "asks": [{"price": 410, "volume": 10}],
+            }},
+        ]
+
+    def test_resume_reprices_remaining_route_and_requires_profitability(self):
+        store, execution = self.make_preparing_execution()
+        store.set_leg_state(
+            execution["execution_id"], 0, "paused",
+            facts={"balance_check_error": "temporary"},
+        )
+        store.set_execution_state(
+            execution["execution_id"], "paused",
+            reason="balance_check_failed", current_leg=0,
+        )
+        with patch.object(server, "arbitrage_execution_store", store):
+            request = server.request_arbitrage_chain_resume(
+                execution["execution_id"]
+            )
+            result = server.advance_arbitrage_resume(
+                self.make_full_route_books(),
+                {"fee": 0.1, "min_margin": 0.3,
+                 "min_profit_by_currency": {"USDT": 0}, "threshold_logic": "and"},
+            )
+
+        current = store.get_execution(execution["execution_id"])
+        self.assertTrue(request["accepted"])
+        self.assertEqual(result["reason"], "resumed_after_profitable_recalculation")
+        self.assertEqual(current["state"], "preparing_balance")
+        self.assertEqual(current["current_leg"], 0)
+        self.assertEqual(current["legs"][0]["state"], "pending")
+        self.assertEqual(current["legs"][0]["facts"]["balance_ready"], False)
+
+    def test_resume_stops_without_profit_when_fresh_route_is_unprofitable(self):
+        store, execution = self.make_preparing_execution()
+        store.set_leg_state(self.execution_id, 0, "paused")
+        store.set_execution_state(
+            self.execution_id, "paused",
+            reason="balance_check_failed", current_leg=0,
+        )
+        with patch.object(server, "arbitrage_execution_store", store):
+            server.request_arbitrage_chain_resume(self.execution_id)
+            result = server.advance_arbitrage_resume(
+                self.make_full_route_books(final_bid="100"),
+                {"fee": 0.1, "min_margin": 0.3,
+                 "min_profit_by_currency": {"USDT": 0}, "threshold_logic": "and"},
+            )
+
+        current = store.get_execution(self.execution_id)
+        self.assertEqual(result["reason"], "resume_route_not_profitable")
+        self.assertEqual(current["state"], "failed")
+        self.assertIsNone(current["actual_result"]["profit"])
+
+    def test_resume_is_rejected_when_placement_outcome_may_be_unknown(self):
+        store, execution = self.make_preparing_execution()
+        store.record_placement_intent(
+            execution["execution_id"], 0,
+            "arb-resume-uncertain-request-123", "11", "3.04",
+        )
+        store.set_leg_state(
+            execution["execution_id"], 0, "paused",
+        )
+        store.set_execution_state(
+            execution["execution_id"], "paused",
+            reason="placement_result_uncertain", current_leg=0,
+        )
+        with patch.object(server, "arbitrage_execution_store", store):
+            with self.assertRaisesRegex(ValueError, "безопасно возобновить"):
+                server.request_arbitrage_chain_resume(execution["execution_id"])
+
     def test_final_leg_completion_records_actual_profit_and_fee_currencies(self):
         store, execution = self.make_preparing_execution()
         store.record_placement_intent(
