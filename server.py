@@ -940,6 +940,48 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
             orders_state["updated_at"] = utc_now()
     if pending is not None or close_confirmed:
         persist_orders_state()
+
+    # If this order belongs to a persisted arbitrage execution, retain the
+    # exchange-reported transactions independently from the ordinary order
+    # history. Missing price/ID facts must pause reconciliation, never be
+    # replaced with estimates.
+    if arbitrage_execution_store is not None:
+        try:
+            execution_leg = arbitrage_execution_store.find_leg_by_order_id(order_id)
+            if execution_leg is not None:
+                if any(
+                    not isinstance(item, dict)
+                    or item.get("price") in (None, "")
+                    or item.get("id", item.get("transactionId", item.get("transaction_id"))) in (None, "")
+                    for item in transactions
+                ):
+                    arbitrage_execution_store.set_execution_state(
+                        execution_leg["execution_id"],
+                        "paused",
+                        reason="transaction_facts_incomplete",
+                        current_leg=execution_leg["leg_index"],
+                    )
+                else:
+                    arbitrage_execution_store.record_transactions(
+                        execution_leg["execution_id"],
+                        execution_leg["leg_index"],
+                        transactions,
+                        exchange_name="Bynex",
+                    )
+        except (ValueError, sqlite3.Error) as execution_error:
+            print("ARBITRAGE EXECUTION: транзакции не сохранены ({}).".format(
+                type(execution_error).__name__
+            ))
+            try:
+                if execution_leg is not None:
+                    arbitrage_execution_store.set_execution_state(
+                        execution_leg["execution_id"],
+                        "paused",
+                        reason="transaction_reconciliation_error",
+                        current_leg=execution_leg["leg_index"],
+                    )
+            except Exception:
+                pass
     return result
 
 
