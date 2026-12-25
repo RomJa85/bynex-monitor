@@ -871,6 +871,7 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.assertEqual(current["actual_result"]["unspent_start_currency_amount"], "0")
         self.assertEqual(current["actual_result"]["ending_start_currency_balance"], "42.7500")
         self.assertEqual(current["actual_result"]["profit"], "31.7500")
+        self.assertEqual(current["actual_result"]["profit_scope"], "full_start_currency_cycle")
         self.assertEqual(
             current["actual_result"]["fees"],
             {"BYN": "0.1", "LTC": "0.0001", "USDT": "0.01"},
