@@ -1407,7 +1407,7 @@
             command.params?.exchange_name !== "Bynex" ||
             typeof command.params?.order_id !== "string" ||
             !/^\d{1,80}$/.test(command.params.order_id) ||
-            !["manual", "monitor_event"].includes(command.params.source)) {
+            !["manual", "monitor_event", "arbitrage"].includes(command.params.source)) {
             return { ok: false, error: "command_not_allowed" };
         }
         if (command.expires_at && Date.parse(command.expires_at) <= Date.now()) {
