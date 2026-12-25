@@ -2350,6 +2350,8 @@ def persist_arbitrage_execution_plan(route, config_snapshot):
         raise RuntimeError("Хранилище автоисполнения не инициализировано")
 
     plan = build_arbitrage_execution_plan(route)
+    if len(plan["legs"]) != 3:
+        raise ValueError("Новая арбитражная цепочка должна содержать три этапа")
     execution = arbitrage_execution_store.create_execution(
         plan["start_currency"],
         plan["start_amount"],
