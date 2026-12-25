@@ -619,6 +619,41 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.assertEqual(current["legs"][0]["state"], "pending")
         self.assertEqual(current["legs"][0]["facts"]["balance_ready"], False)
 
+    def test_resume_after_reconciled_leg_reprices_only_remaining_steps(self):
+        store, execution = self.make_preparing_execution()
+        store.set_leg_state(
+            execution["execution_id"], 0, "filled",
+            facts={
+                "actual_flow_reconciled": True,
+                "actual_net_output": "33.34",
+                "cost_basis_start_currency": "11",
+            },
+        )
+        store.set_leg_state(
+            execution["execution_id"], 1, "paused",
+            facts={"balance_check_error": "temporary"},
+        )
+        store.set_execution_state(
+            execution["execution_id"], "paused",
+            reason="remaining_leg_plan_update_failed", current_leg=0,
+        )
+        with patch.object(server, "arbitrage_execution_store", store):
+            request = server.request_arbitrage_chain_resume(
+                execution["execution_id"]
+            )
+            result = server.advance_arbitrage_resume(
+                self.make_remaining_route_books(),
+                {"fee": 0.1, "min_margin": 0.3,
+                 "min_profit_by_currency": {"USDT": 0}, "threshold_logic": "and"},
+            )
+
+        current = store.get_execution(execution["execution_id"])
+        self.assertTrue(request["accepted"])
+        self.assertEqual(current["current_leg"], 1)
+        self.assertEqual(result["reason"], "resumed_after_profitable_recalculation")
+        self.assertEqual(current["state"], "preparing_balance")
+        self.assertEqual(current["legs"][1]["state"], "pending")
+
     def test_resume_stops_without_profit_when_fresh_route_is_unprofitable(self):
         store, execution = self.make_preparing_execution()
         store.set_leg_state(execution["execution_id"], 0, "paused")
