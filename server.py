@@ -2523,6 +2523,17 @@ def advance_arbitrage_after_fill(order_books, arbitrage_settings):
     remaining_steps = (
         (execution.get("route_snapshot") or {}).get("steps") or []
     )[leg_index + 1:]
+    required_pairs = {
+        str((step.get("edge") or {}).get("pair") or "").upper()
+        for step in remaining_steps if isinstance(step, dict)
+    }
+    available_pairs = {
+        str(item.get("pair") or "").upper()
+        for item in (order_books or []) if isinstance(item, dict)
+    }
+    if not required_pairs.issubset(available_pairs):
+        return {"advanced": False, "reason": "waiting_for_fresh_orderbooks"}
+
     try:
         fee_rate = float((arbitrage_settings or {}).get("fee", 0.1)) / 100.0
         recalculated = recalculate_arbitrage_remaining_route(
@@ -2544,12 +2555,23 @@ def advance_arbitrage_after_fill(order_books, arbitrage_settings):
         return {"advanced": False, "reason": "remaining_route_recalculation_failed"}
 
     if recalculated is None:
-        arbitrage_execution_store.set_execution_state(
-            execution["execution_id"], "paused",
-            reason="remaining_route_unavailable",
-            current_leg=leg_index,
+        arbitrage_execution_store.finalize_execution(
+            execution["execution_id"],
+            False,
+            {
+                "completed_legs": leg_index + 1,
+                "legs": actual_legs,
+                "fees": {
+                    currency: str(amount)
+                    for currency, amount in aggregated_fees.items()
+                },
+                "profit": None,
+                "profit_currency": None,
+                "reason": "remaining_route_unavailable",
+            },
+            stop_reason="remaining_route_unavailable",
         )
-        return {"advanced": False, "reason": "remaining_route_unavailable"}
+        return {"advanced": True, "reason": "remaining_route_unavailable"}
 
     gate_route = {
         "currency": start_currency,
