@@ -303,6 +303,22 @@ class ArbitrageExecutionStoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.finalize_execution(self.execution_id, True, result)
 
+    def test_success_can_include_partially_filled_leg_with_cancelled_remainder(self):
+        self.store.set_leg_state(
+            self.execution_id, 0, "partially_filled_cancelled"
+        )
+        result = {
+            "spent_start_amount": "50",
+            "final_start_currency_amount": "51",
+            "profit": "1",
+            "profit_currency": "USDT",
+        }
+        finalized = self.store.finalize_execution(
+            self.execution_id, True, result
+        )
+        self.assertEqual(finalized["state"], "succeeded")
+        self.assertEqual(finalized["legs"][0]["state"], "partially_filled_cancelled")
+
     def test_failed_execution_cannot_contain_calculated_profit(self):
         with self.assertRaises(ValueError):
             self.store.finalize_execution(
