@@ -1170,6 +1170,7 @@ input[type="checkbox"] {
     <!-- История автоматических расчётов арбитража -->
     <div class="panel orders-panel" id="arbitrage-history-panel">
         <h2>История арбитража</h2>
+        <div id="activeArbitrageExecution" class="history-meta" hidden></div>
         <div class="history-toolbar">
             <label>Дата с <input type="date" id="historyDateFrom"></label>
             <label>Дата по <input type="date" id="historyDateTo"></label>
@@ -3838,7 +3839,7 @@ async function loadArbitrageHistory() {
 }
 function renderArbitrageHistory(data) {
     historyBody.replaceChildren();
-    if (!data.items.length) {
+    if (!data.items.length && !(data.executions || []).length) {
         const row = document.createElement("tr");
         const cell = document.createElement("td");
         cell.colSpan = 9;
@@ -3877,6 +3878,56 @@ function renderArbitrageHistory(data) {
             historyBody.append(row);
         });
     }
+
+    (data.executions || []).forEach(item => {
+        const actual = item.actual_result || {};
+        const row = document.createElement("tr");
+        const remaining = actual.remaining_assets && typeof actual.remaining_assets === "object"
+            ? Object.entries(actual.remaining_assets).map(([currency, amount]) =>
+                historyNumber(amount) + " " + currency).join(", ")
+            : "—";
+        const profit = actual.profit == null
+            ? "—"
+            : ((Number(actual.profit) > 0 ? "+" : "") +
+                historyNumber(actual.profit) + " " +
+                (actual.profit_currency || item.start_currency));
+        const finalAmount = actual.final_start_currency_amount != null
+            ? historyNumber(actual.final_start_currency_amount) + " " + item.start_currency
+            : remaining;
+        const fees = Array.isArray(actual.fees)
+            ? actual.fees.map(fee => historyNumber(fee.amount) + " " + (fee.currency || "")).join(", ")
+            : "—";
+        const values = [
+            orderDate(item.created_at),
+            historyAmount(item.start_amount, item.start_currency) + " " + item.start_currency,
+            finalAmount,
+            profit,
+            "—",
+            fees || "—",
+            "—",
+            item.result_status || "—"
+        ];
+        values.forEach((value, index) => {
+            const cell = document.createElement("td");
+            cell.textContent = value;
+            if (index === 3 || index === 4) cell.className = "numeric";
+            if (index === 7) cell.className = item.result_status === "Успех"
+                ? "history-result-ok" : "history-result-no";
+            row.append(cell);
+        });
+        const actionCell = document.createElement("td");
+        const detailButton = document.createElement("button");
+        detailButton.type = "button";
+        detailButton.className = "history-row-button";
+        detailButton.textContent = "Исполнение · " + String(item.execution_id).slice(0, 8);
+        detailButton.addEventListener("click", () =>
+            loadArbitrageExecutionDetail(item.execution_id));
+        actionCell.append(detailButton);
+        row.append(actionCell);
+        historyBody.append(row);
+    });
+
+    renderActiveArbitrageExecution(data.active_execution || null);
     historyPageLabel.textContent = data.pages
         ? "Страница " + data.page + " из " + data.pages
         : "Страница —";
@@ -3884,6 +3935,90 @@ function renderArbitrageHistory(data) {
     historyNext.disabled = !data.pages || data.page >= data.pages;
     historyMeta.textContent = "Записей: " + data.total + " · На странице: " + data.items.length;
 }
+function renderActiveArbitrageExecution(execution) {
+    const container = document.getElementById("activeArbitrageExecution");
+    if (!container) return;
+    container.replaceChildren();
+    if (!execution) {
+        container.hidden = true;
+        return;
+    }
+    container.hidden = false;
+    const leg = (execution.legs || []).find(item =>
+        Number(item.leg_index) === Number(execution.current_leg));
+    const summary = document.createElement("div");
+    summary.textContent = "Активная цепочка " + execution.execution_id +
+        " · состояние: " + execution.state +
+        " · этап: " + (Number(execution.current_leg) + 1) +
+        (leg ? " · " + leg.pair + " · ордер: " + (leg.order_id || "ожидание ID") : "") +
+        (execution.stop_reason ? " · причина: " + execution.stop_reason : "");
+    container.append(summary);
+}
+
+async function loadArbitrageExecutionDetail(executionId) {
+    historyDetail.hidden = false;
+    historyDetail.textContent = "Загрузка исполнения...";
+    try {
+        const response = await fetch(API_BASE + "/api/arbitrage/history?execution_id=" +
+            encodeURIComponent(executionId), { method: "GET", cache: "no-store" });
+        const item = await response.json();
+        if (!response.ok) throw new Error(item.error || ("HTTP " + response.status));
+        renderArbitrageExecutionDetail(item);
+        historyDetail.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    } catch (error) {
+        historyDetail.textContent = "Не удалось загрузить исполнение: " + error.message;
+    }
+}
+
+function renderArbitrageExecutionDetail(item) {
+    historyDetail.replaceChildren();
+    const header = document.createElement("div");
+    header.style.display = "flex";
+    header.style.justifyContent = "space-between";
+    header.style.alignItems = "center";
+    const title = document.createElement("h3");
+    title.textContent = "Исполнение " + item.execution_id;
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "history-secondary";
+    close.textContent = "Закрыть";
+    close.addEventListener("click", () => { historyDetail.hidden = true; });
+    header.append(title, close);
+    historyDetail.append(header);
+    historyDetail.append(
+        historyDetailLine("Статус", item.result_status || item.state),
+        historyDetailLine("Старт", historyNumber(item.start_amount) + " " + item.start_currency),
+        historyDetailLine("Причина остановки", item.stop_reason || "—")
+    );
+    const actual = document.createElement("pre");
+    actual.style.whiteSpace = "pre-wrap";
+    actual.style.overflowWrap = "anywhere";
+    actual.textContent = "Фактический результат:\n" +
+        JSON.stringify(item.actual_result || {}, null, 2);
+    historyDetail.append(actual);
+    (item.legs || []).forEach(leg => {
+        const section = document.createElement("section");
+        section.className = "history-detail-step";
+        const heading = document.createElement("h4");
+        heading.textContent = (Number(leg.leg_index) + 1) + ". " +
+            leg.pair + " · " + leg.side + " · " + leg.state;
+        section.append(heading);
+        section.append(
+            historyDetailLine("BYNEX order ID", leg.order_id || "—"),
+            historyDetailLine("Запрошенный объём", leg.requested_amount || "—"),
+            historyDetailLine("Цена ордера", leg.requested_price || "—")
+        );
+        (leg.transactions || []).forEach(tx => {
+            section.append(historyDetailLine(
+                "Транзакция " + tx.transaction_id,
+                tx.amount + " @ " + tx.price +
+                (tx.fee == null ? "" : " · комиссия " + tx.fee + " " + (tx.fee_currency || ""))
+            ));
+        });
+        historyDetail.append(section);
+    });
+}
+
 async function loadArbitrageHistoryDetail(id) {
     historyDetail.hidden = false;
     historyDetail.textContent = "Загрузка подробностей...";
