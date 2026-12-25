@@ -501,6 +501,15 @@ class ArbitrageExecutionStore:
             raise ValueError("Фактический результат должен быть объектом")
         state = "succeeded" if succeeded else "failed"
         result_status = "Успех" if succeeded else "Неуспех"
+        if succeeded:
+            required = (
+                "spent_start_amount", "final_start_currency_amount",
+                "profit", "profit_currency",
+            )
+            if any(actual_result.get(key) is None for key in required):
+                raise ValueError("Для успеха необходим полный фактический финансовый результат")
+        elif actual_result.get("profit") is not None:
+            raise ValueError("Для неуспешной цепочки нельзя рассчитывать прибыль/убыток")
         with closing(self._connect()) as connection:
             row = connection.execute(
                 "SELECT state FROM arbitrage_executions WHERE execution_id = ?",
@@ -510,6 +519,12 @@ class ArbitrageExecutionStore:
                 raise ValueError("Цепочка не найдена")
             if row["state"] in TERMINAL_STATES:
                 raise ValueError("Цепочка уже завершена")
+            legs = connection.execute("""
+                SELECT state FROM arbitrage_execution_legs
+                WHERE execution_id = ? ORDER BY leg_index
+            """, (execution_id,)).fetchall()
+            if succeeded and (not legs or any(leg["state"] != "filled" for leg in legs)):
+                raise ValueError("Успех возможен только после подтверждения всех этапов")
             connection.execute("""
                 UPDATE arbitrage_executions
                 SET state = ?, result_status = ?, actual_result_json = ?,
