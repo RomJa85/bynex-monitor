@@ -13,6 +13,7 @@ import uuid
 from diagnostic_events import DiagnosticEventStore
 from diagnostic_journal import DiagnosticJournal
 from balance_history import BalanceHistory
+from arbitrage_execution import ArbitrageExecutionStore
 from order_placement import normalize_order_request, DEFAULT_TAKER_FEE, pair_rules
 from bridge_command_channel import (
     BridgeCommandStore, BridgeTicketStore, PROTOCOL_VERSION,
@@ -157,6 +158,7 @@ orderbook_upstream_semaphore = threading.BoundedSemaphore(3)
 diagnostic_journal = DiagnosticJournal(os.path.join(BASE_DIR, "diagnostics"))
 diagnostic_event_store = DiagnosticEventStore(journal=diagnostic_journal)
 bridge_command_store = None
+arbitrage_execution_store = None
 bridge_ticket_store = BridgeTicketStore()
 bridge_config_updates = queue.Queue(maxsize=1)
 bridge_connection_state = {
@@ -2786,7 +2788,16 @@ class BynexHandler(SimpleHTTPRequestHandler):
                     else:
                         self.send_json(200, item)
                 else:
-                    self.send_json(200, get_arbitrage_history(params))
+                    history = get_arbitrage_history(params)
+                    if arbitrage_execution_store is not None:
+                        history["executions"] = arbitrage_execution_store.list_history(
+                            limit=min(1000, max(1, int(params.get("execution_limit", ["100"])[0])))
+                        )
+                        history["active_execution"] = arbitrage_execution_store.get_active_execution()
+                    else:
+                        history["executions"] = []
+                        history["active_execution"] = None
+                    self.send_json(200, history)
             except ValueError as error:
                 self.send_json(400, {"error": str(error)})
             return
@@ -3526,7 +3537,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
 
 
 def main():
-    global config, fired_state, monitor_thread, admin_settings
+    global config, fired_state, monitor_thread, admin_settings, arbitrage_execution_store
     global orderbook_upstream_semaphore, diagnostic_journal, diagnostic_event_store
     global DIAGNOSTICS_ROLLING, timing_samples, HTTP_DIAGNOSTICS_MAX_ROUTES
     global EXTENSION_ORIGIN, telegram_notification_settings
@@ -3565,6 +3576,10 @@ def main():
     except ValueError as error:
         print("WARNING: {}. Используются безопасные значения по умолчанию.".format(error))
         admin_settings = DEFAULT_SETTINGS
+    arbitrage_execution_store = ArbitrageExecutionStore(
+        ARBITRAGE_HISTORY_DB,
+        timeout_seconds=get_arbitrage_archive_settings()["sqlite_timeout_seconds"],
+    )
     telegram_notification_settings = load_telegram_notification_settings()
     config = validate_config(read_json(CONFIG_FILE, DEFAULT_CONFIG))
     if not os.path.exists(CONFIG_FILE):
