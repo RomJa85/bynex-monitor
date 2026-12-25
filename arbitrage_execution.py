@@ -543,6 +543,24 @@ class ArbitrageExecutionStore:
             connection.commit()
         return self.get_execution(execution_id)
 
+    def find_leg_by_order_id(self, order_id):
+        order_id = str(order_id or "").strip()
+        if not order_id:
+            return None
+        with closing(self._connect()) as connection:
+            row = connection.execute("""
+                SELECT execution_id, leg_index
+                FROM arbitrage_execution_legs
+                WHERE order_id = ?
+                LIMIT 1
+            """, (order_id,)).fetchone()
+        if row is None:
+            return None
+        return {
+            "execution_id": row["execution_id"],
+            "leg_index": row["leg_index"],
+        }
+
     def get_leg_transactions(self, execution_id, leg_index):
         with closing(self._connect()) as connection:
             rows = connection.execute("""
