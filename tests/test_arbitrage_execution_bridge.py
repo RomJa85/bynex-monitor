@@ -408,6 +408,93 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
                     }},
                 )
 
+    def make_preparing_execution(self):
+        store = ArbitrageExecutionStore(
+            os.path.join(self.temp.name, "balance-preparation.db")
+        )
+        with patch.object(server, "arbitrage_execution_store", store):
+            execution = server.persist_arbitrage_execution_plan(
+                self.make_persistable_route(),
+                {"arbitrage": {"auto_execution_enabled": True}},
+            )
+        return store, execution
+
+    def test_balance_preparation_advances_only_after_confirmed_available_balance(self):
+        store, execution = self.make_preparing_execution()
+        request_id = "arb-balance-check-request-123"
+        store.set_leg_state(
+            execution["execution_id"], 0, "pending",
+            facts={"balance_request_id": request_id, "balance_attempt": 0},
+        )
+        bridge_store = Mock()
+        bridge_store.get.return_value = {
+            "status": "succeeded",
+            "result": {
+                "ok": True,
+                "result": {
+                    "available_base": "12",
+                    "available_quote": "100",
+                },
+            },
+        }
+        with patch.object(server, "arbitrage_execution_store", store), \
+             patch.object(server, "bridge_command_store", bridge_store):
+            result = server.advance_arbitrage_balance_preparation()
+
+        self.assertEqual(result["reason"], "balance_sufficient")
+        current = store.get_execution(execution["execution_id"])
+        self.assertEqual(current["state"], "placing_order")
+        self.assertTrue(current["legs"][0]["facts"]["balance_ready"])
+        self.assertEqual(
+            current["legs"][0]["facts"]["balance_currency"], "USDT"
+        )
+
+    def test_balance_preparation_cancels_worst_order_when_balance_is_locked(self):
+        store, execution = self.make_preparing_execution()
+        request_id = "arb-balance-check-locked-123"
+        store.set_leg_state(
+            execution["execution_id"], 0, "pending",
+            facts={"balance_request_id": request_id, "balance_attempt": 0},
+        )
+        bridge_store = Mock()
+        bridge_store.get.return_value = {
+            "status": "succeeded",
+            "result": {
+                "ok": True,
+                "result": {
+                    "available_base": "1",
+                    "available_quote": "100",
+                },
+            },
+        }
+        bridge_store.get_order_close_operation.return_value = None
+        bridge_store.enqueue_order_cancel.return_value = {
+            "created": True, "operation": {"state": "queued"},
+        }
+        with patch.object(server, "arbitrage_execution_store", store), \
+             patch.object(server, "bridge_command_store", bridge_store), \
+             patch.dict(server.orders_state, {
+                 "open": {
+                     "Bynex:1001": {
+                         "id": "1001", "pair": "USDT-BYN",
+                         "side": "SELL", "price": "3.07", "rest": "20",
+                     },
+                     "Bynex:1002": {
+                         "id": "1002", "pair": "USDT-BYN",
+                         "side": "SELL", "price": "3.06", "rest": "20",
+                     },
+                 },
+             }, clear=False):
+            result = server.advance_arbitrage_balance_preparation()
+
+        self.assertEqual(result["reason"], "balance_order_cancel_queued")
+        self.assertEqual(result["order_id"], "1001")
+        bridge_store.enqueue_order_cancel.assert_called_once_with(
+            "Bynex", "1001", "arbitrage"
+        )
+        facts = store.get_execution(execution["execution_id"])["legs"][0]["facts"]
+        self.assertEqual(facts["balance_cancel_order_id"], "1001")
+
     def test_arbitrage_balance_request_uses_durable_request_id(self):
         bridge_store = Mock()
         bridge_store.enqueue_order_balance.return_value = {
