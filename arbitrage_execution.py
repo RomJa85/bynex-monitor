@@ -556,28 +556,37 @@ class ArbitrageExecutionStore:
                 requested_amount > 0 and filled_amount >= requested_amount
             )
             has_fills = filled_amount > 0
+            old_state = leg["state"]
+            if old_state in (
+                "cancel_requested", "partially_filled_cancelled",
+                "cancelled", "paused", "failed",
+            ):
+                new_state = old_state
+            elif is_fully_filled:
+                new_state = "filled"
+            elif has_fills:
+                new_state = "partially_filled"
+            else:
+                new_state = old_state
+            checked_at = utc_now()
             connection.execute("""
                 UPDATE arbitrage_execution_legs
-                SET last_checked_at = ?, state = CASE
-                    WHEN state IN ('cancel_requested', 'partially_filled_cancelled', 'cancelled', 'paused', 'failed')
-                        THEN state
-                    WHEN ? = 1 THEN 'filled'
-                    WHEN ? = 1 THEN 'partially_filled'
-                    ELSE state END
+                SET last_checked_at = ?, state = ?
                 WHERE execution_id = ? AND leg_index = ?
             """, (
-                utc_now(), int(is_fully_filled), int(has_fills),
-                execution_id, int(leg_index),
+                checked_at, new_state, execution_id, int(leg_index),
             ))
-            connection.execute(
-                "UPDATE arbitrage_executions SET updated_at = ? WHERE execution_id = ?",
-                (utc_now(), execution_id),
-            )
-            self._event(
-                connection, execution_id, "transactions_reconciled",
-                leg_index=int(leg_index),
-                details={"received": len(transactions), "inserted": inserted},
-            )
+            if inserted or new_state != old_state:
+                connection.execute(
+                    "UPDATE arbitrage_executions SET updated_at = ? WHERE execution_id = ?",
+                    (checked_at, execution_id),
+                )
+                self._event(
+                    connection, execution_id, "transactions_reconciled",
+                    old_state=old_state, new_state=new_state,
+                    leg_index=int(leg_index),
+                    details={"received": len(transactions), "inserted": inserted},
+                )
             connection.commit()
         return {"received": len(transactions), "inserted": inserted,
                 "transactions": self.get_leg_transactions(execution_id, int(leg_index))}
