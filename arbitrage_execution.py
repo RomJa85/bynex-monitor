@@ -9,6 +9,7 @@ import math
 import os
 import sqlite3
 import uuid
+from decimal import Decimal, InvalidOperation
 from contextlib import closing
 from datetime import datetime, timezone
 
@@ -433,7 +434,8 @@ class ArbitrageExecutionStore:
         inserted = 0
         with closing(self._connect()) as connection:
             leg = connection.execute("""
-                SELECT order_id, output_currency FROM arbitrage_execution_legs
+                SELECT order_id, output_currency, requested_amount, state
+                FROM arbitrage_execution_legs
                 WHERE execution_id = ? AND leg_index = ?
             """, (execution_id, int(leg_index))).fetchone()
             if leg is None:
@@ -472,18 +474,35 @@ class ArbitrageExecutionStore:
                     _json(item), utc_now(),
                 ))
                 inserted += max(0, cursor.rowcount)
+            filled_rows = connection.execute("""
+                SELECT amount FROM arbitrage_execution_transactions
+                WHERE execution_id = ? AND leg_index = ?
+            """, (execution_id, int(leg_index))).fetchall()
+            filled_amount = sum(
+                (Decimal(str(row["amount"])) for row in filled_rows),
+                Decimal("0"),
+            )
+            try:
+                requested_amount = Decimal(str(leg["requested_amount"] or "0"))
+            except InvalidOperation:
+                requested_amount = Decimal("0")
+            is_fully_filled = (
+                requested_amount > 0 and filled_amount >= requested_amount
+            )
+            has_fills = filled_amount > 0
             connection.execute("""
                 UPDATE arbitrage_execution_legs
                 SET last_checked_at = ?, state = CASE
-                    WHEN state IN ('placement_intent', 'placement_queued', 'order_open')
-                         AND EXISTS (
-                             SELECT 1 FROM arbitrage_execution_transactions t
-                             WHERE t.execution_id = arbitrage_execution_legs.execution_id
-                               AND t.leg_index = arbitrage_execution_legs.leg_index
-                         ) THEN 'partially_filled'
+                    WHEN state IN ('cancel_requested', 'cancelled', 'paused', 'failed')
+                        THEN state
+                    WHEN ? = 1 THEN 'filled'
+                    WHEN ? = 1 THEN 'partially_filled'
                     ELSE state END
                 WHERE execution_id = ? AND leg_index = ?
-            """, (utc_now(), execution_id, int(leg_index)))
+            """, (
+                utc_now(), int(is_fully_filled), int(has_fills),
+                execution_id, int(leg_index),
+            ))
             connection.execute(
                 "UPDATE arbitrage_executions SET updated_at = ? WHERE execution_id = ?",
                 (utc_now(), execution_id),
