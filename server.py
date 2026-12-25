@@ -2470,9 +2470,14 @@ def advance_arbitrage_placement():
         )
         return {"advanced": False, "reason": "waiting_for_placement_result"}
 
+    result_status = (
+        "succeeded" if status == "succeeded"
+        else "failed" if status == "failed"
+        else "uncertain"
+    )
     reconcile_arbitrage_placement_result(
         request_id,
-        "succeeded" if status == "succeeded" else "failed",
+        result_status,
         result=command.get("result"),
         error=command.get("error"),
     )
