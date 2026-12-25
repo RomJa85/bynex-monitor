@@ -2268,6 +2268,7 @@ def finalize_arbitrage_user_cancelled(execution_id, current_leg, reason="user_ca
     execution = arbitrage_execution_store.get_execution(execution_id)
     completed = []
     fees = {}
+    residual_assets = {}
     for leg in (execution or {}).get("legs", [])[:int(current_leg) + 1]:
         facts = dict(leg.get("facts") or {})
         completed.append({
@@ -2296,10 +2297,23 @@ def finalize_arbitrage_user_cancelled(execution_id, current_leg, reason="user_ca
             fees[currency] = (
                 Decimal(fees.get(currency, "0")) + Decimal(str(amount))
             )
+        residual_currency = str(facts.get("unspent_input_currency") or "").upper()
+        try:
+            residual_amount = Decimal(str(facts.get("unspent_input_amount") or "0"))
+        except (InvalidOperation, ValueError, TypeError):
+            residual_amount = Decimal("0")
+        if residual_currency and residual_amount > 0:
+            residual_assets[residual_currency] = (
+                Decimal(residual_assets.get(residual_currency, "0"))
+                + residual_amount
+            )
     actual_result = {
         "completed_legs": len(completed),
         "legs": completed,
         "fees": {currency: str(amount) for currency, amount in fees.items()},
+        "residual_assets": {
+            currency: str(amount) for currency, amount in residual_assets.items()
+        },
         "profit": None,
         "profit_currency": None,
         "reason": reason,
