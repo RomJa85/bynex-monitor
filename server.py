@@ -1450,10 +1450,14 @@ def request_order_close(exchange_name, order_id, source="manual"):
             return {"created": False, "operation": existing}
 
         order = orders_state["open"].get(storage_key)
-        if order is None:
-            raise ValueError("Ордер отсутствует среди открытых ордеров")
-        if order.get("state") not in ("open", "partially_filled_open"):
-            raise ValueError("Текущее состояние ордера не допускает отмену")
+        # Automated execution already has a confirmed exchange order ID. Its
+        # cancel must not depend on the slower UI open-orders snapshot; the
+        # Bridge performs its own fresh exchange-side verification.
+        if source != "arbitrage":
+            if order is None:
+                raise ValueError("Ордер отсутствует среди открытых ордеров")
+            if order.get("state") not in ("open", "partially_filled_open"):
+                raise ValueError("Текущее состояние ордера не допускает отмену")
 
         return bridge_command_store.enqueue_order_cancel(
             exchange_name, order_id, source
