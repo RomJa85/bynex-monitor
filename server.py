@@ -1444,6 +1444,7 @@ def validate_config(candidate):
 
     result["arbitrage"] = {
         "enabled": bool(arb.get("enabled", False)),
+        "auto_execution_enabled": bool(arb.get("auto_execution_enabled", False)),
         "starting_assets": starting_assets,
         "wallet_sync_enabled": wallet_sync_enabled,
         "wallet_asset_minimums": wallet_asset_minimums,
