@@ -38,6 +38,8 @@ DEFAULT_SETTINGS = {
         "diagnostic_events_max_count": 200,
         "diagnostic_journal_max_mb": 5,
         "diagnostic_journal_backup_count": 5,
+        "arbitrage_no_transaction_timeout_seconds": 5,
+        "arbitrage_transaction_poll_interval_ms": 500,
     },
     "arbitrage_archive": {
         "enabled": True,
@@ -118,6 +120,8 @@ SERVER_SETTING_DEFINITIONS = {
     "diagnostic_events_max_count": {"title": "Максимум событий диагностики в памяти", "min": 50, "max": 2000, "unit": "событий", "apply": "restart"},
     "diagnostic_journal_max_mb": {"title": "Максимальный размер одного журнала диагностики", "min": 1, "max": 100, "unit": "МБ", "apply": "restart"},
     "diagnostic_journal_backup_count": {"title": "Количество архивов журнала диагностики", "min": 0, "max": 20, "unit": "файлов", "apply": "restart"},
+    "arbitrage_no_transaction_timeout_seconds": {"title": "Тайм-аут отсутствия новых транзакций арбитража", "min": 1, "max": 60, "unit": "сек.", "apply": "next"},
+    "arbitrage_transaction_poll_interval_ms": {"title": "Интервал ускоренной проверки транзакций арбитража", "min": 100, "max": 5000, "unit": "мс", "apply": "next"},
 }
 
 ARCHIVE_SETTING_DEFINITIONS = {
