@@ -346,6 +346,56 @@ class ArbitrageExecutionStore:
             connection.commit()
         return self.get_leg(execution_id, int(leg_index))
 
+    def update_pending_leg_plan(self, execution_id, leg_index,
+                                requested_amount, requested_price, facts=None):
+        """Refresh a not-yet-placed leg from the latest market calculation."""
+        try:
+            amount = Decimal(str(requested_amount))
+            price = Decimal(str(requested_price))
+        except (InvalidOperation, TypeError, ValueError):
+            raise ValueError("Некорректные объём или цена обновлённого этапа") from None
+        if (
+            not amount.is_finite() or amount <= 0
+            or not price.is_finite() or price <= 0
+        ):
+            raise ValueError("Объём и цена обновлённого этапа должны быть положительными")
+        with closing(self._connect()) as connection:
+            row = connection.execute("""
+                SELECT state, request_id, facts_json
+                FROM arbitrage_execution_legs
+                WHERE execution_id = ? AND leg_index = ?
+            """, (execution_id, int(leg_index))).fetchone()
+            if row is None:
+                raise ValueError("Этап не найден")
+            if row["state"] != "pending" or row["request_id"]:
+                raise ValueError("Нельзя менять этап после сохранения намерения размещения")
+            merged_facts = _decode(row["facts_json"], {})
+            if facts:
+                if not isinstance(facts, dict):
+                    raise ValueError("Факты этапа должны быть объектом")
+                merged_facts.update(facts)
+            connection.execute("""
+                UPDATE arbitrage_execution_legs
+                SET requested_amount = ?, requested_price = ?,
+                    facts_json = ?, last_checked_at = ?
+                WHERE execution_id = ? AND leg_index = ?
+            """, (
+                str(amount), str(price), _json(merged_facts), utc_now(),
+                execution_id, int(leg_index),
+            ))
+            self._event(
+                connection, execution_id, "pending_leg_plan_updated",
+                old_state="pending", new_state="pending",
+                leg_index=int(leg_index),
+                details={"requested_amount": str(amount), "requested_price": str(price)},
+            )
+            connection.execute(
+                "UPDATE arbitrage_executions SET updated_at = ? WHERE execution_id = ?",
+                (utc_now(), execution_id),
+            )
+            connection.commit()
+        return self.get_leg(execution_id, int(leg_index))
+
     def record_placement_intent(self, execution_id, leg_index, request_id,
                                 requested_amount, requested_price):
         request_id = str(request_id or "").strip()
