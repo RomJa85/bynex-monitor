@@ -686,6 +686,35 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
             "no_new_transactions_timeout",
         )
 
+    def test_inactivity_timeout_waits_when_successful_transaction_poll_is_stale(self):
+        store, execution = self.make_open_execution_for_timeout(age_seconds=10)
+        old_poll = (
+            datetime.now(timezone.utc) - timedelta(seconds=10)
+        ).isoformat()
+        store.set_leg_state(
+            execution["execution_id"], 0, "order_open",
+            facts={"last_transactions_poll_at": old_poll},
+        )
+        bridge_store = Mock()
+        with patch.object(server, "arbitrage_execution_store", store), \
+             patch.object(server, "bridge_command_store", bridge_store), \
+             patch.object(server, "admin_settings", {
+                 "server": {
+                     "arbitrage_no_transaction_timeout_seconds": 5,
+                     "arbitrage_transaction_poll_interval_ms": 500,
+                 },
+             }):
+            result = server.advance_arbitrage_inactivity_timeout()
+
+        self.assertEqual(
+            result["reason"], "waiting_for_successful_transaction_poll"
+        )
+        self.assertEqual(
+            store.get_execution(execution["execution_id"])["state"],
+            "order_open",
+        )
+        bridge_store.enqueue_order_cancel.assert_not_called()
+
     def test_full_fill_is_not_cancelled_by_inactivity_timeout(self):
         store, execution = self.make_open_execution_for_timeout(
             partial_amount="11", age_seconds=8
