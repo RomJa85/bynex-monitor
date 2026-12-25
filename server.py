@@ -2199,7 +2199,7 @@ def select_arbitrage_orders_to_cancel(open_orders, currency,
             continue
         if not order_id.isdigit():
             continue
-        side_value = str(order.get("side") or order.get("order_type") or "").upper()
+        side_value = " ".join(str(order.get(key) or "") for key in ("side", "order_type")).upper()
         if "SELL" in side_value:
             side = "SELL"
             locked_currency = base
