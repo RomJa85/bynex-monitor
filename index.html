@@ -3933,11 +3933,11 @@ function renderArbitrageHistory(data) {
         const finalAmount = actual.final_start_currency_amount != null
             ? historyNumber(actual.final_start_currency_amount) + " " + item.start_currency
             : remaining || "Не завершена";
-        const fees = actual.fees && typeof actual.fees === "object"
-            ? Object.entries(actual.fees).map(([currency, amount]) =>
-                historyNumber(amount) + " " + currency).join(", ")
-            : Array.isArray(actual.fees)
-                ? actual.fees.map(fee => historyNumber(fee.amount) + " " + (fee.currency || "")).join(", ")
+        const fees = Array.isArray(actual.fees)
+            ? actual.fees.map(fee => historyNumber(fee.amount) + " " + (fee.currency || "")).join(", ")
+            : actual.fees && typeof actual.fees === "object"
+                ? Object.entries(actual.fees).map(([currency, amount]) =>
+                    historyNumber(amount) + " " + currency).join(", ")
                 : "—";
         const values = [
             orderDate(item.created_at),
