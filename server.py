@@ -3922,7 +3922,7 @@ def arbitrage_route_meets_threshold(route, arb):
 
 def run_server_arbitrage(current_config, order_books=None):
     arb = current_config.get("arbitrage") or {}
-    if not arb.get("enabled"):
+    if not (arb.get("enabled") or arb.get("auto_execution_enabled")):
         return []
 
     if order_books is None:
