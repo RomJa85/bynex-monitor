@@ -7,6 +7,39 @@ class ArbitrageThresholdTests(unittest.TestCase):
     def setUp(self):
         self.route = {"currency": "USDT", "margin": 0.4, "profit": 0.8}
 
+    def test_auto_execution_alone_enables_arbitrage_calculation(self):
+        with unittest.mock.patch.object(
+            server, "resolve_starting_assets", return_value=[{"currency": "USDT", "amount": 100}]
+        ) as resolve_assets, unittest.mock.patch.object(
+            server, "calculate_arbitrage_routes", return_value=[self.route]
+        ) as calculate:
+            result = server.run_server_arbitrage({
+                "arbitrage": {
+                    "enabled": False,
+                    "auto_execution_enabled": True,
+                    "fee": 0.1,
+                    "min_margin": 0.3,
+                }
+            }, order_books=[{"pair": "USDT-BYN", "book": {"bids": [], "asks": []}}])
+
+        self.assertEqual(result, [self.route])
+        resolve_assets.assert_called_once()
+        calculate.assert_called_once()
+
+    def test_arbitrage_calculation_stays_disabled_when_both_switches_are_off(self):
+        with unittest.mock.patch.object(
+            server, "calculate_arbitrage_routes"
+        ) as calculate:
+            result = server.run_server_arbitrage({
+                "arbitrage": {
+                    "enabled": False,
+                    "auto_execution_enabled": False,
+                }
+            }, order_books=[])
+
+        self.assertEqual(result, [])
+        calculate.assert_not_called()
+
     def test_and_requires_both_margin_and_currency_profit(self):
         arb = {
             "min_margin": 0.3,
