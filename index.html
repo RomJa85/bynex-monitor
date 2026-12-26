@@ -3920,10 +3920,11 @@ function renderArbitrageHistory(data) {
     (data.executions || []).forEach(item => {
         const actual = item.actual_result || {};
         const row = document.createElement("tr");
-        const remaining = actual.remaining_assets && typeof actual.remaining_assets === "object"
-            ? Object.entries(actual.remaining_assets).map(([currency, amount]) =>
+        const residualAssets = actual.residual_assets || actual.remaining_assets;
+        const remaining = residualAssets && typeof residualAssets === "object"
+            ? Object.entries(residualAssets).map(([currency, amount]) =>
                 historyNumber(amount) + " " + currency).join(", ")
-            : "—";
+            : "";
         const profit = actual.profit == null
             ? "—"
             : ((Number(actual.profit) > 0 ? "+" : "") +
@@ -3931,10 +3932,13 @@ function renderArbitrageHistory(data) {
                 (actual.profit_currency || item.start_currency));
         const finalAmount = actual.final_start_currency_amount != null
             ? historyNumber(actual.final_start_currency_amount) + " " + item.start_currency
-            : remaining;
-        const fees = Array.isArray(actual.fees)
-            ? actual.fees.map(fee => historyNumber(fee.amount) + " " + (fee.currency || "")).join(", ")
-            : "—";
+            : remaining || "Не завершена";
+        const fees = actual.fees && typeof actual.fees === "object"
+            ? Object.entries(actual.fees).map(([currency, amount]) =>
+                historyNumber(amount) + " " + currency).join(", ")
+            : Array.isArray(actual.fees)
+                ? actual.fees.map(fee => historyNumber(fee.amount) + " " + (fee.currency || "")).join(", ")
+                : "—";
         const values = [
             orderDate(item.created_at),
             historyAmount(item.start_amount, item.start_currency) + " " + item.start_currency,
