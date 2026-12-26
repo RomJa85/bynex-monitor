@@ -1229,6 +1229,10 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
                             if fill_progress["has_fills"]
                             else "cancelled"
                         )
+                        actual_output = arbitrage_execution_store.get_leg_actual_output(
+                            execution_leg["execution_id"],
+                            execution_leg["leg_index"],
+                        )
                         arbitrage_execution_store.set_leg_state(
                             execution_leg["execution_id"],
                             execution_leg["leg_index"],
@@ -1236,6 +1240,12 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
                             facts={
                                 "cancel_confirmed_at": utc_now(),
                                 "cancel_confirmation_source": "fresh_open_order_list",
+                                "actual_input_spent": actual_output["input_spent"],
+                                "actual_gross_output": actual_output["gross_output"],
+                                "actual_net_output": actual_output["net_output"],
+                                "actual_output_currency": actual_output["output_currency"],
+                                "actual_fees": actual_output["fees"],
+                                "actual_transaction_count": actual_output["transaction_count"],
                             },
                         )
                         current_execution = arbitrage_execution_store.get_execution(
