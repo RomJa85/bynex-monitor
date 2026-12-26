@@ -1149,7 +1149,7 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
             request_id="arb-balance-request-123",
         )
 
-    def test_order_cancellation_selection_uses_liquidity_and_price_priority(self):
+    def test_order_cancellation_selection_uses_worst_price_only_within_each_pair(self):
         orders = [
             {"id": "1004", "pair": "USDT-BYN", "side": "SELL", "price": "3.06", "rest": "10"},
             {"id": "1003", "pair": "USDT-BYN", "side": "SELL", "price": "3.07", "rest": "10"},
@@ -1165,9 +1165,9 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.assertTrue(selected["sufficient"])
         self.assertEqual(
             [item["order_id"] for item in selected["orders"]],
-            ["1001", "1002", "1003"],
+            ["1003", "1004", "1002", "1001"],
         )
-        self.assertEqual(Decimal(selected["estimated_release"]), Decimal("140.25"))
+        self.assertEqual(Decimal(selected["estimated_release"]), Decimal("150.25"))
 
     def test_order_cancellation_selection_reports_insufficient_locked_balance(self):
         selected = server.select_arbitrage_orders_to_cancel(
