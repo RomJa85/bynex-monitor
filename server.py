@@ -2014,15 +2014,6 @@ def find_arbitrage(edges, start_currency, start_amount, min_margin):
     return routes
 
 
-ARBITRAGE_PAIR_LIQUIDITY_PRIORITY = (
-    "USDT-BYN", "USDT-USD",
-    "LTC-BYN", "LTC-USDT", "LTC-USD",
-    "ETH-BYN", "ETH-USDT", "ETH-USD",
-    "BTC-BYN", "BTC-USDT", "BTC-USD",
-    "SOL-BYN", "SOL-USDT", "SOL-USD",
-)
-
-
 def select_arbitrage_orders_to_cancel(open_orders, currency,
                                       available_balance, required_amount):
     """Choose the minimum worst-ranked user orders needed to free one currency."""
@@ -2040,15 +2031,12 @@ def select_arbitrage_orders_to_cancel(open_orders, currency,
     if not isinstance(open_orders, list):
         raise ValueError("Ожидался список открытых ордеров")
 
-    priority = {
-        pair: index for index, pair in enumerate(ARBITRAGE_PAIR_LIQUIDITY_PRIORITY)
-    }
-    candidates = []
+    candidates_by_pair = {}
     for order in open_orders:
         if not isinstance(order, dict):
             continue
         pair = str(order.get("pair") or "").upper().strip()
-        if pair not in priority:
+        if "-" not in pair:
             continue
         order_id = str(order.get("id") or "").strip()
         remaining_value = order.get("rest")
@@ -2078,20 +2066,24 @@ def select_arbitrage_orders_to_cancel(open_orders, currency,
             or not remaining.is_finite() or remaining <= 0
         ):
             continue
-        candidates.append({
+        candidates_by_pair.setdefault(pair, []).append({
             "id": order_id,
             "pair": pair,
             "side": side,
             "price": price,
             "release": release,
-            "pair_priority": priority[pair],
         })
 
-    def sort_key(item):
-        side_price = -item["price"] if item["side"] == "SELL" else item["price"]
-        return (-item["pair_priority"], side_price, item["id"])
-
-    candidates.sort(key=sort_key)
+    # Pair order follows the exchange's open-order list; there is no
+    # cross-pair liquidity ranking. Only orders within each pair are ranked
+    # by the worst price first (SELL: highest, BUY: lowest).
+    candidates = []
+    for pair_candidates in candidates_by_pair.values():
+        pair_candidates.sort(key=lambda item: (
+            -item["price"] if item["side"] == "SELL" else item["price"],
+            item["id"],
+        ))
+        candidates.extend(pair_candidates)
     selected = []
     released = Decimal("0")
     for candidate in candidates:
