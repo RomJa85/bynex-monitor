@@ -1155,7 +1155,7 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
             {"id": "1003", "pair": "USDT-BYN", "side": "SELL", "price": "3.07", "rest": "10"},
             {"id": "1002", "pair": "USDT-USD", "side": "Продажа", "order_type": "sellLimitOrder", "price": "1.01", "rest": "30"},
             {"id": "1001", "pair": "SOL-USDT", "side": "Покупка", "order_type": "buyLimitOrder", "price": "100", "rest": "1"},
-            {"id": "1005", "pair": "LTC-BYN", "side": "Продажа", "order_type": "sellLimitOrder", "price": "300", "rest": "5"},
+            {"id": "1005", "pair": "LTC-USDT", "side": "Покупка", "order_type": "buyLimitOrder", "price": "1", "rest": "5"},
         ]
 
         selected = server.select_arbitrage_orders_to_cancel(
@@ -1167,7 +1167,7 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
             [item["order_id"] for item in selected["orders"]],
             ["1001", "1002", "1005", "1003"],
         )
-        self.assertEqual(Decimal(selected["estimated_release"]), Decimal("145.25"))
+        self.assertEqual(Decimal(selected["estimated_release"]), Decimal("145.105"))
 
     def test_order_cancellation_selection_reports_insufficient_locked_balance(self):
         selected = server.select_arbitrage_orders_to_cancel(
