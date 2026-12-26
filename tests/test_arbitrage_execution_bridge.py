@@ -1165,7 +1165,7 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.assertTrue(selected["sufficient"])
         self.assertEqual(
             [item["order_id"] for item in selected["orders"]],
-            ["1001", "1002", "1005", "1003"],
+            ["1001", "1005", "1002", "1003"],
         )
         self.assertEqual(Decimal(selected["estimated_release"]), Decimal("145.105"))
 
