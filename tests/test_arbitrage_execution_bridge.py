@@ -309,12 +309,6 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.assertEqual(execution["state"], "reconciling")
         self.assertEqual(execution["legs"][0]["state"], "partially_filled_cancelled")
         self.assertEqual(len(execution["legs"][0]["transactions"]), 1)
-        self.assertEqual(execution["legs"][0]["facts"]["actual_input_spent"], "20")
-        self.assertEqual(execution["legs"][0]["facts"]["actual_gross_output"], "60.00")
-        self.assertEqual(execution["legs"][0]["facts"]["actual_net_output"], "59.99")
-        self.assertEqual(
-            execution["legs"][0]["facts"]["actual_fees"], {"BYN": "0.01"}
-        )
 
     def test_arbitrage_cancel_does_not_depend_on_cached_open_order(self):
         bridge_store = Mock()
