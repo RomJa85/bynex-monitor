@@ -82,6 +82,90 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
             execution["legs"][0]["transactions"][0]["transaction_id"], "tx-1"
         )
 
+    def test_inactivity_timeout_requests_cancel_for_partially_filled_order(self):
+        self.store.attach_placement_result(
+            self.execution_id, 0, self.request_id,
+            order_id="5852669117", command_state="completed",
+        )
+        self.store.set_execution_state(self.execution_id, "order_open")
+        self.store.record_transactions(self.execution_id, 0, [{
+            "id": "tx-timeout-partial", "amount": "25", "price": "3.00",
+            "fee": "0.01", "feeCurrency": "BYN",
+        }])
+        progress = self.store.get_leg_fill_progress(self.execution_id, 0)
+        reference = datetime.fromisoformat(progress["last_transaction_at"])
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "admin_settings", {
+                 "server": {"arbitrage_no_transaction_timeout_seconds": 5}
+             }), \
+             patch.object(server, "request_order_close", return_value={
+                 "created": True, "operation": {"state": "queued"}
+             }) as cancel:
+            result = server.evaluate_arbitrage_order_inactivity(
+                self.execution_id, 0, now=reference + timedelta(seconds=6)
+            )
+
+        self.assertTrue(result["triggered"])
+        self.assertEqual(result["filled_amount"], "25")
+        self.assertEqual(result["remaining_amount"], "75")
+        cancel.assert_called_once_with(
+            "Bynex", "5852669117", source="arbitrage"
+        )
+        execution = self.store.get_execution(self.execution_id)
+        self.assertEqual(execution["state"], "cancelling_remainder")
+        self.assertEqual(execution["stop_reason"], "no_new_transactions_timeout")
+        self.assertEqual(execution["legs"][0]["state"], "cancel_requested")
+
+    def test_inactivity_timeout_does_not_cancel_before_five_seconds(self):
+        self.store.attach_placement_result(
+            self.execution_id, 0, self.request_id,
+            order_id="5852669117", command_state="completed",
+        )
+        self.store.set_execution_state(self.execution_id, "order_open")
+        progress = self.store.get_leg_fill_progress(self.execution_id, 0)
+        reference = datetime.fromisoformat(progress["activity_reference_at"])
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "admin_settings", {
+                 "server": {"arbitrage_no_transaction_timeout_seconds": 5}
+             }), \
+             patch.object(server, "request_order_close") as cancel:
+            result = server.evaluate_arbitrage_order_inactivity(
+                self.execution_id, 0, now=reference + timedelta(seconds=4)
+            )
+
+        self.assertFalse(result["triggered"])
+        self.assertEqual(result["reason"], "activity_within_timeout")
+        cancel.assert_not_called()
+        self.assertEqual(
+            self.store.get_execution(self.execution_id)["state"], "order_open"
+        )
+
+    def test_inactivity_timeout_cancels_unfilled_order_without_advancing_chain(self):
+        self.store.attach_placement_result(
+            self.execution_id, 0, self.request_id,
+            order_id="5852669117", command_state="completed",
+        )
+        self.store.set_execution_state(self.execution_id, "order_open")
+        leg = self.store.get_leg(self.execution_id, 0)
+        reference = datetime.fromisoformat(leg["placed_at"])
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "admin_settings", {
+                 "server": {"arbitrage_no_transaction_timeout_seconds": 5}
+             }), \
+             patch.object(server, "request_order_close", return_value={
+                 "created": True, "operation": {"state": "queued"}
+             }):
+            result = server.evaluate_arbitrage_order_inactivity(
+                self.execution_id, 0, now=reference + timedelta(seconds=6)
+            )
+
+        self.assertTrue(result["triggered"])
+        self.assertEqual(result["filled_amount"], "0")
+        execution = self.store.get_execution(self.execution_id)
+        self.assertEqual(execution["state"], "cancelling_remainder")
+        self.assertEqual(execution["current_leg"], 0)
+        self.assertEqual(execution["legs"][0]["state"], "cancel_requested")
+
     def test_active_order_polling_state_exposes_current_known_order(self):
         self.store.attach_placement_result(
             self.execution_id, 0, self.request_id,
