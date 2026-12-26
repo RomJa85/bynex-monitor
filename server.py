@@ -1263,6 +1263,11 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
                                 reason="remainder_cancelled",
                                 current_leg=execution_leg["leg_index"],
                             )
+                    else:
+                        evaluate_arbitrage_order_inactivity(
+                            execution_leg["execution_id"],
+                            execution_leg["leg_index"],
+                        )
         except (ValueError, sqlite3.Error) as execution_error:
             print("ARBITRAGE EXECUTION: транзакции не сохранены ({}).".format(
                 type(execution_error).__name__
