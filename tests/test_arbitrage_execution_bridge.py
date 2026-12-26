@@ -1149,6 +1149,59 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
             request_id="arb-balance-request-123",
         )
 
+    def test_created_execution_recovers_missing_plan_legs_after_restart(self):
+        store = ArbitrageExecutionStore(
+            os.path.join(self.temp.name, "interrupted-plan.db")
+        )
+        execution = store.create_execution(
+            "USDT", "100", {"steps": []}, {"profit": "1"},
+            {"auto_execution_enabled": True},
+        )
+        planned_legs = [
+            {
+                "leg_index": index,
+                "pair": pair,
+                "side": "SELL",
+                "input_currency": source,
+                "output_currency": target,
+                "requested_amount": amount,
+                "requested_price": price,
+                "input_amount": amount,
+                "amount_currency": source,
+                "expected_output": "10",
+                "expected_gross_output": "10",
+                "forecast_step": {"pair": pair},
+            }
+            for index, pair, source, target, amount, price in [
+                (0, "USDT-BYN", "USDT", "BYN", "100", "3.00"),
+                (1, "LTC-BYN", "LTC", "BYN", "1", "300"),
+                (2, "LTC-USDT", "LTC", "USDT", "1", "100"),
+            ]
+        ]
+        first = planned_legs[0]
+        store.add_leg(
+            execution["execution_id"], 0, first["pair"], first["side"],
+            first["input_currency"], first["output_currency"],
+            first["requested_amount"], first["requested_price"],
+        )
+
+        with patch.object(server, "arbitrage_execution_store", store), \\
+             patch.object(server, "build_arbitrage_execution_plan", return_value={
+                 "start_currency": "USDT",
+                 "start_amount": "100",
+                 "legs": planned_legs,
+             }):
+            result = server.advance_arbitrage_plan_persistence()
+
+        recovered = store.get_execution(execution["execution_id"])
+        self.assertEqual(result["reason"], "execution_plan_recovered")
+        self.assertEqual(recovered["state"], "preparing_balance")
+        self.assertEqual(
+            [leg["leg_index"] for leg in recovered["legs"]], [0, 1, 2]
+        )
+        self.assertTrue(all(leg["state"] == "pending" for leg in recovered["legs"]))
+        self.assertTrue(all(leg["request_id"] is None for leg in recovered["legs"]))
+
     def test_order_cancellation_selection_uses_liquidity_priority_then_worst_price(self):
         orders = [
             {"id": "1004", "pair": "USDT-BYN", "side": "SELL", "price": "3.06", "rest": "10"},
