@@ -1140,6 +1140,25 @@ input[type="checkbox"] {
                                max="100" step="0.01">
                     </label>
 
+                    <label>
+                        Логика порогов
+                        <select id="arbThresholdLogic">
+                            <option value="and">И — оба условия</option>
+                            <option value="or">ИЛИ — любое условие</option>
+                        </select>
+                    </label>
+
+                    <div class="arb-min-profit-grid">
+                        <span>Минимальная прибыль в валюте старта</span>
+                        <label>USD <input type="number" id="arbMinProfitUSD" min="0" step="any" value="0"></label>
+                        <label>USDT <input type="number" id="arbMinProfitUSDT" min="0" step="any" value="0"></label>
+                        <label>BYN <input type="number" id="arbMinProfitBYN" min="0" step="any" value="0"></label>
+                        <label>BTC <input type="number" id="arbMinProfitBTC" min="0" step="any" value="0"></label>
+                        <label>LTC <input type="number" id="arbMinProfitLTC" min="0" step="any" value="0"></label>
+                        <label>ETH <input type="number" id="arbMinProfitETH" min="0" step="any" value="0"></label>
+                        <label>SOL <input type="number" id="arbMinProfitSOL" min="0" step="any" value="0"></label>
+                    </div>
+
                     <button id="arbButton" class="arb-button">
                         Арбитраж
                     </button>
@@ -1154,6 +1173,11 @@ input[type="checkbox"] {
                     <label class="arb-toggle-control">
                         Автоарбитраж
                         <input type="checkbox" id="autoArbitrage">
+                    </label>
+
+                    <label class="arb-toggle-control">
+                        Автоисполнение арбитража
+                        <input type="checkbox" id="autoArbitrageExecution">
                     </label>
                 </div>
             </div>
@@ -1170,6 +1194,7 @@ input[type="checkbox"] {
     <!-- История автоматических расчётов арбитража -->
     <div class="panel orders-panel" id="arbitrage-history-panel">
         <h2>История арбитража</h2>
+        <div id="activeArbitrageExecution" class="history-meta" hidden></div>
         <div class="history-toolbar">
             <label>Дата с <input type="date" id="historyDateFrom"></label>
             <label>Дата по <input type="date" id="historyDateTo"></label>
@@ -2516,6 +2541,7 @@ function buildCurrentConfig() {
         cards,
         arbitrage: {
             enabled: Boolean(document.getElementById("autoArbitrage")?.checked),
+            auto_execution_enabled: Boolean(document.getElementById("autoArbitrageExecution")?.checked),
             starting_assets: Array.from(document.querySelectorAll("#arbAssets .arb-asset-row"))
                 .map(row => ({
                     currency: row.querySelector(".arb-asset-currency").value,
@@ -2529,7 +2555,14 @@ function buildCurrentConfig() {
                 : Number(document.getElementById("arbFee").value),
             min_margin: document.getElementById("arbMinMargin")?.value.trim() === ""
                 ? 0.3
-                : Number(document.getElementById("arbMinMargin").value)
+                : Number(document.getElementById("arbMinMargin").value),
+            threshold_logic: document.getElementById("arbThresholdLogic")?.value || "and",
+            min_profit_by_currency: Object.fromEntries(
+                ["USD", "USDT", "BYN", "BTC", "LTC", "ETH", "SOL"].map(currency => [
+                    currency,
+                    Number(document.getElementById("arbMinProfit" + currency)?.value || 0)
+                ])
+            )
         }
     };
 }
@@ -2585,6 +2618,7 @@ function applyServerConfig(config) {
             if (el) el.checked = Boolean(value);
         };
         setCheck("autoArbitrage", arb.enabled);
+        setCheck("autoArbitrageExecution", arb.auto_execution_enabled === true);
         setCheck("arbWalletSync", arb.wallet_sync_enabled !== false);
         walletAssetMinimums = arb.wallet_asset_minimums && typeof arb.wallet_asset_minimums === "object"
             ? {
@@ -2602,6 +2636,11 @@ function applyServerConfig(config) {
         syncArbitrageWalletAssets(latestWalletAssets);
         setVal("arbFee", arb.fee);
         setVal("arbMinMargin", arb.min_margin);
+        setVal("arbThresholdLogic", arb.threshold_logic || "and");
+        const minProfitByCurrency = arb.min_profit_by_currency || {};
+        ["USD", "USDT", "BYN", "BTC", "LTC", "ETH", "SOL"].forEach(currency =>
+            setVal("arbMinProfit" + currency, minProfitByCurrency[currency] ?? 0)
+        );
 
         if (autoCheckbox.checked) startAutoUpdate();
     } finally {
@@ -3838,7 +3877,7 @@ async function loadArbitrageHistory() {
 }
 function renderArbitrageHistory(data) {
     historyBody.replaceChildren();
-    if (!data.items.length) {
+    if (!data.items.length && !(data.executions || []).length) {
         const row = document.createElement("tr");
         const cell = document.createElement("td");
         cell.colSpan = 9;
@@ -3877,6 +3916,60 @@ function renderArbitrageHistory(data) {
             historyBody.append(row);
         });
     }
+
+    (data.executions || []).forEach(item => {
+        const actual = item.actual_result || {};
+        const row = document.createElement("tr");
+        const residualAssets = actual.residual_assets || actual.remaining_assets;
+        const remaining = residualAssets && typeof residualAssets === "object"
+            ? Object.entries(residualAssets).map(([currency, amount]) =>
+                historyNumber(amount) + " " + currency).join(", ")
+            : "";
+        const profit = actual.profit == null
+            ? "—"
+            : ((Number(actual.profit) > 0 ? "+" : "") +
+                historyNumber(actual.profit) + " " +
+                (actual.profit_currency || item.start_currency));
+        const finalAmount = actual.final_start_currency_amount != null
+            ? historyNumber(actual.final_start_currency_amount) + " " + item.start_currency
+            : remaining || "Не завершена";
+        const fees = Array.isArray(actual.fees)
+            ? actual.fees.map(fee => historyNumber(fee.amount) + " " + (fee.currency || "")).join(", ")
+            : actual.fees && typeof actual.fees === "object"
+                ? Object.entries(actual.fees).map(([currency, amount]) =>
+                    historyNumber(amount) + " " + currency).join(", ")
+                : "—";
+        const values = [
+            orderDate(item.created_at),
+            historyAmount(item.start_amount, item.start_currency) + " " + item.start_currency,
+            finalAmount,
+            profit,
+            "—",
+            fees || "—",
+            "—",
+            item.result_status || "—"
+        ];
+        values.forEach((value, index) => {
+            const cell = document.createElement("td");
+            cell.textContent = value;
+            if (index === 3 || index === 4) cell.className = "numeric";
+            if (index === 7) cell.className = item.result_status === "Успех"
+                ? "history-result-ok" : "history-result-no";
+            row.append(cell);
+        });
+        const actionCell = document.createElement("td");
+        const detailButton = document.createElement("button");
+        detailButton.type = "button";
+        detailButton.className = "history-row-button";
+        detailButton.textContent = "Исполнение · " + String(item.execution_id).slice(0, 8);
+        detailButton.addEventListener("click", () =>
+            loadArbitrageExecutionDetail(item.execution_id));
+        actionCell.append(detailButton);
+        row.append(actionCell);
+        historyBody.append(row);
+    });
+
+    renderActiveArbitrageExecution(data.active_execution || null);
     historyPageLabel.textContent = data.pages
         ? "Страница " + data.page + " из " + data.pages
         : "Страница —";
@@ -3884,6 +3977,190 @@ function renderArbitrageHistory(data) {
     historyNext.disabled = !data.pages || data.page >= data.pages;
     historyMeta.textContent = "Записей: " + data.total + " · На странице: " + data.items.length;
 }
+function renderActiveArbitrageExecution(execution) {
+    const container = document.getElementById("activeArbitrageExecution");
+    if (!container) return;
+    container.replaceChildren();
+    if (!execution) {
+        container.hidden = true;
+        return;
+    }
+    container.hidden = false;
+    const leg = (execution.legs || []).find(item =>
+        Number(item.leg_index) === Number(execution.current_leg));
+    const summary = document.createElement("div");
+    summary.textContent = "Активная цепочка " + execution.execution_id +
+        " · состояние: " + execution.state +
+        " · этап: " + (Number(execution.current_leg) + 1) +
+        (leg ? " · " + leg.pair + " · ордер: " + (leg.order_id || "ожидание ID") : "") +
+        (execution.stop_reason ? " · причина: " + execution.stop_reason : "");
+    container.append(summary);
+
+    const cancelButton = document.createElement("button");
+    cancelButton.type = "button";
+    cancelButton.className = "history-secondary";
+    cancelButton.textContent = "Отменить цепочку";
+    cancelButton.addEventListener("click", async () => {
+        if (!confirm("Остановить арбитражную цепочку? Активный ордер будет отменён после подтверждения BYNEX.")) {
+            return;
+        }
+        cancelButton.disabled = true;
+        try {
+            const response = await fetch(API_BASE + "/api/arbitrage/cancel", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ execution_id: execution.execution_id }),
+                cache: "no-store",
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || ("HTTP " + response.status));
+            summary.textContent += " · запрос отмены отправлен; ожидается подтверждение";
+            await loadArbitrageHistory();
+        } catch (error) {
+            summary.textContent += " · ошибка отмены: " + error.message;
+            cancelButton.disabled = false;
+        }
+    });
+    container.append(cancelButton);
+
+    if (execution.state === "paused") {
+        const resumeButton = document.createElement("button");
+        resumeButton.type = "button";
+        resumeButton.className = "history-secondary";
+        resumeButton.textContent = "Перепроверить и продолжить";
+        resumeButton.addEventListener("click", async () => {
+            resumeButton.disabled = true;
+            try {
+                const response = await fetch(API_BASE + "/api/arbitrage/resume", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ execution_id: execution.execution_id }),
+                    cache: "no-store",
+                });
+                const result = await response.json();
+                if (!response.ok) throw new Error(result.error || ("HTTP " + response.status));
+                summary.textContent += " · запрошена проверка прибыльности оставшегося маршрута";
+                await loadArbitrageHistory();
+            } catch (error) {
+                summary.textContent += " · продолжение отклонено: " + error.message;
+                resumeButton.disabled = false;
+            }
+        });
+        container.append(resumeButton);
+    }
+}
+
+async function loadArbitrageExecutionDetail(executionId) {
+    historyDetail.hidden = false;
+    historyDetail.textContent = "Загрузка исполнения...";
+    try {
+        const response = await fetch(API_BASE + "/api/arbitrage/history?execution_id=" +
+            encodeURIComponent(executionId), { method: "GET", cache: "no-store" });
+        const item = await response.json();
+        if (!response.ok) throw new Error(item.error || ("HTTP " + response.status));
+        renderArbitrageExecutionDetail(item);
+        historyDetail.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    } catch (error) {
+        historyDetail.textContent = "Не удалось загрузить исполнение: " + error.message;
+    }
+}
+
+function renderArbitrageExecutionDetail(item) {
+    historyDetail.replaceChildren();
+    const header = document.createElement("div");
+    header.style.display = "flex";
+    header.style.justifyContent = "space-between";
+    header.style.alignItems = "center";
+    const title = document.createElement("h3");
+    title.textContent = "Исполнение " + item.execution_id;
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "history-secondary";
+    close.textContent = "Закрыть";
+    close.addEventListener("click", () => { historyDetail.hidden = true; });
+    header.append(title, close);
+    historyDetail.append(header);
+    historyDetail.append(
+        historyDetailLine("Статус", item.result_status || item.state),
+        historyDetailLine("Старт", historyNumber(item.start_amount) + " " + item.start_currency),
+        historyDetailLine("Причина остановки", item.stop_reason || "—")
+    );
+    const actual = item.actual_result || {};
+    const actualSummary = document.createElement("section");
+    actualSummary.className = "history-detail-step";
+    actualSummary.append(document.createElement("h4"));
+    actualSummary.lastChild.textContent = "Фактический итог";
+    if (actual.profit !== null && actual.profit !== undefined) {
+        actualSummary.append(
+            historyDetailLine("Потрачено", (actual.spent_start_amount ?? "—") + " " + item.start_currency),
+            historyDetailLine("Получено по последнему этапу", (actual.final_start_currency_amount ?? "—") + " " + item.start_currency),
+            historyDetailLine("Неиспользованный стартовый остаток", (actual.unspent_start_currency_amount ?? "—") + " " + item.start_currency),
+            historyDetailLine("Итоговый баланс стартовой валюты", (actual.ending_start_currency_balance ?? actual.final_start_currency_amount ?? "—") + " " + item.start_currency),
+            historyDetailLine("Объём расчёта P/L", actual.profit_scope === "completed_portion_only" ? "Только завершённая часть; промежуточные остатки показаны отдельно" : "Полный цикл в стартовой валюте"),
+            historyDetailLine("Прибыль / убыток", (actual.profit ?? "—") + " " + (actual.profit_currency || item.start_currency))
+        );
+    } else {
+        actualSummary.append(historyDetailLine(
+            "Прибыль / убыток", "Не рассчитывались: цепочка не завершена в стартовой валюте"
+        ));
+    }
+    Object.entries(actual.fees || {}).forEach(([currency, amount]) => {
+        actualSummary.append(historyDetailLine("Комиссии · " + currency, amount));
+    });
+    Object.entries(actual.residual_assets || {}).forEach(([currency, amount]) => {
+        actualSummary.append(historyDetailLine("Остаток актива · " + currency, amount));
+    });
+    historyDetail.append(actualSummary);
+
+    (item.legs || []).forEach(leg => {
+        const section = document.createElement("section");
+        section.className = "history-detail-step";
+        const heading = document.createElement("h4");
+        heading.textContent = (Number(leg.leg_index) + 1) + ". " +
+            leg.pair + " · " + leg.side + " · " + leg.state;
+        section.append(heading);
+        const facts = leg.facts || {};
+        const transactions = leg.transactions || [];
+        const filledAmount = transactions.reduce(
+            (sum, tx) => sum + (Number(tx.amount) || 0), 0
+        );
+        const quoteVolume = transactions.reduce(
+            (sum, tx) => sum + (Number(tx.amount) || 0) * (Number(tx.price) || 0), 0
+        );
+        const averagePrice = filledAmount > 0 ? quoteVolume / filledAmount : null;
+        const forecastAveragePrice = facts.forecast_step &&
+            facts.forecast_step.price ? facts.forecast_step.price : "—";
+        const forecastLimitPrice = facts.forecast_limit_price || forecastAveragePrice;
+        const placedPrice = leg.requested_price || "—";
+        const priceDeviation = averagePrice !== null && Number(forecastAveragePrice) > 0
+            ? ((averagePrice / Number(forecastAveragePrice)) - 1) * 100
+            : null;
+        section.append(
+            historyDetailLine("BYNEX order ID", leg.order_id || "—"),
+            historyDetailLine("Расчётная средняя цена", forecastAveragePrice),
+            historyDetailLine("Расчётная лимитная цена", forecastLimitPrice),
+            historyDetailLine("Лимитная цена размещения", placedPrice),
+            historyDetailLine("Запрошено / исполнено", (leg.requested_amount || "—") +
+                " / " + (filledAmount > 0 ? filledAmount.toFixed(10) : "0")),
+            historyDetailLine("Средняя фактическая цена", averagePrice === null ? "—" : averagePrice.toPrecision(10)),
+            historyDetailLine("Отклонение от расчётной средней цены", priceDeviation === null ? "—" : priceDeviation.toFixed(4) + "%"),
+            historyDetailLine("Фактически потрачено", facts.actual_input_spent || "—"),
+            historyDetailLine("Получено после комиссий", facts.actual_net_output || "—")
+        );
+        Object.entries(facts.actual_fees || {}).forEach(([currency, amount]) => {
+            section.append(historyDetailLine("Фактическая комиссия · " + currency, amount));
+        });
+        transactions.forEach(tx => {
+            section.append(historyDetailLine(
+                "Транзакция " + tx.transaction_id,
+                tx.amount + " @ " + tx.price +
+                (tx.fee == null ? "" : " · комиссия " + tx.fee + " " + (tx.fee_currency || ""))
+            ));
+        });
+        historyDetail.append(section);
+    });
+}
+
 async function loadArbitrageHistoryDetail(id) {
     historyDetail.hidden = false;
     historyDetail.textContent = "Загрузка подробностей...";

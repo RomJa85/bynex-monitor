@@ -590,7 +590,8 @@ const ALLOWED_API_PATHS = new Set([
     "/api/bynex-connection",
     "/api/orders/snapshot",
     "/api/orders/transactions",
-    "/api/orders/history"
+    "/api/orders/history",
+    "/api/arbitrage/active-order"
 ]);
 
 async function proxyLocalApi(path, body) {

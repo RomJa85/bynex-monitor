@@ -181,6 +181,7 @@
         if (instance.domRetryTimer !== null) clearTimeout(instance.domRetryTimer);
         if (instance.extendedBalancesTimer !== null) clearInterval(instance.extendedBalancesTimer);
         if (instance.ordersTimer !== null) clearInterval(instance.ordersTimer);
+        if (instance.arbitrageTransactionsTimer !== null) clearTimeout(instance.arbitrageTransactionsTimer);
         if (instance.connectionHeartbeatTimer !== null) clearInterval(instance.connectionHeartbeatTimer);
         instance = null;
         log("Bridge остановлен.");
@@ -727,18 +728,25 @@
         const transactions = await response.json();
         if (!Array.isArray(transactions)) throw new Error("Некорректный ответ API транзакций");
 
-        const normalized = transactions.map(item => {
+        const normalized = transactions.map((item, index) => {
             if (!item || typeof item !== "object" || item.amount === null || item.amount === undefined) {
                 throw new Error("В транзакции отсутствует сумма исполнения");
             }
             const amount = String(item.amount).trim();
-            if (!/^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(amount) || !Number.isFinite(Number(amount)) || Number(amount) <= 0) {
+            if (!/^(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?$/.test(amount) || !Number.isFinite(Number(amount)) || Number(amount) <= 0) {
                 throw new Error("Некорректная сумма исполнения в транзакции");
             }
+            const price = String(item.price ?? "").trim();
+            const sourceId = item.id ?? item.transactionId ?? item.transaction_id;
+            const transactionId = sourceId == null || String(sourceId).trim() === ""
+                ? "row:" + index + ":" + String(item.date ?? "") + ":" + amount + ":" + price
+                : String(sourceId);
             return {
+                id: transactionId,
                 amount,
-                price: String(item.price ?? ""),
+                price,
                 fee: String(item.fee ?? "0"),
+                feeCurrency: item.feeCurrency ?? item.fee_currency ?? null,
                 totalWithoutFee: String(item.totalWithoutFee ?? "0"),
                 totalWithFee: String(item.totalWithFee ?? "0"),
                 date: item.date ?? null
@@ -806,6 +814,75 @@
             orderId, token, endpoint.toString(), { openOrderAbsent: true }
         );
         return result.close_confirmed === true;
+    }
+
+    async function pollArbitrageExecutionTransactions() {
+        const activeInstance = instance;
+        if (!activeInstance || activeInstance.stopped || !activeInstance.apiUrl) return;
+        if (activeInstance.arbitrageTransactionsPolling) return;
+        activeInstance.arbitrageTransactionsPolling = true;
+        let nextDelayMs = 2000;
+        try {
+            const stateResponse = await localFetchLike("/api/arbitrage/active-order", {});
+            if (!stateResponse.ok) {
+                throw new Error("Не удалось получить активный ордер арбитража: HTTP " + stateResponse.status);
+            }
+            const state = await stateResponse.json();
+            if (state?.active === true && state.order_id != null) {
+                const rawAuthData = localStorage.getItem("bynex_token");
+                if (!rawAuthData) throw new Error("BYNEX token недоступен для проверки арбитражного ордера");
+                let authData;
+                try {
+                    authData = JSON.parse(rawAuthData);
+                } catch {
+                    throw new Error("Не удалось прочитать BYNEX token");
+                }
+                const token = typeof authData?.token === "string" ? authData.token : "";
+                if (!token) throw new Error("BYNEX token отсутствует");
+                if (instance !== activeInstance || activeInstance.stopped) return;
+                const transactionEndpoint = new URL(activeInstance.apiUrl);
+                transactionEndpoint.pathname = transactionEndpoint.pathname.replace(
+                    /\/api\/wallet-balance$/,
+                    "/api/orders/transactions"
+                );
+                const cancelState = state.cancel_operation?.state;
+                const shouldVerifyCancellation = state.cancel_requested === true
+                    && ["awaiting_verification", "uncertain", "confirmed"].includes(cancelState);
+                if (shouldVerifyCancellation) {
+                    // Repeat the exchange-side open-list check after restart or
+                    // a lost response; this never issues another DELETE.
+                    const closeVerified = await verifyOrderCloseByTransactions(
+                        String(state.order_id), token, activeInstance
+                    );
+                    if (!closeVerified) {
+                        await sendOrderTransactions(
+                            String(state.order_id), token, transactionEndpoint.toString()
+                        );
+                    }
+                } else {
+                    await sendOrderTransactions(
+                        String(state.order_id), token, transactionEndpoint.toString()
+                    );
+                }
+                const configuredInterval = Number(state.poll_interval_ms);
+                const baseInterval = Number.isInteger(configuredInterval)
+                    ? Math.min(5000, Math.max(100, configuredInterval))
+                    : 500;
+                nextDelayMs = shouldVerifyCancellation
+                    ? Math.max(1000, baseInterval)
+                    : baseInterval;
+            }
+        } catch (error) {
+            bridgeLogger.warn("Ускоренная проверка арбитражного ордера отложена:", error.message);
+            nextDelayMs = 1000;
+        } finally {
+            activeInstance.arbitrageTransactionsPolling = false;
+            if (instance === activeInstance && !activeInstance.stopped) {
+                activeInstance.arbitrageTransactionsTimer = setTimeout(
+                    pollArbitrageExecutionTransactions, nextDelayMs
+                );
+            }
+        }
     }
 
     async function pollOrders() {
@@ -972,6 +1049,7 @@
         instance.ordersTimer = setInterval(
             pollOrders, instance.config.orders_interval_ms
         );
+        pollArbitrageExecutionTransactions();
 
         log("Bridge запущен. Перезагрузка страницы — каждые " +
             instance.config.reload_interval_minutes + " минут.");
@@ -1011,6 +1089,8 @@
             domRetryTimer: null,
             extendedBalancesTimer: null,
             ordersTimer: null,
+            arbitrageTransactionsTimer: null,
+            arbitrageTransactionsPolling: false,
             ordersPolling: false,
             ordersPollPending: false,
             orderHistorySyncing: false,
@@ -1139,7 +1219,7 @@
 
             setCommandStage(command, "Баланс получен; проверка параметров ордера");
             if (commandType === "orders.balance") {
-                if (params.source !== "manual") {
+                if (!["manual", "arbitrage"].includes(params.source)) {
                     return { ok: false, error: "invalid_balance_source" };
                 }
                 return {
@@ -1346,7 +1426,7 @@
             command.params?.exchange_name !== "Bynex" ||
             typeof command.params?.order_id !== "string" ||
             !/^\d{1,80}$/.test(command.params.order_id) ||
-            !["manual", "monitor_event"].includes(command.params.source)) {
+            !["manual", "monitor_event", "arbitrage"].includes(command.params.source)) {
             return { ok: false, error: "command_not_allowed" };
         }
         if (command.expires_at && Date.parse(command.expires_at) <= Date.now()) {
