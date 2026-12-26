@@ -2298,6 +2298,96 @@ def persist_arbitrage_execution_plan(route, config_snapshot):
         raise
 
 
+def advance_arbitrage_plan_persistence():
+    """Finish a chain plan interrupted before its first external action."""
+    if arbitrage_execution_store is None:
+        return {"advanced": False, "reason": "execution_storage_unavailable"}
+    execution = arbitrage_execution_store.get_active_execution()
+    if not execution or execution.get("state") != "created":
+        return {"advanced": False, "reason": "no_incomplete_execution_plan"}
+
+    try:
+        plan = build_arbitrage_execution_plan(
+            execution.get("route_snapshot") or {}
+        )
+        planned_legs = plan.get("legs")
+        if len(planned_legs or []) != 3:
+            raise ValueError("В сохранённом плане должно быть ровно три этапа")
+        existing = {
+            int(item.get("leg_index", -1)): item
+            for item in execution.get("legs", [])
+        }
+        if any(index not in range(3) for index in existing):
+            raise ValueError("В сохранённом плане обнаружен лишний этап")
+
+        for planned in planned_legs:
+            index = int(planned["leg_index"])
+            current = existing.get(index)
+            if current is not None:
+                expected = (
+                    str(planned["pair"]).upper(),
+                    str(planned["side"]).upper(),
+                    str(planned["input_currency"]).upper(),
+                    str(planned["output_currency"]).upper(),
+                    str(planned["requested_amount"]),
+                    str(planned["requested_price"]),
+                )
+                actual = (
+                    str(current.get("pair") or "").upper(),
+                    str(current.get("side") or "").upper(),
+                    str(current.get("input_currency") or "").upper(),
+                    str(current.get("output_currency") or "").upper(),
+                    str(current.get("requested_amount")),
+                    str(current.get("requested_price")),
+                )
+                if (
+                    actual != expected
+                    or current.get("state") != "pending"
+                    or current.get("request_id")
+                    or current.get("order_id")
+                ):
+                    raise ValueError("Сохранённый этап не совпадает с исходным планом")
+                continue
+            arbitrage_execution_store.add_leg(
+                execution["execution_id"],
+                index,
+                planned["pair"],
+                planned["side"],
+                planned["input_currency"],
+                planned["output_currency"],
+                planned["requested_amount"],
+                planned["requested_price"],
+                facts={
+                    "input_amount": planned["input_amount"],
+                    "amount_currency": planned["amount_currency"],
+                    "expected_output": planned["expected_output"],
+                    "expected_gross_output": planned["expected_gross_output"],
+                    "forecast_limit_price": planned["requested_price"],
+                    "forecast_step": planned["forecast_step"],
+                },
+            )
+
+        latest = arbitrage_execution_store.get_execution(execution["execution_id"])
+        if len(latest.get("legs") or []) != 3:
+            raise ValueError("Не удалось восстановить все этапы плана")
+        arbitrage_execution_store.set_execution_state(
+            execution["execution_id"],
+            "preparing_balance",
+            reason="execution_plan_recovered",
+            current_leg=0,
+        )
+        return {"advanced": True, "reason": "execution_plan_recovered"}
+    except Exception as error:
+        arbitrage_execution_store.set_execution_state(
+            execution["execution_id"],
+            "paused",
+            reason="execution_plan_recovery_failed",
+            current_leg=0,
+            details={"error": str(error)[:500]},
+        )
+        return {"advanced": False, "reason": "execution_plan_recovery_failed"}
+
+
 def finalize_arbitrage_user_cancelled(execution_id, current_leg, reason="user_cancelled"):
     execution = arbitrage_execution_store.get_execution(execution_id)
     completed = []
@@ -4158,6 +4248,8 @@ def monitor_loop():
                     execution_state = active_execution.get("state")
                     if active_execution.get("stop_reason") == "user_cancel_requested":
                         advance_arbitrage_cancellation()
+                    elif execution_state == "created":
+                        advance_arbitrage_plan_persistence()
                     elif execution_state == "resume_requested":
                         advance_arbitrage_resume(order_books, arb)
                     elif execution_state == "preparing_balance":
