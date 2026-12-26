@@ -1185,7 +1185,7 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
             first["requested_amount"], first["requested_price"],
         )
 
-        with patch.object(server, "arbitrage_execution_store", store), \\
+        with patch.object(server, "arbitrage_execution_store", store), \
              patch.object(server, "build_arbitrage_execution_plan", return_value={
                  "start_currency": "USDT",
                  "start_amount": "100",
