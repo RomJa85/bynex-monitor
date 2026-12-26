@@ -928,133 +928,6 @@ def get_active_arbitrage_order_polling_state():
         "cancel_operation": cancel_operation,
     }
 
-def evaluate_arbitrage_order_inactivity(execution_id, leg_index, now=None):
-    """Request one durable remainder cancellation after the configured fill inactivity timeout."""
-    if arbitrage_execution_store is None:
-        return {"triggered": False, "reason": "execution_store_unavailable"}
-    execution = arbitrage_execution_store.get_execution(execution_id)
-    if not execution:
-        return {"triggered": False, "reason": "execution_not_found"}
-    if int(execution.get("current_leg", -1)) != int(leg_index):
-        return {"triggered": False, "reason": "not_current_leg"}
-    leg = arbitrage_execution_store.get_leg(execution_id, leg_index)
-    if not leg:
-        return {"triggered": False, "reason": "leg_not_found"}
-    if leg.get("state") in (
-        "cancel_requested", "partially_filled_cancelled", "cancelled",
-        "filled", "paused", "failed",
-    ):
-        return {"triggered": False, "reason": "leg_not_cancellable"}
-    if execution.get("state") not in ("order_open", "waiting_transactions"):
-        return {"triggered": False, "reason": "execution_not_waiting_for_fills"}
-    if execution.get("stop_reason") == "user_cancel_requested":
-        return {"triggered": False, "reason": "user_cancel_already_requested"}
-
-    progress = arbitrage_execution_store.get_leg_fill_progress(
-        execution_id, leg_index
-    )
-    if progress["fully_filled"]:
-        return {"triggered": False, "reason": "fully_filled"}
-    reference = progress.get("activity_reference_at")
-    if not reference:
-        arbitrage_execution_store.set_execution_state(
-            execution_id, "paused", reason="missing_order_activity_reference",
-            current_leg=leg_index,
-        )
-        arbitrage_execution_store.set_leg_state(
-            execution_id, leg_index, "paused",
-            facts={"pause_reason": "missing_order_activity_reference"},
-        )
-        return {"triggered": False, "reason": "missing_order_activity_reference"}
-
-    try:
-        reference_at = datetime.fromisoformat(str(reference).replace("Z", "+00:00"))
-        if reference_at.tzinfo is None:
-            reference_at = reference_at.replace(tzinfo=timezone.utc)
-        current_at = now or datetime.now(timezone.utc)
-        if current_at.tzinfo is None:
-            current_at = current_at.replace(tzinfo=timezone.utc)
-        elapsed_seconds = max(0.0, (current_at - reference_at).total_seconds())
-    except (TypeError, ValueError, OverflowError):
-        arbitrage_execution_store.set_execution_state(
-            execution_id, "paused", reason="invalid_order_activity_timestamp",
-            current_leg=leg_index,
-        )
-        arbitrage_execution_store.set_leg_state(
-            execution_id, leg_index, "paused",
-            facts={"pause_reason": "invalid_order_activity_timestamp"},
-        )
-        return {"triggered": False, "reason": "invalid_order_activity_timestamp"}
-
-    timeout_seconds = 5
-    if isinstance(admin_settings, dict):
-        timeout_seconds = admin_settings.get("server", {}).get(
-            "arbitrage_no_transaction_timeout_seconds", timeout_seconds
-        )
-    try:
-        timeout_seconds = float(timeout_seconds)
-    except (TypeError, ValueError):
-        timeout_seconds = 5
-    if not math.isfinite(timeout_seconds):
-        timeout_seconds = 5
-    timeout_seconds = min(300, max(1, timeout_seconds))
-    if elapsed_seconds < timeout_seconds:
-        return {
-            "triggered": False, "reason": "activity_within_timeout",
-            "elapsed_seconds": elapsed_seconds,
-            "timeout_seconds": timeout_seconds,
-        }
-
-    order_id = str(leg.get("order_id") or "").strip()
-    if not order_id:
-        arbitrage_execution_store.set_execution_state(
-            execution_id, "paused", reason="missing_order_id_for_remainder_cancel",
-            current_leg=leg_index,
-        )
-        arbitrage_execution_store.set_leg_state(
-            execution_id, leg_index, "paused",
-            facts={"pause_reason": "missing_order_id_for_remainder_cancel"},
-        )
-        return {"triggered": False, "reason": "missing_order_id"}
-
-    # Persist cancellation intent before queueing the external Bridge command.
-    cancel_facts = {
-        "cancel_reason": "no_new_transactions_timeout",
-        "cancel_requested_at": utc_now(),
-        "filled_amount_at_cancel_request": progress["filled_amount"],
-        "remaining_amount_at_cancel_request": progress["remaining_amount"],
-        "no_transaction_timeout_seconds": timeout_seconds,
-    }
-    arbitrage_execution_store.set_leg_state(
-        execution_id, leg_index, "cancel_requested", facts=cancel_facts
-    )
-    arbitrage_execution_store.set_execution_state(
-        execution_id, "cancelling_remainder",
-        reason="no_new_transactions_timeout", current_leg=leg_index,
-        details=cancel_facts,
-    )
-    try:
-        cancel_result = request_order_close(
-            "Bynex", order_id, source="arbitrage"
-        )
-    except Exception as error:
-        arbitrage_execution_store.set_execution_state(
-            execution_id, "paused", reason="remainder_cancel_request_failed",
-            current_leg=leg_index,
-            details={"error": str(error)[:300]},
-        )
-        return {"triggered": False, "reason": "cancel_request_failed"}
-
-    return {
-        "triggered": True,
-        "reason": "no_new_transactions_timeout",
-        "order_id": order_id,
-        "filled_amount": progress["filled_amount"],
-        "remaining_amount": progress["remaining_amount"],
-        "cancel_result": cancel_result,
-    }
-
-
 def process_order_transactions(order_id, transactions, open_order_absent=False):
     """Store transaction diagnostics and confirm command cancellations via fresh open-list + empty transactions."""
     order_id = str(order_id)
@@ -1229,10 +1102,6 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
                             if fill_progress["has_fills"]
                             else "cancelled"
                         )
-                        actual_output = arbitrage_execution_store.get_leg_actual_output(
-                            execution_leg["execution_id"],
-                            execution_leg["leg_index"],
-                        )
                         arbitrage_execution_store.set_leg_state(
                             execution_leg["execution_id"],
                             execution_leg["leg_index"],
@@ -1240,12 +1109,6 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
                             facts={
                                 "cancel_confirmed_at": utc_now(),
                                 "cancel_confirmation_source": "fresh_open_order_list",
-                                "actual_input_spent": actual_output["input_spent"],
-                                "actual_gross_output": actual_output["gross_output"],
-                                "actual_net_output": actual_output["net_output"],
-                                "actual_output_currency": actual_output["output_currency"],
-                                "actual_fees": actual_output["fees"],
-                                "actual_transaction_count": actual_output["transaction_count"],
                             },
                         )
                         current_execution = arbitrage_execution_store.get_execution(
@@ -1273,11 +1136,6 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
                                 reason="remainder_cancelled",
                                 current_leg=execution_leg["leg_index"],
                             )
-                    else:
-                        evaluate_arbitrage_order_inactivity(
-                            execution_leg["execution_id"],
-                            execution_leg["leg_index"],
-                        )
         except (ValueError, sqlite3.Error) as execution_error:
             print("ARBITRAGE EXECUTION: транзакции не сохранены ({}).".format(
                 type(execution_error).__name__
