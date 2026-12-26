@@ -2014,6 +2014,27 @@ def find_arbitrage(edges, start_currency, start_amount, min_margin):
     return routes
 
 
+ARBITRAGE_PAIR_CANCELLATION_PRIORITY = (
+    "SOL-USD",
+    "SOL-USDT",
+    "SOL-BYN",
+    "BTC-USD",
+    "BTC-USDT",
+    "BTC-BYN",
+    "ETH-USD",
+    "ETH-USDT",
+    "ETH-BYN",
+    "LTC-USD",
+    "LTC-USDT",
+    "LTC-BYN",
+    "USDT-USD",
+    "USDT-BYN",
+)
+ARBITRAGE_PAIR_CANCELLATION_PRIORITY_INDEX = {
+    pair: index for index, pair in enumerate(ARBITRAGE_PAIR_CANCELLATION_PRIORITY)
+}
+
+
 def select_arbitrage_orders_to_cancel(open_orders, currency,
                                       available_balance, required_amount):
     """Choose the minimum worst-ranked user orders needed to free one currency."""
@@ -2074,11 +2095,17 @@ def select_arbitrage_orders_to_cancel(open_orders, currency,
             "release": release,
         })
 
-    # Pair order follows the exchange's open-order list; there is no
-    # cross-pair liquidity ranking. Only orders within each pair are ranked
-    # by the worst price first (SELL: highest, BUY: lowest).
+    # Cancel pairs from worst to best empirical liquidity. Within each pair,
+    # cancel the worst-priced order first (SELL: highest, BUY: lowest).
+    pair_order = sorted(
+        candidates_by_pair,
+        key=lambda pair: ARBITRAGE_PAIR_CANCELLATION_PRIORITY_INDEX.get(
+            pair, len(ARBITRAGE_PAIR_CANCELLATION_PRIORITY_INDEX)
+        ),
+    )
     candidates = []
-    for pair_candidates in candidates_by_pair.values():
+    for pair in pair_order:
+        pair_candidates = candidates_by_pair[pair]
         pair_candidates.sort(key=lambda item: (
             -item["price"] if item["side"] == "SELL" else item["price"],
             item["id"],
