@@ -1542,34 +1542,54 @@ class ArbitrageLiveTestModeTests(unittest.TestCase):
     def test_exact_live_test_route_is_recognized(self):
         route = {"currency": "USDT", "amount": 2.0, "steps": [
             {"edge": {"pair": "USDT-USD", "side": "sell", "from": "USDT", "to": "USD"}},
-            {"edge": {"pair": "LTC-USD", "side": "buy", "from": "USD", "to": "LTC"}},
-            {"edge": {"pair": "LTC-USDT", "side": "sell", "from": "LTC", "to": "USDT"}},
+            {"edge": {"pair": "SOL-USD", "side": "buy", "from": "USD", "to": "SOL"}},
+            {"edge": {"pair": "SOL-USDT", "side": "sell", "from": "SOL", "to": "USDT"}},
         ]}
         self.assertTrue(server.live_test_route_is_exact(route))
         route["amount"] = 2.01
         self.assertFalse(server.live_test_route_is_exact(route))
 
-    def test_two_usdt_ltc_live_test_is_rejected_before_placement(self):
+    def test_two_usdt_sol_live_test_plan_passes_exchange_minimums(self):
         route = {
             "currency": "USDT", "amount": 2.0, "end_currency": "USDT",
             "steps": [
                 {"edge": {"pair": "USDT-USD", "side": "sell", "from": "USDT", "to": "USD"},
                  "levels_used": [{"price": 0.99}], "in": 2.0, "out": 1.98},
-                {"edge": {"pair": "LTC-USD", "side": "buy", "from": "USD", "to": "LTC"},
-                 "levels_used": [{"price": 100}], "in": 1.98, "out": 0.0197},
-                {"edge": {"pair": "LTC-USDT", "side": "sell", "from": "LTC", "to": "USDT"},
-                 "levels_used": [{"price": 99}], "in": 0.0197, "out": 1.95},
+                {"edge": {"pair": "SOL-USD", "side": "buy", "from": "USD", "to": "SOL"},
+                 "levels_used": [{"price": 60.25}], "in": 1.98, "out": 0.0327},
+                {"edge": {"pair": "SOL-USDT", "side": "sell", "from": "SOL", "to": "USDT"},
+                 "levels_used": [{"price": 60.0}], "in": 0.0327, "out": 1.962},
             ],
         }
 
-        with self.assertRaisesRegex(ValueError, "Минимальный размер ордера для LTC-USD: 0.1 LTC"):
+        plan = server.build_arbitrage_execution_plan(route)
+
+        self.assertEqual(len(plan["legs"]), 3)
+        self.assertEqual([leg["pair"] for leg in plan["legs"]], ["USDT-USD", "SOL-USD", "SOL-USDT"])
+        self.assertGreaterEqual(float(plan["legs"][1]["requested_amount"]), 0.01)
+        self.assertGreaterEqual(float(plan["legs"][2]["requested_amount"]), 0.01)
+
+    def test_two_usdt_sol_live_test_is_rejected_when_sol_price_exceeds_budget(self):
+        route = {
+            "currency": "USDT", "amount": 2.0, "end_currency": "USDT",
+            "steps": [
+                {"edge": {"pair": "USDT-USD", "side": "sell", "from": "USDT", "to": "USD"},
+                 "levels_used": [{"price": 0.99}], "in": 2.0, "out": 1.98},
+                {"edge": {"pair": "SOL-USD", "side": "buy", "from": "USD", "to": "SOL"},
+                 "levels_used": [{"price": 250}], "in": 1.98, "out": 0.0079},
+                {"edge": {"pair": "SOL-USDT", "side": "sell", "from": "SOL", "to": "USDT"},
+                 "levels_used": [{"price": 249}], "in": 0.0079, "out": 1.96},
+            ],
+        }
+
+        with self.assertRaisesRegex(ValueError, "Минимальный размер ордера для SOL-USD: 0.01 SOL"):
             server.build_arbitrage_execution_plan(route)
 
     def test_live_test_route_calculation_keeps_negative_margin(self):
         books = [
             {"pair": "USDT-USD", "book": {"bids": [{"price": 0.99, "volume": 100}], "asks": [{"price": 1.00, "volume": 100}]}},
-            {"pair": "LTC-USD", "book": {"bids": [{"price": 99, "volume": 10}], "asks": [{"price": 100, "volume": 10}]}},
-            {"pair": "LTC-USDT", "book": {"bids": [{"price": 99, "volume": 10}], "asks": [{"price": 100, "volume": 10}]}},
+            {"pair": "SOL-USD", "book": {"bids": [{"price": 60.2, "volume": 10}], "asks": [{"price": 60.25, "volume": 10}]}},
+            {"pair": "SOL-USDT", "book": {"bids": [{"price": 60.0, "volume": 10}], "asks": [{"price": 60.1, "volume": 10}]}},
         ]
         route = server.build_live_test_route(books, 0.0)
         self.assertIsNotNone(route)
