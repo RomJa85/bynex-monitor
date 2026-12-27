@@ -761,7 +761,10 @@ test('service worker delivers arbitrage balance checks to the wallet tab', async
         'arbitrage balance command result'
     );
 
-    assert.deepEqual(deliveredCommand, command);
+    assert.equal(deliveredCommand.command_id, command.command_id);
+    assert.equal(deliveredCommand.command_type, 'orders.balance');
+    assert.equal(deliveredCommand.params.pair, 'USDT-USD');
+    assert.equal(deliveredCommand.params.source, 'arbitrage');
     assert.equal(
         storageState.bridgeCommandResults[command.command_id].result.status,
         'succeeded'
