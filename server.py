@@ -1094,12 +1094,14 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
                         current_leg=execution_leg["leg_index"],
                     )
                 else:
-                    arbitrage_execution_store.record_transactions(
+                    recorded_transactions = arbitrage_execution_store.record_transactions(
                         execution_leg["execution_id"],
                         execution_leg["leg_index"],
                         transactions,
                         exchange_name="Bynex",
                     )
+                    result["arbitrage_transactions_received"] = recorded_transactions["received"]
+                    result["arbitrage_transactions_inserted"] = recorded_transactions["inserted"]
                     arbitrage_execution_store.record_transaction_poll(
                         execution_leg["execution_id"],
                         execution_leg["leg_index"],
