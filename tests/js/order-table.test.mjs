@@ -80,7 +80,7 @@ test("partially filled open order has a short status label", () => {
 });
 
 test("order table columns follow the requested order", () => {
-    const table = html.match(/<table class="orders-table">([\\s\\S]*?)<\\/table>/i);
+    const table = html.match(/<table class="orders-table">([\s\S]*?)<\/table>/i);
     assert.ok(table);
     const labels = ["Цена", "Объём", "Лучшая цена", "Объём впереди"];
     let previous = -1;
