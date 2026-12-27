@@ -4436,6 +4436,21 @@ def reconcile_arbitrage_placement_result(command_id, status, result=None, error=
         and execution_before.get("stop_reason") == "user_cancel_requested"
     )
     payload = result if isinstance(result, dict) else {}
+    if (
+        status == "failed" and not payload and error
+        and str(error).startswith((
+            "invalid_orders_place_", "expired [stage:",
+            "unsupported_command_type [stage:",
+        ))
+    ):
+        payload = {
+            "outcome": "rejected",
+            "reason": str(error),
+            "diagnostics": {
+                "diagnostic_stage": "validate_command",
+                "worker_stage": "validate_command",
+            },
+        }
     outcome = payload.get("outcome")
     if status == "succeeded" and outcome == "confirmed":
         order_id = payload.get("order_id")
