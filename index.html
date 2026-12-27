@@ -602,7 +602,7 @@ input[type="checkbox"] {
 }
 
 .arb-settings-fields input[type="number"] {
-    width: 145px;
+    width: 100%;
     background: #101722;
     color: white;
     border: 1px solid #43536a;
@@ -3818,6 +3818,7 @@ function historyNumber(value) {
         : "—";
 }
 function historyAmount(value, currency) {
+    if (value === null || value === undefined || value === "") return "—";
     return walletAssetFormat(value, currency);
 }
 function historyYield(value) {
