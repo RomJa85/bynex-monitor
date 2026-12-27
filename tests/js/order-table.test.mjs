@@ -95,5 +95,5 @@ test("calculation and execution history use separate table bodies", () => {
     assert.match(html, /id="historyTableBody"/);
     assert.match(html, /id="executionHistoryTableBody"/);
     assert.ok(html.indexOf('id="historyPageSize"') > html.indexOf('id="historyTableBody"'));
-    assert.match(script, /if \\(Number\\(item\\.profit\\) > 0\\)/);
+    assert.match(script, /if \(Number\(item\.profit\) > 0\)/);
 });
