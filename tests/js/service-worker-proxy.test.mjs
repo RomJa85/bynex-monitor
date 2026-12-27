@@ -866,7 +866,7 @@ test('service worker rejects malformed command with an explicit diagnostic ACK',
     const rejection = socket.sent.find(message =>
         message.type === 'ack' && message.payload.command_id === command.command_id
     );
-    assert.equal(rejection.payload.reason, 'invalid_orders_cancel_source');
+    assert.equal(rejection.payload.reason, 'invalid_orders_cancel_source [stage: validate_command]');
     assert.equal(rejection.payload.diagnostic_stage, 'validate_command');
     harness.dispose();
 });
