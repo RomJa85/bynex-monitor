@@ -1054,6 +1054,36 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
             current["legs"][0]["facts"]["balance_currency"], "USDT"
         )
 
+    def test_balance_preparation_accepts_persisted_bridge_payload_shape(self):
+        store, execution = self.make_preparing_execution()
+        request_id = "arb-balance-direct-result-123"
+        store.set_leg_state(
+            execution["execution_id"], 0, "pending",
+            facts={"balance_request_id": request_id, "balance_attempt": 0},
+        )
+        bridge_store = Mock()
+        bridge_store.get.return_value = {
+            "status": "succeeded",
+            "result": {
+                "pair": "USDT-BYN",
+                "base_currency": "USDT",
+                "quote_currency": "BYN",
+                "available_base": "12",
+                "available_quote": "100",
+            },
+        }
+        with patch.object(server, "arbitrage_execution_store", store), \\
+             patch.object(server, "bridge_command_store", bridge_store):
+            result = server.advance_arbitrage_balance_preparation()
+
+        self.assertEqual(result["reason"], "balance_sufficient")
+        current = store.get_execution(execution["execution_id"])
+        self.assertEqual(current["state"], "placing_order")
+        self.assertTrue(current["legs"][0]["facts"]["balance_ready"])
+        self.assertEqual(
+            current["legs"][0]["facts"]["available_balance"], "12"
+        )
+
     def test_balance_preparation_waits_for_initialized_open_order_snapshot(self):
         store, execution = self.make_preparing_execution()
         request_id = "arb-balance-check-no-snapshot-123"
