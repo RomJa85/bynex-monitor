@@ -3271,12 +3271,18 @@ def advance_arbitrage_after_fill(order_books, arbitrage_settings):
         if cost_basis <= 0 or not cost_basis.is_finite():
             raise ValueError("Не удалось определить себестоимость фактически исполненной части")
     except Exception as error:
-        arbitrage_execution_store.set_execution_state(
-            execution["execution_id"], "paused",
-            reason="actual_fill_reconciliation_failed",
-            current_leg=leg_index,
-            details={"error": str(error)[:500]},
-        )
+        # Keep the original pause event stable while the same persisted facts
+        # remain unreconcilable; the main loop may safely retry this pure calculation.
+        if not (
+            execution.get("state") == "paused"
+            and execution.get("stop_reason") == "actual_fill_reconciliation_failed"
+        ):
+            arbitrage_execution_store.set_execution_state(
+                execution["execution_id"], "paused",
+                reason="actual_fill_reconciliation_failed",
+                current_leg=leg_index,
+                details={"error": str(error)[:500]},
+            )
         return {"advanced": False, "reason": "actual_fill_reconciliation_failed"}
 
     arbitrage_execution_store.set_leg_state(
