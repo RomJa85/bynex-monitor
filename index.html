@@ -2852,7 +2852,7 @@ const walletAssetsGrid = document.getElementById("walletAssetsGrid");
 const walletAssetsMeta = document.getElementById("walletAssetsMeta");
 
 function walletAssetFormat(value, currency) {
-    const precision = { ETH: 4, LTC: 3, USD: 2, USDT: 2, BYN: 2 };
+    const precision = { ETH: 4, LTC: 3, SOL: 3, USD: 2, USDT: 2, BYN: 2 };
     const digits = precision[String(currency || "").toUpperCase()];
     return Number(value).toLocaleString("ru-RU", digits == null
         ? { minimumFractionDigits: 0, maximumFractionDigits: 10 }
@@ -3050,12 +3050,7 @@ function orderVolumeFormat(value, pair) {
     if (!Number.isFinite(number)) return "—";
     const baseCurrency = String(pair || "").split("-")[0].toUpperCase();
     if (baseCurrency === "BTC") {
-        const match = raw.match(/^(-?)(\d+)(?:\.(\d+))?$/);
-        if (match) {
-            const integer = match[2].replace(/\B(?=(\d{3})+(?!\d))/g, "\u00a0");
-            return match[1] + integer + (match[3] ? "," + match[3] : "");
-        }
-        return raw.replace(".", ",");
+        return number.toLocaleString("ru-RU", { minimumFractionDigits: 8, maximumFractionDigits: 8 });
     }
     const precision = { ETH: 4, LTC: 3, SOL: 3, USD: 2, USDT: 2, BYN: 2 };
     const digits = precision[baseCurrency];
@@ -3165,7 +3160,13 @@ function orderStatusClass(order, isClosed) {
 }
 function orderStatusLabel(order, isClosed) {
     if (isClosed) return order.final_status || "Закрыт";
-    return order.state === "partially_filled_open" ? "Частично исполнен · открыт" : "Открыт";
+    return order.state === "partially_filled_open" ? "Частично" : "Открыт";
+}
+function orderSideInfo(side) {
+    const value = String(side || "").toLowerCase();
+    if (value.includes("buy") || value.includes("покуп")) return { symbol:"▲", label:"Покупка", className:"buy" };
+    if (value.includes("sell") || value.includes("прод")) return { symbol:"▼", label:"Продажа", className:"sell" };
+    return { symbol:"·", label:String(side || "Тип ордера"), className:"" };
 }
 function updateOrdersPairOptions(orders) {
     const selected = ordersPairFilter.value || "all";
@@ -3266,13 +3267,27 @@ function renderOrders(data) {
             row.dataset.orderSide = String(order.side || "");
             row.dataset.orderPrice = String(order.price ?? "");
             const percent = Math.max(0, Math.min(100, Number(order.execution_percent) || 0));
-            const identityCellValues = [order.pair || "—", order.side || "—", orderFormat(order.price)];
-            identityCellValues.forEach((value, index) => {
-                const cell = document.createElement("td");
-                cell.textContent = value;
-                if (index === 2) cell.className = "numeric";
-                row.append(cell);
-            });
+            const pairCell = document.createElement("td");
+            pairCell.textContent = order.pair || "—";
+            row.append(pairCell);
+            const sideCell = document.createElement("td");
+            const sideInfo = orderSideInfo(order.side);
+            const sideIcon = document.createElement("span");
+            sideIcon.className = "order-side-icon " + sideInfo.className;
+            sideIcon.textContent = sideInfo.symbol;
+            sideIcon.title = sideInfo.label;
+            sideIcon.setAttribute("role", "img");
+            sideIcon.setAttribute("aria-label", sideInfo.label);
+            sideCell.append(sideIcon);
+            row.append(sideCell);
+            const priceCell = document.createElement("td");
+            priceCell.className = "numeric";
+            priceCell.textContent = orderFormat(order.price);
+            row.append(priceCell);
+            const volumeCell = document.createElement("td");
+            volumeCell.className = "numeric";
+            volumeCell.textContent = orderVolumeFormat(order.amount, order.pair);
+            row.append(volumeCell);
             const bestPriceCell = document.createElement("td");
             bestPriceCell.className = "numeric order-best-price";
             bestPriceCell.textContent = order._closed ? "—" : "…";
@@ -3282,7 +3297,6 @@ function renderOrders(data) {
             volumeAheadCell.textContent = order._closed ? "—" : "…";
             row.append(volumeAheadCell);
             const volumeValues = [
-                orderVolumeFormat(order.amount, order.pair),
                 orderVolumeFormat(order.executed_amount, order.pair),
                 orderVolumeFormat(order._closed ? order.remaining_amount : order.rest, order.pair)
             ];
@@ -3786,6 +3800,8 @@ const historyFields = {
     pageSize: document.getElementById("historyPageSize")
 };
 const historyBody = document.getElementById("historyTableBody");
+const executionHistoryBody = document.getElementById("executionHistoryTableBody");
+const executionHistoryMeta = document.getElementById("executionHistoryMeta");
 const historyMeta = document.getElementById("historyMeta");
 const historyDetail = document.getElementById("historyDetail");
 const historyPageLabel = document.getElementById("historyPageLabel");
@@ -3900,12 +3916,12 @@ async function loadArbitrageHistory(silent = false) {
 }
 function renderArbitrageHistory(data) {
     historyBody.replaceChildren();
-    if (!data.items.length && !(data.executions || []).length) {
+    if (!data.items.length) {
         const row = document.createElement("tr");
         const cell = document.createElement("td");
         cell.colSpan = 9;
         cell.className = "history-empty";
-        cell.textContent = "Нет записей, соответствующих выбранным фильтрам";
+        cell.textContent = "Нет расчётов, соответствующих выбранным фильтрам";
         row.append(cell);
         historyBody.append(row);
     } else {
@@ -3931,74 +3947,109 @@ function renderArbitrageHistory(data) {
             const actionCell = document.createElement("td");
             const detailButton = document.createElement("button");
             detailButton.type = "button";
-            detailButton.className = "history-row-button";
+            detailButton.className = "history-row-button history-secondary";
             detailButton.textContent = "Подробнее";
             detailButton.addEventListener("click", () => loadArbitrageHistoryDetail(item.id));
             actionCell.append(detailButton);
+            if (Number(item.profit) > 0) {
+                const executeButton = document.createElement("button");
+                executeButton.type = "button";
+                executeButton.className = "history-row-button";
+                executeButton.style.marginLeft = "6px";
+                executeButton.textContent = "Исполнить";
+                executeButton.addEventListener("click", () => executeArbitrageHistoryRoute(item.id, executeButton));
+                actionCell.append(executeButton);
+            }
             row.append(actionCell);
             historyBody.append(row);
         });
     }
-
-    (data.executions || []).forEach(item => {
-        const actual = item.actual_result || {};
-        const row = document.createElement("tr");
-        const residualAssets = actual.residual_assets || actual.remaining_assets;
-        const remaining = residualAssets && typeof residualAssets === "object"
-            ? Object.entries(residualAssets).map(([currency, amount]) =>
-                historyNumber(amount) + " " + currency).join(", ")
-            : "";
-        const profit = actual.profit == null
-            ? "—"
-            : ((Number(actual.profit) > 0 ? "+" : "") +
-                historyNumber(actual.profit) + " " +
-                (actual.profit_currency || item.start_currency));
-        const finalAmount = actual.final_start_currency_amount != null
-            ? historyNumber(actual.final_start_currency_amount) + " " + item.start_currency
-            : remaining || "Не завершена";
-        const fees = Array.isArray(actual.fees)
-            ? actual.fees.map(fee => historyNumber(fee.amount) + " " + (fee.currency || "")).join(", ")
-            : actual.fees && typeof actual.fees === "object"
-                ? Object.entries(actual.fees).map(([currency, amount]) =>
-                    historyNumber(amount) + " " + currency).join(", ")
-                : "—";
-        const values = [
-            orderDate(item.created_at),
-            historyAmount(item.start_amount, item.start_currency) + " " + item.start_currency,
-            finalAmount,
-            profit,
-            "—",
-            fees || "—",
-            "—",
-            item.result_status || "—"
-        ];
-        values.forEach((value, index) => {
-            const cell = document.createElement("td");
-            cell.textContent = value;
-            if (index === 3 || index === 4) cell.className = "numeric";
-            if (index === 7) cell.className = item.result_status === "Успех"
-                ? "history-result-ok" : "history-result-no";
-            row.append(cell);
-        });
-        const actionCell = document.createElement("td");
-        const detailButton = document.createElement("button");
-        detailButton.type = "button";
-        detailButton.className = "history-row-button";
-        detailButton.textContent = "Исполнение · " + String(item.execution_id).slice(0, 8);
-        detailButton.addEventListener("click", () =>
-            loadArbitrageExecutionDetail(item.execution_id));
-        actionCell.append(detailButton);
-        row.append(actionCell);
-        historyBody.append(row);
-    });
-
+    renderExecutionHistory(data.executions || []);
     renderActiveArbitrageExecution(data.active_execution || null);
     historyPageLabel.textContent = data.pages
         ? "Страница " + data.page + " из " + data.pages
         : "Страница —";
     historyPrev.disabled = data.page <= 1;
     historyNext.disabled = !data.pages || data.page >= data.pages;
-    historyMeta.textContent = "Записей: " + data.total + " · На странице: " + data.items.length;
+    historyMeta.textContent = "Расчётов: " + data.total + " · На странице: " + data.items.length;
+}
+function renderExecutionHistory(items) {
+    executionHistoryBody.replaceChildren();
+    if (!items.length) {
+        const row = document.createElement("tr");
+        const cell = document.createElement("td");
+        cell.colSpan = 9;
+        cell.className = "history-empty";
+        cell.textContent = "Исполнений пока нет";
+        row.append(cell);
+        executionHistoryBody.append(row);
+    } else {
+        items.forEach(item => {
+            const actual = item.actual_result || {};
+            const currency = item.start_currency || "";
+            const profitCurrency = actual.profit_currency || currency;
+            const fees = actual.fees && typeof actual.fees === "object"
+                ? Object.entries(actual.fees).map(([feeCurrency, amount]) =>
+                    historyAmount(amount, feeCurrency) + " " + feeCurrency).join(", ")
+                : "—";
+            const spent = actual.spent_start_amount == null
+                ? "—" : historyAmount(actual.spent_start_amount, currency) + " " + currency;
+            const received = actual.final_start_currency_amount == null
+                ? "—" : historyAmount(actual.final_start_currency_amount, currency) + " " + currency;
+            const profit = actual.profit == null
+                ? "—" : (Number(actual.profit) > 0 ? "+" : "") +
+                    historyAmount(actual.profit, profitCurrency) + " " + profitCurrency;
+            const values = [
+                orderDate(item.created_at),
+                String(item.execution_id || "").slice(0, 8),
+                historyAmount(item.start_amount, currency) + " " + currency,
+                item.result_status || item.state || "—",
+                spent,
+                received,
+                profit,
+                fees || "—"
+            ];
+            const row = document.createElement("tr");
+            values.forEach((value, index) => {
+                const cell = document.createElement("td");
+                cell.textContent = value;
+                if (index >= 4 && index <= 6) cell.className = "numeric";
+                if (index === 3) cell.className = item.result_status === "Успех"
+                    ? "history-result-ok" : "history-result-no";
+                row.append(cell);
+            });
+            const actionCell = document.createElement("td");
+            const detailButton = document.createElement("button");
+            detailButton.type = "button";
+            detailButton.className = "history-row-button history-secondary";
+            detailButton.textContent = "Подробнее";
+            detailButton.addEventListener("click", () =>
+                loadArbitrageExecutionDetail(item.execution_id));
+            actionCell.append(detailButton);
+            row.append(actionCell);
+            executionHistoryBody.append(row);
+        });
+    }
+    executionHistoryMeta.textContent = "Исполнений: " + items.length;
+}
+async function executeArbitrageHistoryRoute(historyId, button) {
+    if (!window.confirm("Запустить реальное исполнение выбранной прибыльной арбитражной цепочки на BYNEX? Будут размещены лимитные ордера.")) return;
+    button.disabled = true;
+    try {
+        const response = await fetch(API_BASE + "/api/arbitrage/manual-execute", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ history_id: historyId }),
+            cache: "no-store"
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || ("HTTP " + response.status));
+        alert("Исполнение запущено. ID цепочки: " + result.execution_id);
+        await loadArbitrageHistory();
+    } catch (error) {
+        alert("Не удалось запустить исполнение: " + error.message);
+        button.disabled = false;
+    }
 }
 function renderActiveArbitrageExecution(execution) {
     const container = document.getElementById("activeArbitrageExecution");
