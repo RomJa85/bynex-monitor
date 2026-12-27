@@ -181,11 +181,14 @@ async function executeBridgeCommandOnce(command) {
     } else if (!["diagnostics.ping", "orders.cancel", "orders.balance", "orders.place"].includes(command.command_type)) {
         validationError = "unsupported_command_type";
     } else if (command.command_type === "orders.cancel" && !validCancel) {
-        validationError = "invalid_orders_cancel_command";
+        validationError = command.params && !["manual", "monitor_event", "arbitrage"].includes(command.params.source)
+            ? "invalid_orders_cancel_source" : "invalid_orders_cancel_parameters";
     } else if (command.command_type === "orders.balance" && !validBalance) {
-        validationError = "invalid_orders_balance_command";
+        validationError = command.params && !["manual", "arbitrage"].includes(command.params.source)
+            ? "invalid_orders_balance_source" : "invalid_orders_balance_parameters";
     } else if (command.command_type === "orders.place" && !validPlace) {
-        validationError = "invalid_orders_place_command";
+        validationError = command.params && !["manual", "server_trigger"].includes(command.params.source)
+            ? "invalid_orders_place_source" : "invalid_orders_place_parameters";
     } else if (command.command_type === "diagnostics.ping" &&
         command.params && Object.keys(command.params).length !== 0) {
         validationError = "invalid_diagnostics_ping_command";
