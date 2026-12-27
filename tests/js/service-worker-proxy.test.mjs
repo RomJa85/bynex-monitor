@@ -708,6 +708,19 @@ function createCancelCommand(commandId, seq = 1) {
     };
 }
 
+function createArbitrageBalanceCommand(commandId, seq = 1) {
+    return {
+        command_id: commandId,
+        command_type: 'orders.balance',
+        seq,
+        params: {
+            pair: 'USDT-USD',
+            source: 'arbitrage',
+        },
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+    };
+}
+
 async function waitForCondition(predicate, description) {
     for (let i = 0; i < 100; i += 1) {
         if (predicate()) return;
@@ -716,6 +729,50 @@ async function waitForCondition(predicate, description) {
 
     assert.fail(`Timed out waiting for: ${description}`);
 }
+
+test('service worker delivers arbitrage balance checks to the wallet tab', async () => {
+    const command = createArbitrageBalanceCommand('sw-arbitrage-balance-001');
+    const storageState = {
+        enabled: true,
+        apiUrl: 'http://127.0.0.1:8000/api/wallet-balance',
+    };
+    let deliveredCommand = null;
+    const harness = createServiceWorkerRuntimeHarness({
+        storageState,
+        sendTabMessage: async (_tabId, message) => {
+            deliveredCommand = message.command;
+            return {
+                ok: true,
+                started_at: new Date().toISOString(),
+                duration_ms: 2,
+                result: {
+                    pair: 'USDT-USD',
+                    available_base: '2.5',
+                    available_quote: '10',
+                },
+            };
+        },
+    });
+    const socket = await harness.start();
+
+    await socket.receive('command', command);
+    await waitForCondition(
+        () => !!storageState.bridgeCommandResults?.[command.command_id],
+        'arbitrage balance command result'
+    );
+
+    assert.deepEqual(deliveredCommand, command);
+    assert.equal(
+        storageState.bridgeCommandResults[command.command_id].result.status,
+        'succeeded'
+    );
+    assert.ok(socket.sent.some(message =>
+        message.type === 'ack' &&
+        message.payload.command_id === command.command_id &&
+        message.payload.status === 'received'
+    ));
+    harness.dispose();
+});
 
 test('service worker does not repeat DELETE after an interrupted cancel execution', async () => {
     const command = createCancelCommand('sw-cancel-restart-001');
