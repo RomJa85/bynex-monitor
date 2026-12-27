@@ -1517,6 +1517,27 @@ if __name__ == "__main__":
 
 
 class ArbitrageLiveTestModeTests(unittest.TestCase):
+    def test_starting_currencies_are_limited_to_usd_usdt_and_byn(self):
+        candidate = json.loads(json.dumps(server.DEFAULT_CONFIG))
+        candidate["arbitrage"] = {
+            "starting_assets": [
+                {"currency": "BTC", "amount": 0.001},
+                {"currency": "USD", "amount": 2},
+            ],
+            "min_profit_by_currency": {
+                "USD": 1, "USDT": 2, "BYN": 3,
+                "BTC": 4, "LTC": 5, "ETH": 6, "SOL": 7,
+            },
+        }
+
+        normalized = server.validate_config(candidate)["arbitrage"]
+
+        self.assertEqual(normalized["starting_assets"], [{"currency": "USD", "amount": 2.0}])
+        self.assertEqual(
+            normalized["min_profit_by_currency"],
+            {"USD": 1.0, "USDT": 2.0, "BYN": 3.0},
+        )
+
     def test_exact_live_test_route_is_recognized(self):
         route = {"currency": "USDT", "amount": 2.0, "steps": [
             {"edge": {"pair": "USDT-USD", "side": "sell", "from": "USDT", "to": "USD"}},
