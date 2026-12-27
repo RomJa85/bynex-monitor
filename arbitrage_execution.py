@@ -830,6 +830,7 @@ class ArbitrageExecutionStore:
         net_output = Decimal("0")
         input_spent = Decimal("0")
         fees = {}
+        fee_currency_inferences = []
 
         for transaction in transactions:
             try:
@@ -848,11 +849,48 @@ class ArbitrageExecutionStore:
                 raise ValueError("Некорректные сумма, цена или комиссия транзакции")
 
             fee_currency = str(transaction["fee_currency"] or "").upper().strip()
-            if fee > 0 and not fee_currency:
-                raise ValueError("Для фактической комиссии не указана валюта")
 
             gross_input = amount if side == "SELL" else amount * price
             gross = amount * price if side == "SELL" else amount
+            fee_currency_inferred = False
+            if fee > 0 and not fee_currency:
+                # BYNEX may omit feeCurrency. The pair determines the quote
+                # currency, while transaction totals must independently prove
+                # that the fee was deducted from that quote amount.
+                pair_parts = str(leg["pair"] or "").upper().split("-", 1)
+                if len(pair_parts) != 2 or not all(pair_parts):
+                    raise ValueError("Невозможно определить валюту котировки торговой пары")
+                base_currency, quote_currency = pair_parts
+                expected_input, expected_output = (
+                    (base_currency, quote_currency)
+                    if side == "SELL" else (quote_currency, base_currency)
+                )
+                if (input_currency, output_currency) != (expected_input, expected_output):
+                    raise ValueError("Валюты этапа не соответствуют паре и направлению ордера")
+                try:
+                    total_without_fee = Decimal(str(transaction["total_without_fee"]))
+                    total_with_fee = Decimal(str(transaction["total_with_fee"]))
+                except (InvalidOperation, TypeError, ValueError):
+                    raise ValueError(
+                        "BYNEX не предоставил достаточные суммы для определения валюты комиссии"
+                    ) from None
+                quote_gross = amount * price
+                if (
+                    not total_without_fee.is_finite()
+                    or not total_with_fee.is_finite()
+                    or total_without_fee < 0
+                    or total_with_fee < 0
+                    or total_without_fee != quote_gross
+                    or total_without_fee - total_with_fee != fee
+                ):
+                    raise ValueError(
+                        "Суммы BYNEX не подтверждают валюту или размер комиссии"
+                    )
+                fee_currency = quote_currency
+                fee_currency_inferred = True
+
+            if fee > 0 and not fee_currency:
+                raise ValueError("Для фактической комиссии не указана валюта")
             if fee > 0 and fee_currency not in (input_currency, output_currency):
                 raise ValueError("Комиссия списана в третьей валюте; фактический P/L нельзя рассчитать без её оценки")
             actual_input = gross_input + fee if fee_currency == input_currency else gross_input
@@ -864,6 +902,12 @@ class ArbitrageExecutionStore:
             net_output += net
             if fee > 0:
                 fees[fee_currency] = fees.get(fee_currency, Decimal("0")) + fee
+                if fee_currency_inferred:
+                    fee_currency_inferences.append({
+                        "transaction_id": transaction["transaction_id"],
+                        "currency": fee_currency,
+                        "basis": "pair_quote_and_matching_transaction_totals",
+                    })
 
         return {
             "input_currency": input_currency,
@@ -872,6 +916,7 @@ class ArbitrageExecutionStore:
             "gross_output": str(gross_output),
             "net_output": str(net_output),
             "fees": {currency: str(amount) for currency, amount in fees.items()},
+            "fee_currency_inferences": fee_currency_inferences,
             "transaction_count": len(transactions),
         }
 
