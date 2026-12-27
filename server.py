@@ -3746,11 +3746,15 @@ def advance_arbitrage_balance_preparation():
         return {"advanced": False, "reason": "balance_check_failed"}
 
     result = command.get("result")
-    balance_data = result.get("result") if isinstance(result, dict) else None
-    if (
-        not isinstance(result, dict) or result.get("ok") is not True
-        or not isinstance(balance_data, dict)
-    ):
+    balance_data = None
+    if isinstance(result, dict):
+        # BridgeCommandStore persists the command payload directly. Accept
+        # both that wire shape and the older {ok: true, result: {...}} envelope.
+        if result.get("ok") is True and isinstance(result.get("result"), dict):
+            balance_data = result["result"]
+        elif "available_base" in result and "available_quote" in result:
+            balance_data = result
+    if not isinstance(balance_data, dict):
         arbitrage_execution_store.set_execution_state(
             execution["execution_id"], "paused",
             reason="balance_check_result_incomplete",
