@@ -5853,9 +5853,8 @@ class BynexHandler(SimpleHTTPRequestHandler):
                     raise ValueError("Некорректные параметры диагностики опроса")
                 if arbitrage_execution_store is None:
                     raise RuntimeError("Хранилище арбитража недоступно")
-                current = arbitrage_execution_store.get_active_execution()
-                if not current or current.get("execution_id") != execution_id:
-                    raise ValueError("Цепочка больше не активна")
+                # The leg may have completed the whole chain before this
+                # diagnostic POST arrives. The store validates the exact order ID.
                 result = arbitrage_execution_store.record_poll_diagnostics(
                     execution_id, leg_index, order_id, payload["diagnostics"]
                 )
