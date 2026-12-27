@@ -1514,3 +1514,31 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ArbitrageLiveTestModeTests(unittest.TestCase):
+    def test_exact_live_test_route_is_recognized(self):
+        route = {"currency": "USDT", "amount": 2.0, "steps": [
+            {"edge": {"pair": "USDT-USD", "side": "sell", "from": "USDT", "to": "USD"}},
+            {"edge": {"pair": "BTC-USD", "side": "buy", "from": "USD", "to": "BTC"}},
+            {"edge": {"pair": "BTC-USDT", "side": "sell", "from": "BTC", "to": "USDT"}},
+        ]}
+        self.assertTrue(server.live_test_route_is_exact(route))
+        route["amount"] = 2.01
+        self.assertFalse(server.live_test_route_is_exact(route))
+
+    def test_live_test_route_calculation_keeps_negative_margin(self):
+        books = [
+            {"pair": "USDT-USD", "book": {"bids": [{"price": 0.99, "volume": 100}], "asks": [{"price": 1.00, "volume": 100}]}},
+            {"pair": "BTC-USD", "book": {"bids": [{"price": 99000, "volume": 1}], "asks": [{"price": 100000, "volume": 1}]}},
+            {"pair": "BTC-USDT", "book": {"bids": [{"price": 99000, "volume": 1}], "asks": [{"price": 100000, "volume": 1}]}},
+        ]
+        route = server.build_live_test_route(books, 0.0)
+        self.assertIsNotNone(route)
+        self.assertTrue(server.live_test_route_is_exact(route))
+        self.assertLess(route["profit"], 0)
+        self.assertLess(route["margin"], 0)
+
+    def test_live_test_mode_is_identified_from_execution_snapshot(self):
+        self.assertTrue(server.is_live_test_execution({"config_snapshot": {"execution_mode": "live_test"}}))
+        self.assertFalse(server.is_live_test_execution({"config_snapshot": {"arbitrage": {"auto_execution_enabled": True}}}))

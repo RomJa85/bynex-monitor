@@ -2215,8 +2215,41 @@ def build_arbitrage_execution_plan(route):
     }
 
 
-def persist_arbitrage_execution_plan(route, config_snapshot):
-    """Persist the complete forecast and all three conservative limit-order legs."""
+def is_live_test_execution(execution):
+    snapshot = execution.get("config_snapshot") if isinstance(execution, dict) else {}
+    return isinstance(snapshot, dict) and snapshot.get("execution_mode") == "live_test"
+
+
+def live_test_route_is_exact(route):
+    if not isinstance(route, dict) or str(route.get("currency") or "").upper() != "USDT":
+        return False
+    try:
+        if Decimal(str(route.get("amount"))) != Decimal("2"):
+            return False
+    except (InvalidOperation, TypeError, ValueError):
+        return False
+    expected = [("USDT-USD", "sell", "USDT", "USD"), ("BTC-USD", "buy", "USD", "BTC"), ("BTC-USDT", "sell", "BTC", "USDT")]
+    steps = route.get("steps")
+    if not isinstance(steps, list) or len(steps) != 3:
+        return False
+    for step, target in zip(steps, expected):
+        edge = step.get("edge") if isinstance(step, dict) else None
+        if not isinstance(edge, dict):
+            return False
+        actual = (str(edge.get("pair") or "").upper(), str(edge.get("side") or "").lower(), str(edge.get("from") or "").upper(), str(edge.get("to") or "").upper())
+        if actual != target:
+            return False
+    return True
+
+
+def build_live_test_route(order_books, fee):
+    edges = build_arbitrage_edges(order_books, fee)
+    routes = find_arbitrage(edges, "USDT", 2.0, -100000.0)
+    return next((route for route in routes if live_test_route_is_exact(route)), None)
+
+
+def persist_arbitrage_execution_plan(route, config_snapshot, execution_mode="auto"):
+    """Persist a normal auto chain or the strictly bounded 2 USDT live test."""
     if not isinstance(config_snapshot, dict):
         raise ValueError("Некорректный снимок конфигурации")
     with lock:
@@ -2225,17 +2258,24 @@ def persist_arbitrage_execution_plan(route, config_snapshot):
             if isinstance(config, dict) else config_snapshot
         )
     arb = live_config_snapshot.get("arbitrage")
-    if not isinstance(arb, dict) or not arb.get("auto_execution_enabled", False):
-        raise ValueError("Автоисполнение арбитража выключено")
-    try:
-        route_profit = float(route.get("profit"))
-    except (AttributeError, TypeError, ValueError):
-        raise ValueError("Некорректная прибыль маршрута") from None
-    if (
-        not math.isfinite(route_profit) or route_profit <= 0
-        or not arbitrage_route_meets_threshold(route, arb)
-    ):
-        raise ValueError("Маршрут не соответствует условиям автоисполнения")
+    live_test = execution_mode == "live_test"
+    if execution_mode not in ("auto", "live_test") or not isinstance(arb, dict):
+        raise ValueError("Некорректный режим или настройки исполнения")
+    if live_test:
+        if arb.get("auto_execution_enabled", False):
+            raise ValueError("Перед тестом выключите обычное автоисполнение")
+        if not live_test_route_is_exact(route):
+            raise ValueError("Тест разрешает только цепочку USDT → USD → BTC → USDT на 2 USDT")
+        live_config_snapshot["execution_mode"] = "live_test"
+    else:
+        if not arb.get("auto_execution_enabled", False):
+            raise ValueError("Автоисполнение арбитража выключено")
+        try:
+            route_profit = float(route.get("profit"))
+        except (AttributeError, TypeError, ValueError):
+            raise ValueError("Некорректная прибыль маршрута") from None
+        if not math.isfinite(route_profit) or route_profit <= 0 or not arbitrage_route_meets_threshold(route, arb):
+            raise ValueError("Маршрут не соответствует условиям автоисполнения")
     if arbitrage_execution_store is None:
         raise RuntimeError("Хранилище автоисполнения не инициализировано")
 
@@ -2248,10 +2288,15 @@ def persist_arbitrage_execution_plan(route, config_snapshot):
             if isinstance(config, dict) else live_config_snapshot
         )
         latest_arb = latest_config_snapshot.get("arbitrage") or {}
-        if not latest_arb.get("auto_execution_enabled", False):
-            raise ValueError("Автоисполнение арбитража выключено")
-        if not arbitrage_route_meets_threshold(route, latest_arb):
-            raise ValueError("Маршрут больше не соответствует актуальным порогам")
+        if live_test:
+            if latest_arb.get("auto_execution_enabled", False) or not live_test_route_is_exact(route):
+                raise ValueError("Тестовый запуск больше не соответствует безопасным условиям")
+            latest_config_snapshot["execution_mode"] = "live_test"
+        else:
+            if not latest_arb.get("auto_execution_enabled", False):
+                raise ValueError("Автоисполнение арбитража выключено")
+            if not arbitrage_route_meets_threshold(route, latest_arb):
+                raise ValueError("Маршрут больше не соответствует актуальным порогам")
         execution = arbitrage_execution_store.create_execution(
             plan["start_currency"],
             plan["start_amount"],
@@ -3370,9 +3415,12 @@ def advance_arbitrage_after_fill(order_books, arbitrage_settings):
         "margin": recalculated["margin"],
     }
     if (
-        recalculated["profit"] is None
-        or recalculated["profit"] <= 0
-        or not arbitrage_route_meets_threshold(gate_route, arbitrage_settings or {})
+        not is_live_test_execution(execution)
+        and (
+            recalculated["profit"] is None
+            or recalculated["profit"] <= 0
+            or not arbitrage_route_meets_threshold(gate_route, arbitrage_settings or {})
+        )
     ):
         arbitrage_execution_store.finalize_execution(
             execution["execution_id"],
@@ -3744,6 +3792,16 @@ def advance_arbitrage_balance_preparation():
             current_leg=leg_index,
         )
         return {"advanced": True, "reason": "balance_sufficient"}
+
+    if is_live_test_execution(execution):
+        arbitrage_execution_store.finalize_execution(
+            execution["execution_id"], False,
+            {"completed_legs": 0, "legs": [], "profit": None, "profit_currency": None,
+             "reason": "live_test_insufficient_available_balance", "required_amount": str(input_amount),
+             "available_amount": str(available), "currency": input_currency},
+            stop_reason="live_test_insufficient_available_balance",
+        )
+        return {"advanced": True, "reason": "live_test_insufficient_available_balance"}
 
     with lock:
         if not orders_state.get("initialized"):
@@ -5602,6 +5660,49 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 self.send_json(400, {"error": str(error)})
             except Exception as error:
                 self.send_json(500, {"error": str(error)})
+            return
+
+        if parsed.path == "/api/arbitrage/live-test/start":
+            origin = self.headers.get("Origin")
+            host = self.headers.get("Host", "")
+            same_host_origin = False
+            if origin:
+                try:
+                    parsed_origin = urlparse(origin)
+                    same_host_origin = parsed_origin.scheme in ("http", "https") and parsed_origin.netloc == host
+                except ValueError:
+                    same_host_origin = False
+            if origin not in (GITHUB_ORIGIN, "http://127.0.0.1:8000", "http://localhost:8000") and not same_host_origin:
+                self.send_json(403, {"error": "Origin not allowed"})
+                return
+            try:
+                with lock:
+                    current = json.loads(json.dumps(config)) if isinstance(config, dict) else {}
+                arb = current.get("arbitrage") or {}
+                if arb.get("auto_execution_enabled", False):
+                    raise ValueError("Сначала выключите обычное автоисполнение")
+                if arbitrage_execution_store is None or arbitrage_execution_store.get_active_execution() is not None:
+                    raise ValueError("Уже выполняется другая цепочка или хранилище недоступно")
+                books = []
+                for pair in ("USDT-USD", "BTC-USD", "BTC-USDT"):
+                    bids, asks = fetch_full_orderbook(pair)
+                    if not bids or not asks:
+                        raise ValueError("Нет актуального стакана для " + pair)
+                    books.append({"pair": pair, "book": {"bids": bids, "asks": asks}})
+                route = build_live_test_route(books, float(arb.get("fee", 0.1)) / 100.0)
+                if route is None:
+                    raise ValueError("Не удалось рассчитать все три этапа тестовой цепочки")
+                if len(build_arbitrage_execution_plan(route)["legs"]) != 3:
+                    raise ValueError("Тестовый маршрут должен содержать ровно три этапа")
+                created = persist_arbitrage_execution_plan(route, current, execution_mode="live_test")
+                self.send_json(200, {"ok": True, "execution_id": created["execution_id"],
+                    "mode": "live_test", "start_currency": "USDT", "start_amount": "2",
+                    "route": ["USDT", "USD", "BTC", "USDT"],
+                    "forecast_profit": route.get("profit"), "forecast_margin": route.get("margin")})
+            except ValueError as error:
+                self.send_json(400, {"error": str(error)})
+            except (RuntimeError, sqlite3.Error, OSError) as error:
+                self.send_json(503, {"error": str(error)})
             return
 
         if parsed.path == "/api/arbitrage/active-order":
