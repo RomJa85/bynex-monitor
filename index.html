@@ -1105,10 +1105,6 @@ input[type="checkbox"] {
                     <div class="arb-asset-row">
                         <select class="arb-asset-currency" aria-label="Валюта стартового актива">
                             <option value="USDT">USDT</option>
-                            <option value="BTC">BTC</option>
-                            <option value="LTC">LTC</option>
-                            <option value="ETH">ETH</option>
-                            <option value="SOL">SOL</option>
                             <option value="BYN">BYN</option>
                             <option value="USD">USD</option>
                         </select>
@@ -1153,10 +1149,6 @@ input[type="checkbox"] {
                         <label>USD <input type="number" id="arbMinProfitUSD" min="0" step="any" value="0"></label>
                         <label>USDT <input type="number" id="arbMinProfitUSDT" min="0" step="any" value="0"></label>
                         <label>BYN <input type="number" id="arbMinProfitBYN" min="0" step="any" value="0"></label>
-                        <label>BTC <input type="number" id="arbMinProfitBTC" min="0" step="any" value="0"></label>
-                        <label>LTC <input type="number" id="arbMinProfitLTC" min="0" step="any" value="0"></label>
-                        <label>ETH <input type="number" id="arbMinProfitETH" min="0" step="any" value="0"></label>
-                        <label>SOL <input type="number" id="arbMinProfitSOL" min="0" step="any" value="0"></label>
                     </div>
 
                     <button id="arbButton" class="arb-button">
@@ -1197,7 +1189,7 @@ input[type="checkbox"] {
         <div id="activeArbitrageExecution" class="history-meta" hidden></div>
         <div class="history-actions">
             <button type="button" id="startArbitrageLiveTest" class="history-secondary">Тестовая цепочка · 2 USDT</button>
-            <span class="history-meta">Реальные ордера BYNEX: USDT → USD → BTC → USDT. Отрицательная маржа не останавливает тест.</span>
+            <span class="history-meta">Реальные ордера BYNEX: USDT → USD → LTC → USDT. Отрицательная маржа не останавливает тест.</span>
         </div>
         <div class="history-toolbar">
             <label>Дата с <input type="date" id="historyDateFrom"></label>
@@ -2562,7 +2554,7 @@ function buildCurrentConfig() {
                 : Number(document.getElementById("arbMinMargin").value),
             threshold_logic: document.getElementById("arbThresholdLogic")?.value || "and",
             min_profit_by_currency: Object.fromEntries(
-                ["USD", "USDT", "BYN", "BTC", "LTC", "ETH", "SOL"].map(currency => [
+                ["USD", "USDT", "BYN"].map(currency => [
                     currency,
                     Number(document.getElementById("arbMinProfit" + currency)?.value || 0)
                 ])
@@ -2642,7 +2634,7 @@ function applyServerConfig(config) {
         setVal("arbMinMargin", arb.min_margin);
         setVal("arbThresholdLogic", arb.threshold_logic || "and");
         const minProfitByCurrency = arb.min_profit_by_currency || {};
-        ["USD", "USDT", "BYN", "BTC", "LTC", "ETH", "SOL"].forEach(currency =>
+        ["USD", "USDT", "BYN"].forEach(currency =>
             setVal("arbMinProfit" + currency, minProfitByCurrency[currency] ?? 0)
         );
 
@@ -4298,7 +4290,7 @@ document.getElementById("historyExportFilteredCsv").addEventListener("click", ()
 document.getElementById("historyExportFilteredJson").addEventListener("click", () => exportArbitrageHistory("json", "filtered"));
 document.getElementById("startArbitrageLiveTest").addEventListener("click", async () => {
     if (!window.confirm("Запустить РЕАЛЬНУЮ тестовую цепочку BYNEX на 2 USDT?\n\n" +
-        "Три автоматических лимитных ордера: USDT → USD → BTC → USDT.\n" +
+        "Три автоматических лимитных ордера: USDT → USD → LTC → USDT.\n" +
         "Отрицательная маржа не остановит тест. Возможны убыток и остаток в промежуточной валюте.\n" +
         "При ошибке цепочка остановится без дополнительных сделок. Пользовательские ордера не отменяются.")) return;
     const button = document.getElementById("startArbitrageLiveTest");
