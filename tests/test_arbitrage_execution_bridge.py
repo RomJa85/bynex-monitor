@@ -1597,6 +1597,14 @@ class ArbitrageLiveTestModeTests(unittest.TestCase):
         self.assertLess(route["profit"], 0)
         self.assertLess(route["margin"], 0)
 
+        plan = server.build_arbitrage_execution_plan(route)
+        self.assertEqual(
+            [leg["pair"] for leg in plan["legs"]],
+            ["USDT-USD", "SOL-USD", "SOL-USDT"],
+        )
+        self.assertGreaterEqual(float(plan["legs"][1]["requested_amount"]), 0.01)
+        self.assertGreaterEqual(float(plan["legs"][2]["requested_amount"]), 0.01)
+
     def test_live_test_mode_is_identified_from_execution_snapshot(self):
         self.assertTrue(server.is_live_test_execution({"config_snapshot": {"execution_mode": "live_test"}}))
         self.assertFalse(server.is_live_test_execution({"config_snapshot": {"arbitrage": {"auto_execution_enabled": True}}}))
