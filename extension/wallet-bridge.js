@@ -35,12 +35,11 @@
     function setCommandStage(command, stage) {
         const commandId = String(command?.command_id || "unknown");
         commandStages.set(commandId, stage);
-        if (command?.command_type === "orders.place") {
-            bridgeLogger.info("Размещение ордера: этап", {
-                command_id: commandId,
-                stage
-            });
-        }
+        bridgeLogger.info("Команда Bridge: этап", {
+            command_type: command?.command_type || "unknown",
+            command_id: commandId,
+            stage
+        });
         while (commandStages.size > MAX_COMMAND_RESULTS) {
             commandStages.delete(commandStages.keys().next().value);
         }
@@ -181,6 +180,7 @@
         if (instance.domRetryTimer !== null) clearTimeout(instance.domRetryTimer);
         if (instance.extendedBalancesTimer !== null) clearInterval(instance.extendedBalancesTimer);
         if (instance.ordersTimer !== null) clearInterval(instance.ordersTimer);
+        if (instance.arbitrageTransactionsTimer !== null) clearTimeout(instance.arbitrageTransactionsTimer);
         if (instance.connectionHeartbeatTimer !== null) clearInterval(instance.connectionHeartbeatTimer);
         instance = null;
         log("Bridge остановлен.");
@@ -708,6 +708,12 @@
         }
     }
 
+    function isValidTransactionAmount(amount) {
+        return /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(amount) &&
+            Number.isFinite(Number(amount)) &&
+            Number(amount) > 0;
+    }
+
     async function sendOrderTransactions(orderId, token, endpoint, options = {}) {
         const response = await fetch(
             "https://bynex.io/trading/ru/api/order/transactions/" + encodeURIComponent(orderId),
@@ -723,34 +729,65 @@
                 cache: "no-store"
             }
         );
+        if (options.diagnostics) {
+            options.diagnostics.exchange_http_status = response.status;
+            options.diagnostics.exchange_ok = response.ok;
+        }
         if (!response.ok) throw new Error("HTTP " + response.status);
         const transactions = await response.json();
         if (!Array.isArray(transactions)) throw new Error("Некорректный ответ API транзакций");
+        if (options.diagnostics) {
+            options.diagnostics.transaction_count = transactions.length;
+        }
 
-        const normalized = transactions.map(item => {
+        const normalized = transactions.map((item, index) => {
             if (!item || typeof item !== "object" || item.amount === null || item.amount === undefined) {
                 throw new Error("В транзакции отсутствует сумма исполнения");
             }
             const amount = String(item.amount).trim();
-            if (!/^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(amount) || !Number.isFinite(Number(amount)) || Number(amount) <= 0) {
+            if (!isValidTransactionAmount(amount)) {
                 throw new Error("Некорректная сумма исполнения в транзакции");
             }
+            const price = String(item.price ?? "").trim();
+            const sourceId = item.id ?? item.transactionId ?? item.transaction_id;
+            const transactionId = sourceId == null || String(sourceId).trim() === ""
+                ? "row:" + index + ":" + String(item.date ?? "") + ":" + amount + ":" + price
+                : String(sourceId);
             return {
+                id: transactionId,
                 amount,
-                price: String(item.price ?? ""),
+                price,
                 fee: String(item.fee ?? "0"),
+                feeCurrency: item.feeCurrency ?? item.fee_currency ?? null,
                 totalWithoutFee: String(item.totalWithoutFee ?? "0"),
                 totalWithFee: String(item.totalWithFee ?? "0"),
                 date: item.date ?? null
             };
         });
+        if (options.diagnostics) {
+            options.diagnostics.transactions = normalized.map(item => ({
+                id: item.id, amount: item.amount, price: item.price,
+                fee: item.fee, fee_currency: item.feeCurrency
+            }));
+        }
         const upload = await localFetchLike("/api/orders/transactions", {
             order_id: String(orderId),
             transactions: normalized,
             open_order_absent: options.openOrderAbsent === true
         });
+        if (options.diagnostics) {
+            options.diagnostics.server_http_status = upload.status;
+            options.diagnostics.server_ok = upload.ok;
+        }
         if (!upload.ok) throw new Error("Не удалось передать итог ордера: HTTP " + upload.status);
         const uploadResult = await upload.json();
+        if (options.diagnostics) {
+            options.diagnostics.server_processed = uploadResult?.processed === true;
+            options.diagnostics.accepted_transactions =
+                uploadResult?.order?.arbitrage_transactions_inserted ?? 0;
+            options.diagnostics.received_transactions =
+                uploadResult?.order?.arbitrage_transactions_received ?? normalized.length;
+        }
         if (!uploadResult || uploadResult.ok !== true || uploadResult.processed !== true) {
             throw new Error(
                 uploadResult?.processed === false
@@ -806,6 +843,106 @@
             orderId, token, endpoint.toString(), { openOrderAbsent: true }
         );
         return result.close_confirmed === true;
+    }
+
+    async function pollArbitrageExecutionTransactions() {
+        const activeInstance = instance;
+        if (!activeInstance || activeInstance.stopped || !activeInstance.apiUrl) return;
+        if (activeInstance.arbitrageTransactionsPolling) return;
+        activeInstance.arbitrageTransactionsPolling = true;
+        let nextDelayMs = 2000;
+        let diagnostic = null;
+        try {
+            const stateResponse = await localFetchLike("/api/arbitrage/active-order", {});
+            if (!stateResponse.ok) {
+                throw new Error("Не удалось получить активный ордер арбитража: HTTP " + stateResponse.status);
+            }
+            const state = await stateResponse.json();
+            if (state?.active === true && state.order_id != null) {
+                diagnostic = {
+                    execution_id: state.execution_id,
+                    leg_index: state.leg_index,
+                    order_id: String(state.order_id),
+                    polled_at: new Date().toISOString(),
+                    active_order_http_status: stateResponse.status,
+                    active_order_server_ok: stateResponse.ok,
+                    bridge_state: state.leg_state || null,
+                    execution_state: state.execution_state || null,
+                    requested_amount: state.requested_amount || null,
+                    filled_amount_before: state.filled_amount || "0",
+                    remaining_amount_before: state.remaining_amount || state.requested_amount || null
+                };
+                const rawAuthData = localStorage.getItem("bynex_token");
+                if (!rawAuthData) throw new Error("BYNEX token недоступен для проверки арбитражного ордера");
+                let authData;
+                try {
+                    authData = JSON.parse(rawAuthData);
+                } catch {
+                    throw new Error("Не удалось прочитать BYNEX token");
+                }
+                const token = typeof authData?.token === "string" ? authData.token : "";
+                if (!token) throw new Error("BYNEX token отсутствует");
+                if (instance !== activeInstance || activeInstance.stopped) return;
+                const transactionEndpoint = new URL(activeInstance.apiUrl);
+                transactionEndpoint.pathname = transactionEndpoint.pathname.replace(
+                    /\/api\/wallet-balance$/,
+                    "/api/orders/transactions"
+                );
+                const cancelState = state.cancel_operation?.state;
+                const shouldVerifyCancellation = state.cancel_requested === true
+                    && ["awaiting_verification", "uncertain", "confirmed"].includes(cancelState);
+                if (shouldVerifyCancellation) {
+                    const closeVerified = await verifyOrderCloseByTransactions(
+                        String(state.order_id), token, activeInstance
+                    );
+                    diagnostic.open_order_absent = closeVerified;
+                    if (!closeVerified) {
+                        await sendOrderTransactions(
+                            String(state.order_id), token, transactionEndpoint.toString(),
+                            { diagnostics: diagnostic }
+                        );
+                    }
+                } else {
+                    await sendOrderTransactions(
+                        String(state.order_id), token, transactionEndpoint.toString(),
+                        { diagnostics: diagnostic }
+                    );
+                }
+                const configuredInterval = Number(state.poll_interval_ms);
+                const baseInterval = Number.isInteger(configuredInterval)
+                    ? Math.min(5000, Math.max(100, configuredInterval))
+                    : 500;
+                nextDelayMs = shouldVerifyCancellation
+                    ? Math.max(1000, baseInterval)
+                    : baseInterval;
+            }
+        } catch (error) {
+            if (diagnostic) diagnostic.error = error?.message || String(error);
+            bridgeLogger.warn("Ускоренная проверка арбитражного ордера отложена:", error.message);
+            nextDelayMs = 1000;
+        } finally {
+            if (diagnostic && diagnostic.execution_id && Number.isInteger(diagnostic.leg_index)) {
+                try {
+                    const report = await localFetchLike("/api/arbitrage/poll-diagnostics", {
+                        execution_id: diagnostic.execution_id,
+                        leg_index: diagnostic.leg_index,
+                        order_id: diagnostic.order_id,
+                        diagnostics: diagnostic
+                    });
+                    if (!report.ok) {
+                        bridgeLogger.warn("Не удалось сохранить диагностику арбитражного опроса: HTTP " + report.status);
+                    }
+                } catch (error) {
+                    bridgeLogger.warn("Не удалось передать диагностику арбитражного опроса:", error.message);
+                }
+            }
+            activeInstance.arbitrageTransactionsPolling = false;
+            if (instance === activeInstance && !activeInstance.stopped) {
+                activeInstance.arbitrageTransactionsTimer = setTimeout(
+                    pollArbitrageExecutionTransactions, nextDelayMs
+                );
+            }
+        }
     }
 
     async function pollOrders() {
@@ -972,6 +1109,7 @@
         instance.ordersTimer = setInterval(
             pollOrders, instance.config.orders_interval_ms
         );
+        pollArbitrageExecutionTransactions();
 
         log("Bridge запущен. Перезагрузка страницы — каждые " +
             instance.config.reload_interval_minutes + " минут.");
@@ -1011,6 +1149,8 @@
             domRetryTimer: null,
             extendedBalancesTimer: null,
             ordersTimer: null,
+            arbitrageTransactionsTimer: null,
+            arbitrageTransactionsPolling: false,
             ordersPolling: false,
             ordersPollPending: false,
             orderHistorySyncing: false,
@@ -1034,6 +1174,7 @@
     async function executeBridgeCommandOnce(command) {
         const startedAt = new Date().toISOString();
         const started = performance.now();
+        setCommandStage(command, "Проверка диагностического ping");
         if (command?.command_type === "diagnostics.ping" &&
             (!command.params || Object.keys(command.params).length === 0)) {
             return {
@@ -1139,7 +1280,7 @@
 
             setCommandStage(command, "Баланс получен; проверка параметров ордера");
             if (commandType === "orders.balance") {
-                if (params.source !== "manual") {
+                if (!["manual", "arbitrage"].includes(params.source)) {
                     return { ok: false, error: "invalid_balance_source" };
                 }
                 return {
@@ -1342,14 +1483,16 @@
             };
         }
 
+        setCommandStage(command, "Проверка параметров отмены ордера");
         if (command?.command_type !== "orders.cancel" ||
             command.params?.exchange_name !== "Bynex" ||
             typeof command.params?.order_id !== "string" ||
             !/^\d{1,80}$/.test(command.params.order_id) ||
-            !["manual", "monitor_event"].includes(command.params.source)) {
+            !["manual", "monitor_event", "arbitrage"].includes(command.params.source)) {
             return { ok: false, error: "command_not_allowed" };
         }
         if (command.expires_at && Date.parse(command.expires_at) <= Date.now()) {
+            setCommandStage(command, "Команда отмены отклонена: срок действия истёк");
             return { ok: false, error: "command_expired" };
         }
         const activeInstance = instance;
@@ -1357,6 +1500,7 @@
             return { ok: false, error: "bridge_not_running" };
         }
 
+        setCommandStage(command, "Проверка авторизации BYNEX для отмены");
         let authData;
         try {
             authData = JSON.parse(localStorage.getItem("bynex_token") || "null");
@@ -1370,6 +1514,7 @@
         let deleteStatus = null;
         let deleteError = null;
         try {
+            setCommandStage(command, "DELETE /api/order: отправка запроса отмены");
             const response = await fetch(
                 "https://bynex.io/trading/ru/api/order/" + encodeURIComponent(orderId),
                 {
@@ -1385,19 +1530,23 @@
                 }
             );
             deleteStatus = response.status;
+            setCommandStage(command, "DELETE /api/order: получен HTTP " + deleteStatus);
         } catch (error) {
             deleteError = String(error?.message || error).slice(0, 300);
+            setCommandStage(command, "DELETE /api/order: ошибка транспорта; результат требует сверки");
         }
 
         let fastVerificationCompleted = false;
         let fastVerificationError = null;
         if (!deleteError && deleteStatus === 202) {
             try {
+                setCommandStage(command, "Проверка отсутствия ордера в свежем списке BYNEX");
                 fastVerificationCompleted = await verifyOrderCloseByTransactions(
                     orderId, token, activeInstance
                 );
             } catch (error) {
                 fastVerificationError = String(error?.message || error).slice(0, 300);
+                setCommandStage(command, "Проверка отмены отложена: " + fastVerificationError);
             }
         }
 
@@ -1406,6 +1555,14 @@
         // Full history synchronization remains on its independent background cycle.
         const historySyncCompleted = false;
         const historySyncError = null;
+        setCommandStage(
+            command,
+            deleteError
+                ? "Запрос отмены не получил подтверждённый ответ; требуется сверка"
+                : fastVerificationCompleted
+                    ? "Отмена подтверждена проверкой BYNEX"
+                    : "Запрос отмены отправлен; ожидается подтверждение"
+        );
 
         return {
             ok: true,

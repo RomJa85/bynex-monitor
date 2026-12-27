@@ -155,11 +155,11 @@ async function executeBridgeCommandOnce(command) {
         command.params.exchange_name === "Bynex" &&
         typeof command.params.order_id === "string" &&
         /^\d{1,80}$/.test(command.params.order_id) &&
-        ["manual", "monitor_event"].includes(command.params.source);
+        ["manual", "monitor_event", "arbitrage"].includes(command.params.source);
     const validBalance = command?.command_type === "orders.balance" &&
         command.params && typeof command.params === "object" &&
         /^[A-Z0-9]{2,12}-[A-Z0-9]{2,12}$/.test(command.params.pair) &&
-        command.params.source === "manual";
+        ["manual", "arbitrage"].includes(command.params.source);
     const validPlace = command?.command_type === "orders.place" &&
         command.params && typeof command.params === "object" &&
         command.params.exchange_name === "Bynex" &&
@@ -173,21 +173,44 @@ async function executeBridgeCommandOnce(command) {
         typeof command.params.taker_fee === "string" &&
         typeof command.params.min_base_amount === "string" &&
         Number.isInteger(command.params.price_decimals);
+    let validationError = null;
     if (!command || typeof command.command_id !== "string" ||
         command.command_id.length === 0 || command.command_id.length > 128 ||
-        !["diagnostics.ping", "orders.cancel", "orders.balance", "orders.place"].includes(command.command_type) ||
-        (command.command_type === "orders.cancel" && !validCancel) ||
-        (command.command_type === "orders.balance" && !validBalance) ||
-        (command.command_type === "orders.place" && !validPlace) ||
-        (command.command_type === "diagnostics.ping" &&
-            command.params && Object.keys(command.params).length !== 0) ||
         !Number.isInteger(command.seq)) {
+        validationError = "invalid_command_envelope";
+    } else if (!["diagnostics.ping", "orders.cancel", "orders.balance", "orders.place"].includes(command.command_type)) {
+        validationError = "unsupported_command_type";
+    } else if (command.command_type === "orders.cancel" && !validCancel) {
+        validationError = command.params && !["manual", "monitor_event", "arbitrage"].includes(command.params.source)
+            ? "invalid_orders_cancel_source" : "invalid_orders_cancel_parameters";
+    } else if (command.command_type === "orders.balance" && !validBalance) {
+        validationError = command.params && !["manual", "arbitrage"].includes(command.params.source)
+            ? "invalid_orders_balance_source" : "invalid_orders_balance_parameters";
+    } else if (command.command_type === "orders.place" && !validPlace) {
+        validationError = command.params && !["manual", "server_trigger"].includes(command.params.source)
+            ? "invalid_orders_place_source" : "invalid_orders_place_parameters";
+    } else if (command.command_type === "diagnostics.ping" &&
+        command.params && Object.keys(command.params).length !== 0) {
+        validationError = "invalid_diagnostics_ping_command";
+    }
+    if (validationError) {
+        if (typeof command?.command_id === "string" &&
+            command.command_id.length > 0 && command.command_id.length <= 128) {
+            await sendCommandSocketMessage("ack", {
+                command_id: command.command_id,
+                status: "rejected",
+                reason: validationError + " [stage: validate_command]",
+                diagnostic_stage: "validate_command"
+            });
+        }
         return;
     }
 
     if (!command.expires_at || Date.parse(command.expires_at) <= Date.now()) {
         await sendCommandSocketMessage("ack", {
-            command_id: command.command_id, status: "rejected", reason: "expired"
+            command_id: command.command_id, status: "rejected",
+            reason: "expired [stage: validate_expiration]",
+            diagnostic_stage: "validate_expiration"
         });
         return;
     }
@@ -217,7 +240,18 @@ async function executeBridgeCommandOnce(command) {
             command_id: command.command_id,
             status: "failed",
             completed_at: new Date().toISOString(),
-            error: "execution_outcome_unknown"
+            error: "execution_outcome_unknown",
+            diagnostic_stage: "service_worker_restart_recovery",
+            worker_stage: "service_worker_restart_recovery",
+            result: {
+                outcome: "uncertain",
+                reason: "execution_outcome_unknown",
+                diagnostics: {
+                    diagnostic_stage: "service_worker_restart_recovery",
+                    worker_stage: "service_worker_restart_recovery",
+                    details: "Durable in-flight marker exists; command was not repeated."
+                }
+            }
         };
         await cacheCommandResult(command.command_id, uncertainResult);
         await sendCommandSocketMessage("result", uncertainResult);
@@ -242,6 +276,7 @@ async function executeBridgeCommandOnce(command) {
     });
 
     let result;
+    let workerStage = "find_wallet_tab";
     let walletCommandDispatched = false;
     let walletResponseReceived = false;
 
@@ -255,34 +290,70 @@ async function executeBridgeCommandOnce(command) {
             throw new Error("wallet_page_missing");
         }
 
+        workerStage = "dispatch_wallet_command";
         walletCommandDispatched = true;
         const response = await chrome.tabs.sendMessage(walletTab.id, {
             type: "BYNEX_COMMAND",
             command
         });
         walletResponseReceived = true;
+        workerStage = "process_wallet_response";
 
         if (!response || response.ok !== true) {
-            throw new Error(response?.error || "bridge_command_failed");
+            result = {
+                command_id: command.command_id,
+                status: "failed",
+                completed_at: new Date().toISOString(),
+                error: response?.error || "bridge_command_failed",
+                diagnostic_stage: response?.diagnostic_stage || "wallet_command_rejected",
+                worker_stage: workerStage,
+                result: {
+                    outcome: "rejected",
+                    reason: response?.error || "bridge_command_failed",
+                    diagnostics: {
+                        diagnostic_stage: response?.diagnostic_stage || "wallet_command_rejected",
+                        worker_stage: workerStage
+                    }
+                }
+            };
+        } else {
+            result = {
+                command_id: command.command_id,
+                status: "succeeded",
+                started_at: response.started_at || new Date().toISOString(),
+                completed_at: new Date().toISOString(),
+                duration_ms: response.duration_ms || 0,
+                diagnostic_stage: response.diagnostic_stage || null,
+                worker_stage: workerStage,
+                result: {
+                    ...(response.result || {}),
+                    diagnostics: {
+                        diagnostic_stage: response.diagnostic_stage || null,
+                        worker_stage: workerStage
+                    }
+                }
+            };
         }
-
-        result = {
-            command_id: command.command_id,
-            status: "succeeded",
-            started_at: response.started_at || new Date().toISOString(),
-            completed_at: new Date().toISOString(),
-            duration_ms: response.duration_ms || 0,
-            result: response.result || {}
-        };
     } catch (error) {
         const errorText = String(error?.message || error).slice(0, 500);
-        const errorIsUncertain = command.command_type === "orders.place" &&
+        const errorIsUncertain = ["orders.place", "orders.cancel"].includes(command.command_type) &&
             walletCommandDispatched && walletResponseReceived !== true;
         result = {
             command_id: command.command_id,
             status: "failed",
             completed_at: new Date().toISOString(),
-            error: errorIsUncertain ? "execution_outcome_unknown" : errorText
+            error: errorIsUncertain ? "execution_outcome_unknown" : errorText,
+            diagnostic_stage: workerStage,
+            worker_stage: workerStage,
+            result: {
+                outcome: errorIsUncertain ? "uncertain" : "rejected",
+                reason: errorIsUncertain ? "execution_outcome_unknown" : errorText,
+                diagnostics: {
+                    diagnostic_stage: workerStage,
+                    worker_stage: workerStage,
+                    details: errorText
+                }
+            }
         };
     }
 
@@ -590,7 +661,9 @@ const ALLOWED_API_PATHS = new Set([
     "/api/bynex-connection",
     "/api/orders/snapshot",
     "/api/orders/transactions",
-    "/api/orders/history"
+    "/api/orders/history",
+    "/api/arbitrage/active-order",
+    "/api/arbitrage/poll-diagnostics"
 ]);
 
 async function proxyLocalApi(path, body) {

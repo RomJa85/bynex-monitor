@@ -493,19 +493,18 @@ input[type="checkbox"] {
     font-weight: 600;
 }
 
-.arb-controls {
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 18px;
-}
-
-.arb-settings-fields {
-    display: flex;
-    align-items: end;
-    gap: 15px;
-    flex-wrap: wrap;
-}
+.arb-controls { display:flex; flex-direction:column; align-items:stretch; gap:12px; }
+.arb-settings-fields { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:10px; align-items:end; }
+.arb-settings-fields label { min-width:0; }
+.arb-settings-fields select, .arb-settings-fields input[type="number"] { width:100%; min-width:0; }
+.arb-min-profit-grid { display:grid; grid-template-columns:minmax(130px,1.5fr) repeat(3,minmax(70px,1fr)); gap:8px; align-items:end; width:100%; padding:10px; background:#202e3e; border:1px solid #35465b; border-radius:8px; }
+.arb-min-profit-grid > span { align-self:center; color:#aab6c5; font-size:12px; }
+.arb-min-profit-grid label { display:flex; flex-direction:column; gap:5px; color:#aab6c5; font-size:12px; }
+.arb-min-profit-grid input { width:100%; min-width:0; padding:8px; }
+.arb-settings-footer { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.arb-settings-toggles { display:flex; align-items:center; gap:10px 18px; flex-wrap:wrap; }
+.arb-settings-toggles .arb-toggle-control { font-size:12px; }
+.arb-settings-fields .arb-button { justify-self:start; align-self:center; }
 
 .arb-settings-fields label {
     display: flex;
@@ -518,7 +517,7 @@ input[type="checkbox"] {
 .arb-settings-toggles {
     display: flex;
     align-items: center;
-    gap: 28px;
+    gap: 10px 18px;
     flex-wrap: wrap;
 }
 
@@ -589,13 +588,21 @@ input[type="checkbox"] {
     }
 }
 
+@media (max-width: 700px) {
+    .arb-settings-fields { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .arb-min-profit-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+    .arb-min-profit-grid > span { grid-column:1 / -1; }
+}
 @media (max-width: 600px) {
     .arb-assets-control { width: 100%; }
     .arb-column { padding: 12px; }
+    .arb-settings-fields { grid-template-columns:1fr; }
+    .arb-min-profit-grid { grid-template-columns:1fr; }
+    .arb-settings-footer { align-items:stretch; }
 }
 
 .arb-settings-fields input[type="number"] {
-    width: 145px;
+    width: 100%;
     background: #101722;
     color: white;
     border: 1px solid #43536a;
@@ -786,6 +793,10 @@ input[type="checkbox"] {
 .order-status.partial { background: rgba(229,173,69,.14); color: #f0b45c; }
 .order-status.done { background: rgba(54,214,154,.13); color: #36d69a; }
 .order-status.cancelled { background: rgba(224,92,98,.13); color: #f0787d; }
+.order-side-icon { display:inline-flex; width:22px; height:22px; align-items:center; justify-content:center; border-radius:6px; font-size:16px; font-weight:800; line-height:1; }
+.order-side-icon.buy { color:#36d69a; background:rgba(54,214,154,.12); }
+.order-side-icon.sell { color:#ff7373; background:rgba(255,115,115,.12); }
+.order-side-icon { transform:rotate(-90deg); }
 .order-close-button { padding: 6px 10px; border: 1px solid #a94e55; border-radius: 6px; background: rgba(224,92,98,.12); color: #ff9a9e; font-size: 11px; }
 .order-close-button:hover:not(:disabled) { background: rgba(224,92,98,.22); }
 .order-close-button:disabled { opacity: .55; cursor: wait; }
@@ -815,6 +826,12 @@ input[type="checkbox"] {
 .history-result-no { color:#f0b45c; font-weight:700; }
 .history-meta { color:#8d9aab; font-size:12px; margin-top:9px; }
 .history-pagination button, .history-actions button { padding:9px 12px; font-size:12px; }
+.history-table-footer { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-top:10px; }
+.history-table-footer .history-pagination { margin:0; }
+.history-page-size { display:flex; align-items:center; gap:8px; margin-left:auto; color:#aab6c5; font-size:12px; }
+.history-page-size select { width:auto; min-width:72px; padding:7px 9px; background:#202e3e; color:#e8edf5; border:1px solid #43536a; border-radius:6px; }
+.execution-history-title { margin:24px 0 12px; font-size:16px; }
+.execution-history-meta { margin-top:9px; color:#8d9aab; font-size:12px; }
 .history-detail { margin-top:16px; padding:15px; background:#202e3e; border:1px solid #43536a; border-radius:9px; line-height:1.6; }
 .history-detail h3 { margin:0 0 12px; font-size:17px; }
 .history-detail-step { margin-top:12px; padding:12px; background:#182433; border-radius:7px; }
@@ -1012,9 +1029,9 @@ input[type="checkbox"] {
                     <th scope="col"><button type="button" class="orders-sort-button" data-sort-key="pair">Пара</button></th>
                     <th scope="col"><button type="button" class="orders-sort-button" data-sort-key="side">Тип</button></th>
                     <th scope="col" class="numeric"><button type="button" class="orders-sort-button" data-sort-key="price">Цена</button></th>
+                    <th scope="col" class="numeric"><button type="button" class="orders-sort-button" data-sort-key="amount">Объём</button></th>
                     <th scope="col" class="numeric">Лучшая цена</th>
                     <th scope="col" class="numeric">Объём впереди</th>
-                    <th scope="col" class="numeric"><button type="button" class="orders-sort-button" data-sort-key="amount">Объём</button></th>
                     <th scope="col" class="numeric"><button type="button" class="orders-sort-button" data-sort-key="executed_amount">Исполнено</button></th>
                     <th scope="col" class="numeric"><button type="button" class="orders-sort-button" data-sort-key="remaining_amount">Остаток</button></th>
                     <th scope="col"><button type="button" class="orders-sort-button" data-sort-key="execution_percent">Исполнение</button></th>
@@ -1105,10 +1122,6 @@ input[type="checkbox"] {
                     <div class="arb-asset-row">
                         <select class="arb-asset-currency" aria-label="Валюта стартового актива">
                             <option value="USDT">USDT</option>
-                            <option value="BTC">BTC</option>
-                            <option value="LTC">LTC</option>
-                            <option value="ETH">ETH</option>
-                            <option value="SOL">SOL</option>
                             <option value="BYN">BYN</option>
                             <option value="USD">USD</option>
                         </select>
@@ -1140,12 +1153,24 @@ input[type="checkbox"] {
                                max="100" step="0.01">
                     </label>
 
-                    <button id="arbButton" class="arb-button">
-                        Арбитраж
-                    </button>
-                </div>
+                    <label>
+                        Логика порогов
+                        <select id="arbThresholdLogic">
+                            <option value="and">И — оба условия</option>
+                            <option value="or">ИЛИ — любое условие</option>
+                        </select>
+                    </label>
 
-                <div class="arb-settings-toggles">
+                    </div>
+
+                <div class="arb-min-profit-grid">
+                    <span>Минимальная прибыль в валюте старта</span>
+                    <label>USD <input type="number" id="arbMinProfitUSD" min="0" step="any" value="0"></label>
+                    <label>USDT <input type="number" id="arbMinProfitUSDT" min="0" step="any" value="0"></label>
+                    <label>BYN <input type="number" id="arbMinProfitBYN" min="0" step="any" value="0"></label>
+                </div>
+                <div class="arb-settings-footer">
+                    <div class="arb-settings-toggles">
                     <label class="arb-toggle-control">
                         Использовать остатки валют BYNEX
                         <input type="checkbox" id="arbWalletSync" checked>
@@ -1155,6 +1180,13 @@ input[type="checkbox"] {
                         Автоарбитраж
                         <input type="checkbox" id="autoArbitrage">
                     </label>
+
+                    <label class="arb-toggle-control">
+                        Автоисполнение арбитража
+                        <input type="checkbox" id="autoArbitrageExecution">
+                    </label>
+                    </div>
+                    <button id="arbButton" class="arb-button">Арбитраж</button>
                 </div>
             </div>
         </section>
@@ -1170,6 +1202,11 @@ input[type="checkbox"] {
     <!-- История автоматических расчётов арбитража -->
     <div class="panel orders-panel" id="arbitrage-history-panel">
         <h2>История арбитража</h2>
+        <div id="activeArbitrageExecution" class="history-meta" hidden></div>
+        <div class="history-actions">
+            <button type="button" id="startArbitrageLiveTest" class="history-secondary">Тестовая цепочка · 2 USDT</button>
+            <span class="history-meta">Реальные ордера BYNEX: USDT → USD → SOL → USDT. Отрицательная маржа не останавливает тест.</span>
+        </div>
         <div class="history-toolbar">
             <label>Дата с <input type="date" id="historyDateFrom"></label>
             <label>Дата по <input type="date" id="historyDateTo"></label>
@@ -1201,15 +1238,6 @@ input[type="checkbox"] {
             <button type="button" id="historyExportFilteredCsv" class="history-secondary">Выборка · CSV</button>
             <button type="button" id="historyExportFilteredJson" class="history-secondary">Выборка · JSON</button>
         </div>
-        <div class="history-toolbar">
-            <label>Строк на странице
-                <select id="historyPageSize">
-                    <option value="10">10</option><option value="25">25</option>
-                    <option value="50">50</option><option value="100">100</option>
-                    <option value="250">250</option>
-                </select>
-            </label>
-        </div>
         <div class="history-table-wrap">
             <table class="history-table">
                 <thead><tr>
@@ -1220,12 +1248,29 @@ input[type="checkbox"] {
                 <tbody id="historyTableBody"><tr><td colspan="9" class="history-empty">Загрузка истории...</td></tr></tbody>
             </table>
         </div>
-        <div class="history-pagination">
-            <button type="button" id="historyPrevPage" class="history-secondary">← Назад</button>
-            <span id="historyPageLabel" class="history-meta">Страница —</span>
-            <button type="button" id="historyNextPage" class="history-secondary">Вперёд →</button>
+        <div class="history-table-footer">
+            <div class="history-pagination">
+                <button type="button" id="historyPrevPage" class="history-secondary">← Назад</button>
+                <span id="historyPageLabel" class="history-meta">Страница —</span>
+                <button type="button" id="historyNextPage" class="history-secondary">Вперёд →</button>
+            </div>
+            <label class="history-page-size">Строк на странице
+                <select id="historyPageSize">
+                    <option value="10">10</option><option value="25">25</option>
+                    <option value="50">50</option><option value="100">100</option>
+                    <option value="250">250</option>
+                </select>
+            </label>
         </div>
-        <div id="historyMeta" class="history-meta">История загружается с сервера</div>
+        <div id="historyMeta" class="history-meta">История расчётов загружается с сервера</div>
+        <h3 class="execution-history-title">История исполнения</h3>
+        <div class="history-table-wrap">
+            <table class="history-table">
+                <thead><tr><th>Дата</th><th>ID цепочки</th><th>Старт</th><th>Состояние</th><th class="numeric">Потрачено</th><th class="numeric">Получено</th><th class="numeric">Прибыль / убыток</th><th>Комиссии</th><th></th></tr></thead>
+                <tbody id="executionHistoryTableBody"><tr><td colspan="9" class="history-empty">Загрузка исполнений...</td></tr></tbody>
+            </table>
+        </div>
+        <div id="executionHistoryMeta" class="execution-history-meta">История исполнений загружается с сервера</div>
         <div id="historyDetail" class="history-detail" hidden></div>
     </div>
 
@@ -2516,6 +2561,7 @@ function buildCurrentConfig() {
         cards,
         arbitrage: {
             enabled: Boolean(document.getElementById("autoArbitrage")?.checked),
+            auto_execution_enabled: Boolean(document.getElementById("autoArbitrageExecution")?.checked),
             starting_assets: Array.from(document.querySelectorAll("#arbAssets .arb-asset-row"))
                 .map(row => ({
                     currency: row.querySelector(".arb-asset-currency").value,
@@ -2529,7 +2575,14 @@ function buildCurrentConfig() {
                 : Number(document.getElementById("arbFee").value),
             min_margin: document.getElementById("arbMinMargin")?.value.trim() === ""
                 ? 0.3
-                : Number(document.getElementById("arbMinMargin").value)
+                : Number(document.getElementById("arbMinMargin").value),
+            threshold_logic: document.getElementById("arbThresholdLogic")?.value || "and",
+            min_profit_by_currency: Object.fromEntries(
+                ["USD", "USDT", "BYN"].map(currency => [
+                    currency,
+                    Number(document.getElementById("arbMinProfit" + currency)?.value || 0)
+                ])
+            )
         }
     };
 }
@@ -2585,6 +2638,7 @@ function applyServerConfig(config) {
             if (el) el.checked = Boolean(value);
         };
         setCheck("autoArbitrage", arb.enabled);
+        setCheck("autoArbitrageExecution", arb.auto_execution_enabled === true);
         setCheck("arbWalletSync", arb.wallet_sync_enabled !== false);
         walletAssetMinimums = arb.wallet_asset_minimums && typeof arb.wallet_asset_minimums === "object"
             ? {
@@ -2602,6 +2656,11 @@ function applyServerConfig(config) {
         syncArbitrageWalletAssets(latestWalletAssets);
         setVal("arbFee", arb.fee);
         setVal("arbMinMargin", arb.min_margin);
+        setVal("arbThresholdLogic", arb.threshold_logic || "and");
+        const minProfitByCurrency = arb.min_profit_by_currency || {};
+        ["USD", "USDT", "BYN"].forEach(currency =>
+            setVal("arbMinProfit" + currency, minProfitByCurrency[currency] ?? 0)
+        );
 
         if (autoCheckbox.checked) startAutoUpdate();
     } finally {
@@ -2794,7 +2853,7 @@ const walletAssetsGrid = document.getElementById("walletAssetsGrid");
 const walletAssetsMeta = document.getElementById("walletAssetsMeta");
 
 function walletAssetFormat(value, currency) {
-    const precision = { ETH: 4, LTC: 3, USD: 2, USDT: 2, BYN: 2 };
+    const precision = { ETH: 4, LTC: 3, SOL: 3, USD: 2, USDT: 2, BYN: 2 };
     const digits = precision[String(currency || "").toUpperCase()];
     return Number(value).toLocaleString("ru-RU", digits == null
         ? { minimumFractionDigits: 0, maximumFractionDigits: 10 }
@@ -3005,6 +3064,15 @@ function orderVolumeFormat(value, pair) {
         ? { minimumFractionDigits: 0, maximumFractionDigits: 20 }
         : { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
+function orderAheadVolumeFormat(value, pair) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return "—";
+    const baseCurrency = String(pair || "").split("-")[0].toUpperCase();
+    if (baseCurrency === "BTC") {
+        return number.toLocaleString("ru-RU", { minimumFractionDigits: 8, maximumFractionDigits: 8 });
+    }
+    return orderVolumeFormat(value, pair);
+}
 function orderDate(value) {
     if (!value) return "—";
     const date = new Date(value);
@@ -3083,7 +3151,7 @@ async function updateOrderBookMetricsForRows(renderVersion) {
                     return;
                 }
                 bestCell.textContent = orderFormat(metrics.bestPrice);
-                aheadCell.textContent = orderVolumeFormat(metrics.volumeAhead, pair);
+                aheadCell.textContent = orderAheadVolumeFormat(metrics.volumeAhead, pair);
             });
         } catch (error) {
             if (renderVersion !== ordersRenderVersion) return;
@@ -3107,7 +3175,13 @@ function orderStatusClass(order, isClosed) {
 }
 function orderStatusLabel(order, isClosed) {
     if (isClosed) return order.final_status || "Закрыт";
-    return order.state === "partially_filled_open" ? "Частично исполнен · открыт" : "Открыт";
+    return order.state === "partially_filled_open" ? "Частично открыт" : "Открыт";
+}
+function orderSideInfo(side) {
+    const value = String(side || "").toLowerCase();
+    if (value.includes("buy") || value.includes("покуп")) return { symbol:"▲", label:"Покупка", className:"buy" };
+    if (value.includes("sell") || value.includes("прод")) return { symbol:"▼", label:"Продажа", className:"sell" };
+    return { symbol:"·", label:String(side || "Тип ордера"), className:"" };
 }
 function updateOrdersPairOptions(orders) {
     const selected = ordersPairFilter.value || "all";
@@ -3208,13 +3282,27 @@ function renderOrders(data) {
             row.dataset.orderSide = String(order.side || "");
             row.dataset.orderPrice = String(order.price ?? "");
             const percent = Math.max(0, Math.min(100, Number(order.execution_percent) || 0));
-            const identityCellValues = [order.pair || "—", order.side || "—", orderFormat(order.price)];
-            identityCellValues.forEach((value, index) => {
-                const cell = document.createElement("td");
-                cell.textContent = value;
-                if (index === 2) cell.className = "numeric";
-                row.append(cell);
-            });
+            const pairCell = document.createElement("td");
+            pairCell.textContent = order.pair || "—";
+            row.append(pairCell);
+            const sideCell = document.createElement("td");
+            const sideInfo = orderSideInfo(order.side);
+            const sideIcon = document.createElement("span");
+            sideIcon.className = "order-side-icon " + sideInfo.className;
+            sideIcon.textContent = sideInfo.symbol;
+            sideIcon.title = sideInfo.label;
+            sideIcon.setAttribute("role", "img");
+            sideIcon.setAttribute("aria-label", sideInfo.label);
+            sideCell.append(sideIcon);
+            row.append(sideCell);
+            const priceCell = document.createElement("td");
+            priceCell.className = "numeric";
+            priceCell.textContent = orderFormat(order.price);
+            row.append(priceCell);
+            const volumeCell = document.createElement("td");
+            volumeCell.className = "numeric";
+            volumeCell.textContent = orderVolumeFormat(order.amount, order.pair);
+            row.append(volumeCell);
             const bestPriceCell = document.createElement("td");
             bestPriceCell.className = "numeric order-best-price";
             bestPriceCell.textContent = order._closed ? "—" : "…";
@@ -3224,7 +3312,6 @@ function renderOrders(data) {
             volumeAheadCell.textContent = order._closed ? "—" : "…";
             row.append(volumeAheadCell);
             const volumeValues = [
-                orderVolumeFormat(order.amount, order.pair),
                 orderVolumeFormat(order.executed_amount, order.pair),
                 orderVolumeFormat(order._closed ? order.remaining_amount : order.rest, order.pair)
             ];
@@ -3728,6 +3815,8 @@ const historyFields = {
     pageSize: document.getElementById("historyPageSize")
 };
 const historyBody = document.getElementById("historyTableBody");
+const executionHistoryBody = document.getElementById("executionHistoryTableBody");
+const executionHistoryMeta = document.getElementById("executionHistoryMeta");
 const historyMeta = document.getElementById("historyMeta");
 const historyDetail = document.getElementById("historyDetail");
 const historyPageLabel = document.getElementById("historyPageLabel");
@@ -3744,6 +3833,7 @@ function historyNumber(value) {
         : "—";
 }
 function historyAmount(value, currency) {
+    if (value === null || value === undefined || value === "") return "—";
     return walletAssetFormat(value, currency);
 }
 function historyYield(value) {
@@ -3807,9 +3897,9 @@ function historyQuery(includePage = true) {
     }
     return params;
 }
-async function loadArbitrageHistory() {
+async function loadArbitrageHistory(silent = false) {
     const requestId = ++historyRequestSequence;
-    historyMeta.textContent = "Загрузка истории...";
+    if (!silent) historyMeta.textContent = "Загрузка истории...";
     try {
         const response = await fetch(API_BASE + "/api/arbitrage/history?" + historyQuery().toString(), {
             method: "GET", cache: "no-store"
@@ -3822,6 +3912,10 @@ async function loadArbitrageHistory() {
         renderArbitrageHistory(data);
     } catch (error) {
         if (requestId !== historyRequestSequence) return;
+        if (silent) {
+            historyMeta.textContent = "Автообновление истории временно недоступно; повтор через 3 секунды";
+            return;
+        }
         historyBody.replaceChildren();
         const row = document.createElement("tr");
         const cell = document.createElement("td");
@@ -3843,7 +3937,7 @@ function renderArbitrageHistory(data) {
         const cell = document.createElement("td");
         cell.colSpan = 9;
         cell.className = "history-empty";
-        cell.textContent = "Нет записей, соответствующих выбранным фильтрам";
+        cell.textContent = "Нет расчётов, соответствующих выбранным фильтрам";
         row.append(cell);
         historyBody.append(row);
     } else {
@@ -3869,21 +3963,381 @@ function renderArbitrageHistory(data) {
             const actionCell = document.createElement("td");
             const detailButton = document.createElement("button");
             detailButton.type = "button";
-            detailButton.className = "history-row-button";
+            detailButton.className = "history-row-button history-secondary";
             detailButton.textContent = "Подробнее";
             detailButton.addEventListener("click", () => loadArbitrageHistoryDetail(item.id));
             actionCell.append(detailButton);
+            if (item.is_current === true && Number(item.profit) > 0) {
+                const executeButton = document.createElement("button");
+                executeButton.type = "button";
+                executeButton.className = "history-row-button";
+                executeButton.style.marginLeft = "6px";
+                executeButton.textContent = "Исполнить";
+                executeButton.addEventListener("click", () => executeArbitrageHistoryRoute(item.id, executeButton));
+                actionCell.append(executeButton);
+            }
             row.append(actionCell);
             historyBody.append(row);
         });
     }
+    renderExecutionHistory(data.executions || []);
+    renderActiveArbitrageExecution(data.active_execution || null);
     historyPageLabel.textContent = data.pages
         ? "Страница " + data.page + " из " + data.pages
         : "Страница —";
     historyPrev.disabled = data.page <= 1;
     historyNext.disabled = !data.pages || data.page >= data.pages;
-    historyMeta.textContent = "Записей: " + data.total + " · На странице: " + data.items.length;
+    historyMeta.textContent = "Расчётов: " + data.total + " · На странице: " + data.items.length;
 }
+function renderExecutionHistory(items) {
+    executionHistoryBody.replaceChildren();
+    if (!items.length) {
+        const row = document.createElement("tr");
+        const cell = document.createElement("td");
+        cell.colSpan = 9;
+        cell.className = "history-empty";
+        cell.textContent = "Исполнений пока нет";
+        row.append(cell);
+        executionHistoryBody.append(row);
+    } else {
+        items.forEach(item => {
+            const actual = item.actual_result || {};
+            const currency = item.start_currency || "";
+            const profitCurrency = actual.profit_currency || currency;
+            const fees = actual.fees && typeof actual.fees === "object"
+                ? Object.entries(actual.fees).map(([feeCurrency, amount]) =>
+                    historyAmount(amount, feeCurrency) + " " + feeCurrency).join(", ")
+                : "—";
+            const spent = actual.spent_start_amount == null
+                ? "—" : historyAmount(actual.spent_start_amount, currency) + " " + currency;
+            const received = actual.final_start_currency_amount == null
+                ? "—" : historyAmount(actual.final_start_currency_amount, currency) + " " + currency;
+            const profit = actual.profit == null
+                ? "—" : (Number(actual.profit) > 0 ? "+" : "") +
+                    historyAmount(actual.profit, profitCurrency) + " " + profitCurrency;
+            const values = [
+                orderDate(item.created_at),
+                String(item.execution_id || "").slice(0, 8),
+                historyAmount(item.start_amount, currency) + " " + currency,
+                item.result_status || item.state || "—",
+                spent,
+                received,
+                profit,
+                fees || "—"
+            ];
+            const row = document.createElement("tr");
+            values.forEach((value, index) => {
+                const cell = document.createElement("td");
+                cell.textContent = value;
+                if (index >= 4 && index <= 6) cell.className = "numeric";
+                if (index === 3) cell.className = item.result_status === "Успех"
+                    ? "history-result-ok" : "history-result-no";
+                row.append(cell);
+            });
+            const actionCell = document.createElement("td");
+            const detailButton = document.createElement("button");
+            detailButton.type = "button";
+            detailButton.className = "history-row-button history-secondary";
+            detailButton.textContent = "Подробнее";
+            detailButton.addEventListener("click", () =>
+                loadArbitrageExecutionDetail(item.execution_id));
+            actionCell.append(detailButton);
+            row.append(actionCell);
+            executionHistoryBody.append(row);
+        });
+    }
+    executionHistoryMeta.textContent = "Исполнений: " + items.length;
+}
+async function executeArbitrageHistoryRoute(historyId, button) {
+    if (!window.confirm("Запустить реальное исполнение выбранной прибыльной арбитражной цепочки на BYNEX? Будут размещены лимитные ордера.")) return;
+    button.disabled = true;
+    try {
+        const response = await fetch(API_BASE + "/api/arbitrage/manual-execute", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ history_id: historyId }),
+            cache: "no-store"
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || ("HTTP " + response.status));
+        alert("Исполнение запущено. ID цепочки: " + result.execution_id);
+        await loadArbitrageHistory();
+    } catch (error) {
+        alert("Не удалось запустить исполнение: " + error.message);
+        button.disabled = false;
+    }
+}
+function renderActiveArbitrageExecution(execution) {
+    const container = document.getElementById("activeArbitrageExecution");
+    if (!container) return;
+    container.replaceChildren();
+    if (!execution) {
+        container.hidden = true;
+        return;
+    }
+    container.hidden = false;
+    const leg = (execution.legs || []).find(item =>
+        Number(item.leg_index) === Number(execution.current_leg));
+    const summary = document.createElement("div");
+    summary.textContent = "Активная цепочка " + execution.execution_id +
+        " · состояние: " + execution.state +
+        " · этап: " + (Number(execution.current_leg) + 1) +
+        (leg ? " · " + leg.pair + " · ордер: " + (leg.order_id || "ожидание ID") : "") +
+        (execution.stop_reason ? " · причина: " + execution.stop_reason : "");
+    container.append(summary);
+
+    if (leg?.facts?.arbitrage_poll_diagnostics) {
+        const details = document.createElement("details");
+        details.className = "history-detail-step";
+        const title = document.createElement("summary");
+        title.textContent = "Диагностика исполнения";
+        details.append(title);
+        const current = leg.facts.arbitrage_poll_diagnostics;
+        const rows = [
+            ["Последний опрос", current.polled_at || current.recorded_at || "—"],
+            ["BYNEX HTTP", current.exchange_http_status ?? "ошибка / не получен"],
+            ["Транзакций в ответе BYNEX", current.transaction_count ?? "—"],
+            ["Новых транзакций сохранено", current.accepted_transactions ?? "—"],
+            ["Всего транзакций передано", current.received_transactions ?? "—"],
+            ["Передача серверу HTTP", current.server_http_status ?? "не выполнена"],
+            ["Сервер принял", current.server_processed === true ? "да" : current.server_processed === false ? "нет" : "—"],
+            ["Ордер / этап", current.order_id + " / " + (Number(leg.leg_index) + 1)],
+            ["Запрошено", current.requested_amount || leg.requested_amount || "—"],
+            ["Состояние ноги до опроса", current.bridge_state || "—"],
+            ["Состояние ноги после обработки", current.leg_state_after || "—"],
+            ["Исполнено", current.filled_amount || current.filled_amount_before || "0"],
+            ["Остаток", current.remaining_amount || current.remaining_amount_before || "—"],
+            ["Исполнение", (current.fill_percent ?? "—") + "%"],
+            ["Ошибка / причина", current.error || current.reason || "нет"]
+        ];
+        rows.forEach(([label, value]) => details.append(historyDetailLine(label, String(value))));
+        if (Array.isArray(current.transactions) && current.transactions.length) {
+            const tx = document.createElement("pre");
+            tx.textContent = current.transactions.map(item =>
+                [item.id, item.amount, "×", item.price, "fee", item.fee, item.fee_currency || "валюта не указана"].join(" ")
+            ).join("\n");
+            details.append(tx);
+        }
+        const changes = (execution.events || []).filter(item =>
+            item.event_type === "transaction_poll_diagnostic_changed" &&
+            Number(item.leg_index) === Number(leg.leg_index)
+        ).slice(-20);
+        if (changes.length) {
+            const history = document.createElement("div");
+            history.textContent = "Изменения диагностики: " + changes.length;
+            details.append(history);
+            changes.forEach(item => details.append(historyDetailLine(
+                item.created_at || "—",
+                [item.details?.bridge_state || "—",
+                 "BYNEX HTTP " + (item.details?.exchange_http_status ?? "—"),
+                 "транзакций " + (item.details?.transaction_count ?? "—"),
+                 item.details?.error || ""].filter(Boolean).join(" · ")
+            )));
+        }
+        container.append(details);
+    }
+
+    const cancelButton = document.createElement("button");
+    cancelButton.type = "button";
+    cancelButton.className = "history-secondary";
+    cancelButton.textContent = "Отменить цепочку";
+    cancelButton.addEventListener("click", async () => {
+        if (!confirm("Остановить арбитражную цепочку? Активный ордер будет отменён после подтверждения BYNEX.")) {
+            return;
+        }
+        cancelButton.disabled = true;
+        try {
+            const response = await fetch(API_BASE + "/api/arbitrage/cancel", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ execution_id: execution.execution_id }),
+                cache: "no-store",
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || ("HTTP " + response.status));
+            summary.textContent += " · запрос отмены отправлен; ожидается подтверждение";
+            await loadArbitrageHistory();
+        } catch (error) {
+            summary.textContent += " · ошибка отмены: " + error.message;
+            cancelButton.disabled = false;
+        }
+    });
+    container.append(cancelButton);
+
+    const forceCancelButton = document.createElement("button");
+    forceCancelButton.type = "button";
+    forceCancelButton.className = "history-secondary";
+    forceCancelButton.textContent = "Принудительно завершить";
+    forceCancelButton.addEventListener("click", async () => {
+        if (!confirm(
+            "Принудительно завершить цепочку и убрать её из активных? " +
+            "Действие доступно только если ни один торговый ордер не размещён " +
+            "и ни один этап не исполнен. Пользовательские ордера BYNEX не отменяются."
+        )) {
+            return;
+        }
+        forceCancelButton.disabled = true;
+        try {
+            const response = await fetch(API_BASE + "/api/arbitrage/force-cancel", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ execution_id: execution.execution_id }),
+                cache: "no-store",
+            });
+            const result = await response.json();
+            if (!response.ok) {
+                throw new Error(result.error || ("HTTP " + response.status));
+            }
+            await loadArbitrageHistory();
+            await loadArbitrageExecutionDetail(execution.execution_id);
+        } catch (error) {
+            summary.textContent += " · принудительное завершение отклонено: " + error.message;
+            forceCancelButton.disabled = false;
+        }
+    });
+    container.append(forceCancelButton);
+
+    if (execution.state === "paused") {
+        const resumeButton = document.createElement("button");
+        resumeButton.type = "button";
+        resumeButton.className = "history-secondary";
+        resumeButton.textContent = "Перепроверить и продолжить";
+        resumeButton.addEventListener("click", async () => {
+            resumeButton.disabled = true;
+            try {
+                const response = await fetch(API_BASE + "/api/arbitrage/resume", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ execution_id: execution.execution_id }),
+                    cache: "no-store",
+                });
+                const result = await response.json();
+                if (!response.ok) throw new Error(result.error || ("HTTP " + response.status));
+                summary.textContent += " · запрошена проверка прибыльности оставшегося маршрута";
+                await loadArbitrageHistory();
+            } catch (error) {
+                summary.textContent += " · продолжение отклонено: " + error.message;
+                resumeButton.disabled = false;
+            }
+        });
+        container.append(resumeButton);
+    }
+}
+
+async function loadArbitrageExecutionDetail(executionId) {
+    historyDetail.hidden = false;
+    historyDetail.textContent = "Загрузка исполнения...";
+    try {
+        const response = await fetch(API_BASE + "/api/arbitrage/history?execution_id=" +
+            encodeURIComponent(executionId), { method: "GET", cache: "no-store" });
+        const item = await response.json();
+        if (!response.ok) throw new Error(item.error || ("HTTP " + response.status));
+        renderArbitrageExecutionDetail(item);
+        historyDetail.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    } catch (error) {
+        historyDetail.textContent = "Не удалось загрузить исполнение: " + error.message;
+    }
+}
+
+function renderArbitrageExecutionDetail(item) {
+    historyDetail.replaceChildren();
+    const header = document.createElement("div");
+    header.style.display = "flex";
+    header.style.justifyContent = "space-between";
+    header.style.alignItems = "center";
+    const title = document.createElement("h3");
+    title.textContent = "Исполнение " + item.execution_id;
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "history-secondary";
+    close.textContent = "Закрыть";
+    close.addEventListener("click", () => { historyDetail.hidden = true; });
+    header.append(title, close);
+    historyDetail.append(header);
+    historyDetail.append(
+        historyDetailLine("Статус", item.result_status || item.state),
+        historyDetailLine("Старт", historyNumber(item.start_amount) + " " + item.start_currency),
+        historyDetailLine("Причина остановки", item.stop_reason || "—")
+    );
+    const actual = item.actual_result || {};
+    const actualSummary = document.createElement("section");
+    actualSummary.className = "history-detail-step";
+    actualSummary.append(document.createElement("h4"));
+    actualSummary.lastChild.textContent = "Фактический итог";
+    if (actual.profit !== null && actual.profit !== undefined) {
+        const profitCurrency = actual.profit_currency || item.start_currency;
+        actualSummary.append(
+            historyDetailLine("Потрачено", historyAmount(actual.spent_start_amount, item.start_currency) + " " + item.start_currency),
+            historyDetailLine("Получено по последнему этапу", historyAmount(actual.final_start_currency_amount, item.start_currency) + " " + item.start_currency),
+            historyDetailLine("Неиспользованный стартовый остаток", historyAmount(actual.unspent_start_currency_amount, item.start_currency) + " " + item.start_currency),
+            historyDetailLine("Итоговый баланс стартовой валюты", historyAmount(actual.ending_start_currency_balance ?? actual.final_start_currency_amount, item.start_currency) + " " + item.start_currency),
+            historyDetailLine("Объём расчёта P/L", actual.profit_scope === "completed_portion_only" ? "Только завершённая часть; промежуточные остатки показаны отдельно" : "Полный цикл в стартовой валюте"),
+            historyDetailLine("Прибыль / убыток", historyAmount(actual.profit, profitCurrency) + " " + profitCurrency)
+        );
+    } else {
+        actualSummary.append(historyDetailLine(
+            "Прибыль / убыток", "Не рассчитывались: цепочка не завершена в стартовой валюте"
+        ));
+    }
+    Object.entries(actual.fees || {}).forEach(([currency, amount]) => {
+        actualSummary.append(historyDetailLine("Комиссии · " + currency, historyAmount(amount, currency)));
+    });
+    Object.entries(actual.residual_assets || actual.remaining_assets || {}).forEach(([currency, amount]) => {
+        actualSummary.append(historyDetailLine("Остаток актива · " + currency, historyAmount(amount, currency)));
+    });
+    historyDetail.append(actualSummary);
+
+    (item.legs || []).forEach(leg => {
+        const section = document.createElement("section");
+        section.className = "history-detail-step";
+        const heading = document.createElement("h4");
+        heading.textContent = (Number(leg.leg_index) + 1) + ". " +
+            leg.pair + " · " + leg.side + " · " + leg.state;
+        section.append(heading);
+        const facts = leg.facts || {};
+        const transactions = leg.transactions || [];
+        const filledAmount = transactions.reduce(
+            (sum, tx) => sum + (Number(tx.amount) || 0), 0
+        );
+        const quoteVolume = transactions.reduce(
+            (sum, tx) => sum + (Number(tx.amount) || 0) * (Number(tx.price) || 0), 0
+        );
+        const averagePrice = filledAmount > 0 ? quoteVolume / filledAmount : null;
+        const forecastAveragePrice = facts.forecast_step &&
+            facts.forecast_step.price ? facts.forecast_step.price : "—";
+        const forecastLimitPrice = facts.forecast_limit_price || forecastAveragePrice;
+        const placedPrice = leg.requested_price || "—";
+        const amountCurrency = facts.amount_currency || leg.input_currency;
+        const baseCurrency = String(leg.pair || "").split("-")[0];
+        const priceDeviation = averagePrice !== null && Number(forecastAveragePrice) > 0
+            ? ((averagePrice / Number(forecastAveragePrice)) - 1) * 100
+            : null;
+        section.append(
+            historyDetailLine("BYNEX order ID", leg.order_id || "—"),
+            historyDetailLine("Расчётная средняя цена", orderFormat(forecastAveragePrice)),
+            historyDetailLine("Расчётная лимитная цена", orderFormat(forecastLimitPrice)),
+            historyDetailLine("Лимитная цена размещения", orderFormat(placedPrice)),
+            historyDetailLine("Запрошено / исполнено", historyAmount(leg.requested_amount, amountCurrency) + " " + amountCurrency +
+                " / " + historyAmount(filledAmount, baseCurrency) + " " + baseCurrency),
+            historyDetailLine("Средняя фактическая цена", averagePrice === null ? "—" : orderFormat(averagePrice)),
+            historyDetailLine("Отклонение от расчётной средней цены", priceDeviation === null ? "—" : priceDeviation.toFixed(4) + "%"),
+            historyDetailLine("Фактически потрачено", facts.actual_input_spent == null ? "—" : historyAmount(facts.actual_input_spent, leg.input_currency) + " " + leg.input_currency),
+            historyDetailLine("Получено после комиссий", facts.actual_net_output == null ? "—" : historyAmount(facts.actual_net_output, leg.output_currency) + " " + leg.output_currency)
+        );
+        Object.entries(facts.actual_fees || {}).forEach(([currency, amount]) => {
+            section.append(historyDetailLine("Фактическая комиссия · " + currency, historyAmount(amount, currency)));
+        });
+        transactions.forEach(tx => {
+            section.append(historyDetailLine(
+                "Транзакция " + tx.transaction_id,
+                historyAmount(tx.amount, String(leg.pair || "").split("-")[0]) + " @ " + orderFormat(tx.price) +
+                (tx.fee == null ? "" : " · комиссия " + historyAmount(tx.fee, tx.fee_currency) + " " + (tx.fee_currency || ""))
+            ));
+        });
+        historyDetail.append(section);
+    });
+}
+
 async function loadArbitrageHistoryDetail(id) {
     historyDetail.hidden = false;
     historyDetail.textContent = "Загрузка подробностей...";
@@ -3924,11 +4378,11 @@ function renderArbitrageHistoryDetail(item) {
     header.append(title, close);
     historyDetail.append(header);
     historyDetail.append(
-        historyDetailLine("Стартовая сумма", historyNumber(item.start_amount) + " " + item.start_currency),
-        historyDetailLine("Итоговая сумма", historyNumber(item.final_amount) + " " + item.start_currency),
-        historyDetailLine("Прибыль / убыток", historyNumber(item.profit) + " " + item.start_currency),
-        historyDetailLine("Чистая доходность", historyNumber(item.margin) + "%"),
-        historyDetailLine("Порог на момент расчёта", historyNumber(item.min_margin) + "%"),
+        historyDetailLine("Стартовая сумма", historyAmount(item.start_amount, item.start_currency) + " " + item.start_currency),
+        historyDetailLine("Итоговая сумма", historyAmount(item.final_amount, item.start_currency) + " " + item.start_currency),
+        historyDetailLine("Прибыль / убыток", historyAmount(item.profit, item.start_currency) + " " + item.start_currency),
+        historyDetailLine("Чистая доходность", historyYield(item.margin) + "%"),
+        historyDetailLine("Порог на момент расчёта", historyYield(item.min_margin) + "%"),
         historyDetailLine("Критерий поиска", item.meets_threshold ? "ОК" : "Нет"),
         historyDetailLine("Общая расчётная комиссия", historyFeesText(item.total_fees))
     );
@@ -3940,17 +4394,17 @@ function renderArbitrageHistoryDetail(item) {
         heading.textContent = (index + 1) + ". " + (edge.pair || "—") + " · " + (edge.direction || "");
         section.append(heading);
         section.append(
-            historyDetailLine("Вход", historyNumber(step.in) + " " + (edge.from || "")),
-            historyDetailLine("Цена (средневзвешенная)", historyNumber(step.price)),
-            historyDetailLine("Валовой выход", historyNumber(step.gross_output) + " " + (edge.to || "")),
-            historyDetailLine("Расчётная комиссия", historyNumber(step.fee_amount) + " " + (step.fee_currency || "")),
-            historyDetailLine("Выход после комиссии", historyNumber(step.out) + " " + (edge.to || ""))
+            historyDetailLine("Вход", historyAmount(step.in, edge.from) + " " + (edge.from || "")),
+            historyDetailLine("Цена (средневзвешенная)", orderFormat(step.price)),
+            historyDetailLine("Валовой выход", historyAmount(step.gross_output, edge.to) + " " + (edge.to || "")),
+            historyDetailLine("Расчётная комиссия", historyAmount(step.fee_amount, step.fee_currency) + " " + (step.fee_currency || "")),
+            historyDetailLine("Выход после комиссии", historyAmount(step.out, edge.to) + " " + (edge.to || ""))
         );
         const levels = document.createElement("div");
         levels.className = "history-detail-levels";
         levels.textContent = "Использованные уровни: " + (step.levels_used || []).map(level =>
-            historyNumber(level.input_amount) + " " + edge.from + " @ " + historyNumber(level.price) +
-            " → " + historyNumber(level.gross_output) + " " + edge.to
+            historyAmount(level.input_amount, edge.from) + " " + edge.from + " @ " + orderFormat(level.price) +
+            " → " + historyAmount(level.gross_output, edge.to) + " " + edge.to
         ).join(" · ");
         section.append(levels);
         historyDetail.append(section);
@@ -4011,8 +4465,33 @@ document.getElementById("historyExportAllCsv").addEventListener("click", () => e
 document.getElementById("historyExportAllJson").addEventListener("click", () => exportArbitrageHistory("json", "all"));
 document.getElementById("historyExportFilteredCsv").addEventListener("click", () => exportArbitrageHistory("csv", "filtered"));
 document.getElementById("historyExportFilteredJson").addEventListener("click", () => exportArbitrageHistory("json", "filtered"));
+document.getElementById("startArbitrageLiveTest").addEventListener("click", async () => {
+    if (!window.confirm("Запустить РЕАЛЬНУЮ тестовую цепочку BYNEX на 2 USDT?\n\n" +
+        "Три автоматических лимитных ордера: USDT → USD → SOL → USDT.\n" +
+        "Отрицательная маржа не остановит тест. Возможны убыток и остаток в промежуточной валюте.\n" +
+        "При ошибке цепочка остановится без дополнительных сделок. Пользовательские ордера не отменяются.")) return;
+    const button = document.getElementById("startArbitrageLiveTest");
+    button.disabled = true;
+    try {
+        const response = await fetch(API_BASE + "/api/arbitrage/live-test/start", {
+            method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || ("HTTP " + response.status));
+        alert("Тестовая цепочка запущена. ID: " + data.execution_id +
+            "\nРасчётная маржа: " + Number(data.forecast_margin).toFixed(4) + "%");
+        await loadArbitrageHistory();
+    } catch (error) {
+        alert("Не удалось запустить тест: " + error.message);
+    } finally {
+        button.disabled = false;
+    }
+});
 restoreHistoryPreferences();
 loadArbitrageHistory();
+setInterval(() => {
+    if (!document.hidden) loadArbitrageHistory(true);
+}, 3000);
 
 const balanceHistoryPeriod = document.getElementById("balanceHistoryPeriod");
 const balanceHistoryState = document.getElementById("balanceHistoryState");

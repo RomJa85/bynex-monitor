@@ -34,6 +34,22 @@ class BridgeCommandChannelTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.enqueue("diagnostics.ping", {"unexpected": True})
 
+    def test_arbitrage_balance_check_uses_stable_command_id(self):
+        first = self.store.enqueue_order_balance(
+            "USDT-BYN", source="arbitrage",
+            request_id="arb-balance-check-request-123",
+        )
+        second = self.store.enqueue_order_balance(
+            "USDT-BYN", source="arbitrage",
+            request_id="arb-balance-check-request-123",
+        )
+
+        self.assertEqual(first["command_type"], "orders.balance")
+        self.assertEqual(first["params"], {
+            "pair": "USDT-BYN", "source": "arbitrage",
+        })
+        self.assertEqual(first["command_id"], second["command_id"])
+
     def test_order_cancel_is_deduplicated_by_exchange_and_order_id(self):
         first = self.store.enqueue_order_cancel("Bynex", "5852669117", "manual")
         second = self.store.enqueue_order_cancel("Bynex", "5852669117", "monitor_event")
@@ -255,7 +271,7 @@ class BridgeCommandChannelTests(unittest.TestCase):
         self.assertEqual(frame[1] & 0x80, 0)
         self.assertIn(b'"type":"ping"', frame)
 
-    def test_expired_cancel_command_becomes_uncertain(self):
+    def test_expired_unacknowledged_cancel_command_becomes_retryable(self):
         operation = self.store.enqueue_order_cancel("Bynex", "123", "manual")
         command_id = operation["operation"]["command_id"]
         connection = sqlite3.connect(self.database)
@@ -269,6 +285,77 @@ class BridgeCommandChannelTests(unittest.TestCase):
             connection.close()
 
         self.assertEqual(self.store.pending(), [])
+        self.assertEqual(
+            self.store.get_order_close_operation("Bynex", "123")["state"],
+            "retryable",
+        )
+
+    def test_expired_unacknowledged_cancel_can_be_requeued_with_new_id(self):
+        first = self.store.enqueue_order_cancel("Bynex", "123", "arbitrage")
+        old_id = first["operation"]["command_id"]
+        connection = sqlite3.connect(self.database)
+        try:
+            connection.execute(
+                "UPDATE bridge_commands SET expires_at = 0 WHERE command_id = ?",
+                (old_id,),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        self.store.pending()
+        retry = self.store.enqueue_order_cancel("Bynex", "123", "arbitrage")
+        self.assertTrue(retry["created"])
+        self.assertNotEqual(retry["operation"]["command_id"], old_id)
+        self.assertEqual(retry["operation"]["state"], "queued")
+        self.assertEqual(self.store.get(old_id)["status"], "expired")
+        self.assertEqual(
+            self.store.get_order_close_operation("Bynex", "123")["command_id"],
+            retry["operation"]["command_id"],
+        )
+
+    def test_expired_acknowledged_cancel_remains_uncertain(self):
+        operation = self.store.enqueue_order_cancel("Bynex", "123", "arbitrage")
+        command_id = operation["operation"]["command_id"]
+        self.store.apply_ack(command_id, "received")
+        connection = sqlite3.connect(self.database)
+        try:
+            connection.execute(
+                "UPDATE bridge_commands SET expires_at = 0 WHERE command_id = ?",
+                (command_id,),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        self.store.pending()
+        self.assertEqual(
+            self.store.get_order_close_operation("Bynex", "123")["state"],
+            "uncertain",
+        )
+        retry = self.store.enqueue_order_cancel("Bynex", "123", "arbitrage")
+        self.assertFalse(retry["created"])
+        self.assertEqual(retry["operation"]["command_id"], command_id)
+
+    def test_late_ack_after_expiry_revokes_retryability(self):
+        operation = self.store.enqueue_order_cancel("Bynex", "123", "arbitrage")
+        command_id = operation["operation"]["command_id"]
+        connection = sqlite3.connect(self.database)
+        try:
+            connection.execute(
+                "UPDATE bridge_commands SET expires_at = 0 WHERE command_id = ?",
+                (command_id,),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        self.store.pending()
+        self.assertEqual(
+            self.store.get_order_close_operation("Bynex", "123")["state"],
+            "retryable",
+        )
+
+        self.store.apply_ack(command_id, "received")
+        self.assertIsNotNone(self.store.get(command_id)["received_at"])
         self.assertEqual(
             self.store.get_order_close_operation("Bynex", "123")["state"],
             "uncertain",
