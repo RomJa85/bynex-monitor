@@ -1731,7 +1731,7 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
 
         self.assertIn("USDT-BYN: 3.04", message)
         self.assertIn("Отменённые ордера для освобождения баланса:", message)
-        self.assertIn("№1001 — USDT-BYN — 20 USDT", message)
+        self.assertIn("№1001 — USDT-BYN — 20.00 USDT", message)
         self.assertIn("Результат: 1.2 USDT", message)
         self.assertIn("Итоговый баланс стартовой валюты: 101.2 USDT", message)
         self.assertIn("Объём расчёта P/L: только завершённая часть", message)
