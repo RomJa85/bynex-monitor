@@ -65,6 +65,12 @@ test("order volume keeps BTC source precision while volume ahead uses eight deci
     );
 });
 
+test("order side indicators are rotated horizontally while retaining side colors", () => {
+    assert.match(html, /\\.order-side-icon \\{ transform:rotate\\(-90deg\\); \\}/);
+    assert.match(html, /\\.order-side-icon\\.buy \\{ color:#36d69a/);
+    assert.match(html, /\\.order-side-icon\\.sell \\{ color:#ff7373/);
+});
+
 test("order side uses green buy and red sell symbols without text labels", () => {
     assert.deepEqual(
         JSON.parse(JSON.stringify(context.orderSideInfo("Покупка"))),
@@ -99,5 +105,5 @@ test("calculation and execution history use separate table bodies", () => {
     assert.match(html, /id="historyTableBody"/);
     assert.match(html, /id="executionHistoryTableBody"/);
     assert.ok(html.indexOf('id="historyPageSize"') > html.indexOf('id="historyTableBody"'));
-    assert.match(script, /if \(Number\(item\.profit\) > 0\)/);
+    assert.match(script, /item\.is_current === true && Number\(item\.profit\) > 0/);
 });
