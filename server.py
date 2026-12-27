@@ -51,6 +51,7 @@ WALLET_API_PATHS = (
     "/api/orders/transactions",
     "/api/orders/history",
     "/api/arbitrage/active-order",
+    "/api/arbitrage/poll-diagnostics",
 )
 
 
@@ -5816,6 +5817,40 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 self.send_json(200, get_active_arbitrage_order_polling_state())
             except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as error:
                 self.send_json(400, {"error": str(error)})
+            return
+
+        if parsed.path == "/api/arbitrage/poll-diagnostics":
+            if not wallet_origin_allowed(self.headers.get("Origin"), parsed.path):
+                self.send_json(403, {"error": "Origin not allowed"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 64 * 1024:
+                    raise ValueError("Некорректный размер диагностики опроса")
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("Ожидался объект диагностики опроса")
+                execution_id = str(payload.get("execution_id") or "").strip()
+                order_id = str(payload.get("order_id") or "").strip()
+                leg_index = payload.get("leg_index")
+                if (not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", execution_id)
+                        or not order_id or len(order_id) > 80
+                        or isinstance(leg_index, bool) or not isinstance(leg_index, int)
+                        or not isinstance(payload.get("diagnostics"), dict)):
+                    raise ValueError("Некорректные параметры диагностики опроса")
+                if arbitrage_execution_store is None:
+                    raise RuntimeError("Хранилище арбитража недоступно")
+                current = arbitrage_execution_store.get_active_execution()
+                if not current or current.get("execution_id") != execution_id:
+                    raise ValueError("Цепочка больше не активна")
+                result = arbitrage_execution_store.record_poll_diagnostics(
+                    execution_id, leg_index, order_id, payload["diagnostics"]
+                )
+                self.send_json(200, {"ok": True, "recorded": bool(result)})
+            except ValueError as error:
+                self.send_json(400, {"error": str(error)})
+            except (RuntimeError, sqlite3.Error) as error:
+                self.send_json(503, {"error": str(error)})
             return
 
         if parsed.path == "/api/arbitrage/resume":
