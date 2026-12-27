@@ -2092,6 +2092,7 @@ def select_arbitrage_orders_to_cancel(open_orders, currency,
             "pair": pair,
             "side": side,
             "price": price,
+            "remaining_amount": remaining,
             "release": release,
         })
 
@@ -2132,6 +2133,7 @@ def select_arbitrage_orders_to_cancel(open_orders, currency,
             "pair": item["pair"],
             "side": item["side"],
             "price": str(item["price"]),
+            "remaining_amount": str(item["remaining_amount"]),
             "estimated_release": str(item["release"]),
         } for item in selected],
     }
@@ -2504,6 +2506,21 @@ def format_arbitrage_execution_notification(payload):
         "Старт: {} {}".format(start_amount, start_currency),
     ]
     legs = payload.get("legs") or []
+    cancelled_orders = []
+    for leg in legs:
+        facts = leg.get("facts") or {}
+        cancelled_orders.extend(facts.get("balance_cancelled_orders") or [])
+    if cancelled_orders:
+        lines.append("Отменённые ордера для освобождения баланса:")
+        for item in cancelled_orders:
+            pair = str(item.get("pair") or "—")
+            base_currency = pair.split("-", 1)[0] if "-" in pair else ""
+            amount_text = "{} {}".format(
+                item.get("remaining_amount", "—"), base_currency
+            ).strip()
+            lines.append("№{} — {} — {}".format(
+                item.get("order_id", "—"), pair, amount_text
+            ))
     price_lines = []
     for leg in legs:
         facts = leg.get("facts") or {}
@@ -3649,6 +3666,20 @@ def advance_arbitrage_balance_preparation():
 
         state = operation.get("state")
         if state == "confirmed":
+            cancelled_order = facts.get("balance_cancel_order")
+            if isinstance(cancelled_order, dict):
+                cancelled_orders = list(facts.get("balance_cancelled_orders") or [])
+                cancelled_order = dict(cancelled_order)
+                cancelled_order["confirmed_at"] = utc_now()
+                if not any(
+                    str(item.get("order_id")) == cancel_order_id
+                    for item in cancelled_orders if isinstance(item, dict)
+                ):
+                    cancelled_orders.append(cancelled_order)
+                arbitrage_execution_store.set_leg_state(
+                    execution["execution_id"], leg_index, leg["state"],
+                    facts={"balance_cancelled_orders": cancelled_orders},
+                )
             try:
                 attempt = int(facts.get("balance_attempt", 0)) + 1
             except (TypeError, ValueError):
@@ -3797,16 +3828,6 @@ def advance_arbitrage_balance_preparation():
         )
         return {"advanced": True, "reason": "balance_sufficient"}
 
-    if is_live_test_execution(execution):
-        arbitrage_execution_store.finalize_execution(
-            execution["execution_id"], False,
-            {"completed_legs": 0, "legs": [], "profit": None, "profit_currency": None,
-             "reason": "live_test_insufficient_available_balance", "required_amount": str(input_amount),
-             "available_amount": str(available), "currency": input_currency},
-            stop_reason="live_test_insufficient_available_balance",
-        )
-        return {"advanced": True, "reason": "live_test_insufficient_available_balance"}
-
     with lock:
         if not orders_state.get("initialized"):
             return {"advanced": False, "reason": "waiting_for_open_orders_snapshot"}
@@ -3836,6 +3857,12 @@ def advance_arbitrage_balance_preparation():
             "balance_cancel_order_id": cancel_order_id,
             "balance_cancel_requested_at": utc_now(),
             "balance_cancel_estimated_release": candidate["estimated_release"],
+            "balance_cancel_order": {
+                "order_id": cancel_order_id,
+                "pair": candidate["pair"],
+                "side": candidate["side"],
+                "remaining_amount": candidate["remaining_amount"],
+            },
         },
     )
     try:
