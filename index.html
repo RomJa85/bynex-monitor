@@ -493,19 +493,18 @@ input[type="checkbox"] {
     font-weight: 600;
 }
 
-.arb-controls {
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 18px;
-}
-
-.arb-settings-fields {
-    display: flex;
-    align-items: end;
-    gap: 15px;
-    flex-wrap: wrap;
-}
+.arb-controls { display:flex; flex-direction:column; align-items:stretch; gap:12px; }
+.arb-settings-fields { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:10px; align-items:end; }
+.arb-settings-fields label { min-width:0; }
+.arb-settings-fields select, .arb-settings-fields input[type="number"] { width:100%; min-width:0; }
+.arb-min-profit-grid { display:grid; grid-template-columns:minmax(130px,1.5fr) repeat(3,minmax(70px,1fr)); gap:8px; align-items:end; width:100%; padding:10px; background:#202e3e; border:1px solid #35465b; border-radius:8px; }
+.arb-min-profit-grid > span { align-self:center; color:#aab6c5; font-size:12px; }
+.arb-min-profit-grid label { display:flex; flex-direction:column; gap:5px; color:#aab6c5; font-size:12px; }
+.arb-min-profit-grid input { width:100%; min-width:0; padding:8px; }
+.arb-settings-footer { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.arb-settings-toggles { display:flex; align-items:center; gap:10px 18px; flex-wrap:wrap; }
+.arb-settings-toggles .arb-toggle-control { font-size:12px; }
+.arb-settings-fields .arb-button { justify-self:start; align-self:center; }
 
 .arb-settings-fields label {
     display: flex;
@@ -589,9 +588,17 @@ input[type="checkbox"] {
     }
 }
 
+@media (max-width: 700px) {
+    .arb-settings-fields { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .arb-min-profit-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+    .arb-min-profit-grid > span { grid-column:1 / -1; }
+}
 @media (max-width: 600px) {
     .arb-assets-control { width: 100%; }
     .arb-column { padding: 12px; }
+    .arb-settings-fields { grid-template-columns:1fr; }
+    .arb-min-profit-grid { grid-template-columns:1fr; }
+    .arb-settings-footer { align-items:stretch; }
 }
 
 .arb-settings-fields input[type="number"] {
@@ -786,6 +793,9 @@ input[type="checkbox"] {
 .order-status.partial { background: rgba(229,173,69,.14); color: #f0b45c; }
 .order-status.done { background: rgba(54,214,154,.13); color: #36d69a; }
 .order-status.cancelled { background: rgba(224,92,98,.13); color: #f0787d; }
+.order-side-icon { display:inline-flex; width:22px; height:22px; align-items:center; justify-content:center; border-radius:6px; font-size:16px; font-weight:800; line-height:1; }
+.order-side-icon.buy { color:#36d69a; background:rgba(54,214,154,.12); }
+.order-side-icon.sell { color:#ff7373; background:rgba(255,115,115,.12); }
 .order-close-button { padding: 6px 10px; border: 1px solid #a94e55; border-radius: 6px; background: rgba(224,92,98,.12); color: #ff9a9e; font-size: 11px; }
 .order-close-button:hover:not(:disabled) { background: rgba(224,92,98,.22); }
 .order-close-button:disabled { opacity: .55; cursor: wait; }
@@ -815,6 +825,12 @@ input[type="checkbox"] {
 .history-result-no { color:#f0b45c; font-weight:700; }
 .history-meta { color:#8d9aab; font-size:12px; margin-top:9px; }
 .history-pagination button, .history-actions button { padding:9px 12px; font-size:12px; }
+.history-table-footer { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-top:10px; }
+.history-table-footer .history-pagination { margin:0; }
+.history-page-size { display:flex; align-items:center; gap:8px; margin-left:auto; color:#aab6c5; font-size:12px; }
+.history-page-size select { width:auto; min-width:72px; padding:7px 9px; background:#202e3e; color:#e8edf5; border:1px solid #43536a; border-radius:6px; }
+.execution-history-title { margin:24px 0 12px; font-size:16px; }
+.execution-history-meta { margin-top:9px; color:#8d9aab; font-size:12px; }
 .history-detail { margin-top:16px; padding:15px; background:#202e3e; border:1px solid #43536a; border-radius:9px; line-height:1.6; }
 .history-detail h3 { margin:0 0 12px; font-size:17px; }
 .history-detail-step { margin-top:12px; padding:12px; background:#182433; border-radius:7px; }
@@ -1012,9 +1028,9 @@ input[type="checkbox"] {
                     <th scope="col"><button type="button" class="orders-sort-button" data-sort-key="pair">Пара</button></th>
                     <th scope="col"><button type="button" class="orders-sort-button" data-sort-key="side">Тип</button></th>
                     <th scope="col" class="numeric"><button type="button" class="orders-sort-button" data-sort-key="price">Цена</button></th>
+                    <th scope="col" class="numeric"><button type="button" class="orders-sort-button" data-sort-key="amount">Объём</button></th>
                     <th scope="col" class="numeric">Лучшая цена</th>
                     <th scope="col" class="numeric">Объём впереди</th>
-                    <th scope="col" class="numeric"><button type="button" class="orders-sort-button" data-sort-key="amount">Объём</button></th>
                     <th scope="col" class="numeric"><button type="button" class="orders-sort-button" data-sort-key="executed_amount">Исполнено</button></th>
                     <th scope="col" class="numeric"><button type="button" class="orders-sort-button" data-sort-key="remaining_amount">Остаток</button></th>
                     <th scope="col"><button type="button" class="orders-sort-button" data-sort-key="execution_percent">Исполнение</button></th>
@@ -1144,19 +1160,16 @@ input[type="checkbox"] {
                         </select>
                     </label>
 
-                    <div class="arb-min-profit-grid">
-                        <span>Минимальная прибыль в валюте старта</span>
-                        <label>USD <input type="number" id="arbMinProfitUSD" min="0" step="any" value="0"></label>
-                        <label>USDT <input type="number" id="arbMinProfitUSDT" min="0" step="any" value="0"></label>
-                        <label>BYN <input type="number" id="arbMinProfitBYN" min="0" step="any" value="0"></label>
                     </div>
 
-                    <button id="arbButton" class="arb-button">
-                        Арбитраж
-                    </button>
+                <div class="arb-min-profit-grid">
+                    <span>Минимальная прибыль в валюте старта</span>
+                    <label>USD <input type="number" id="arbMinProfitUSD" min="0" step="any" value="0"></label>
+                    <label>USDT <input type="number" id="arbMinProfitUSDT" min="0" step="any" value="0"></label>
+                    <label>BYN <input type="number" id="arbMinProfitBYN" min="0" step="any" value="0"></label>
                 </div>
-
-                <div class="arb-settings-toggles">
+                <div class="arb-settings-footer">
+                    <div class="arb-settings-toggles">
                     <label class="arb-toggle-control">
                         Использовать остатки валют BYNEX
                         <input type="checkbox" id="arbWalletSync" checked>
@@ -1171,6 +1184,8 @@ input[type="checkbox"] {
                         Автоисполнение арбитража
                         <input type="checkbox" id="autoArbitrageExecution">
                     </label>
+                    </div>
+                    <button id="arbButton" class="arb-button">Арбитраж</button>
                 </div>
             </div>
         </section>
@@ -1222,15 +1237,6 @@ input[type="checkbox"] {
             <button type="button" id="historyExportFilteredCsv" class="history-secondary">Выборка · CSV</button>
             <button type="button" id="historyExportFilteredJson" class="history-secondary">Выборка · JSON</button>
         </div>
-        <div class="history-toolbar">
-            <label>Строк на странице
-                <select id="historyPageSize">
-                    <option value="10">10</option><option value="25">25</option>
-                    <option value="50">50</option><option value="100">100</option>
-                    <option value="250">250</option>
-                </select>
-            </label>
-        </div>
         <div class="history-table-wrap">
             <table class="history-table">
                 <thead><tr>
@@ -1241,12 +1247,29 @@ input[type="checkbox"] {
                 <tbody id="historyTableBody"><tr><td colspan="9" class="history-empty">Загрузка истории...</td></tr></tbody>
             </table>
         </div>
-        <div class="history-pagination">
-            <button type="button" id="historyPrevPage" class="history-secondary">← Назад</button>
-            <span id="historyPageLabel" class="history-meta">Страница —</span>
-            <button type="button" id="historyNextPage" class="history-secondary">Вперёд →</button>
+        <div class="history-table-footer">
+            <div class="history-pagination">
+                <button type="button" id="historyPrevPage" class="history-secondary">← Назад</button>
+                <span id="historyPageLabel" class="history-meta">Страница —</span>
+                <button type="button" id="historyNextPage" class="history-secondary">Вперёд →</button>
+            </div>
+            <label class="history-page-size">Строк на странице
+                <select id="historyPageSize">
+                    <option value="10">10</option><option value="25">25</option>
+                    <option value="50">50</option><option value="100">100</option>
+                    <option value="250">250</option>
+                </select>
+            </label>
         </div>
-        <div id="historyMeta" class="history-meta">История загружается с сервера</div>
+        <div id="historyMeta" class="history-meta">История расчётов загружается с сервера</div>
+        <h3 class="execution-history-title">История исполнения</h3>
+        <div class="history-table-wrap">
+            <table class="history-table">
+                <thead><tr><th>Дата</th><th>ID цепочки</th><th>Старт</th><th>Состояние</th><th class="numeric">Потрачено</th><th class="numeric">Получено</th><th class="numeric">Прибыль / убыток</th><th>Комиссии</th><th></th></tr></thead>
+                <tbody id="executionHistoryTableBody"><tr><td colspan="9" class="history-empty">Загрузка исполнений...</td></tr></tbody>
+            </table>
+        </div>
+        <div id="executionHistoryMeta" class="execution-history-meta">История исполнений загружается с сервера</div>
         <div id="historyDetail" class="history-detail" hidden></div>
     </div>
 
