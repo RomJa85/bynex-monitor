@@ -834,6 +834,11 @@ test('service worker keeps server_trigger order placement source and returns wor
     assert.equal(result.error, 'insufficient_quote_balance');
     assert.equal(result.diagnostic_stage, 'Проверка суммы, комиссии и доступного остатка');
     assert.equal(result.worker_stage, 'process_wallet_response');
+    assert.equal(result.result.outcome, 'rejected');
+    assert.equal(
+        result.result.diagnostics.diagnostic_stage,
+        'Проверка суммы, комиссии и доступного остатка'
+    );
     harness.dispose();
 });
 
@@ -861,7 +866,7 @@ test('service worker rejects malformed command with an explicit diagnostic ACK',
     const rejection = socket.sent.find(message =>
         message.type === 'ack' && message.payload.command_id === command.command_id
     );
-    assert.equal(rejection.payload.reason, 'invalid_orders_cancel_command');
+    assert.equal(rejection.payload.reason, 'invalid_orders_cancel_source');
     assert.equal(rejection.payload.diagnostic_stage, 'validate_command');
     harness.dispose();
 });
