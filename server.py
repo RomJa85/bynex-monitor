@@ -478,6 +478,8 @@ def history_filter_sql(params):
 def history_row_to_dict(row):
     item = dict(row)
     item["meets_threshold"] = bool(item["meets_threshold"])
+    if "is_current" in item:
+        item["is_current"] = bool(item["is_current"])
     item["total_fees"] = json.loads(item.pop("total_fees_json") or "{}")
     item.pop("route_json", None)
     return item
@@ -498,7 +500,8 @@ def get_arbitrage_history(params):
         ).fetchone()[0]
         rows = connection.execute(
             "SELECT id, calculated_at, start_currency, start_amount, final_amount, "
-            "profit, margin, min_margin, meets_threshold, total_fees_json "
+            "profit, margin, min_margin, meets_threshold, total_fees_json, "
+            "calculated_at = (SELECT MAX(calculated_at) FROM arbitrage_history) AS is_current "
             "FROM arbitrage_history" + where_sql +
             " ORDER BY calculated_at DESC, id DESC LIMIT ? OFFSET ?",
             values + [page_size, (page - 1) * page_size],
@@ -516,7 +519,8 @@ def get_arbitrage_history_detail(record_id):
     with closing(get_history_connection()) as connection:
         row = connection.execute(
             "SELECT id, calculated_at, start_currency, start_amount, final_amount, "
-            "profit, margin, min_margin, meets_threshold, total_fees_json, route_json "
+            "profit, margin, min_margin, meets_threshold, total_fees_json, route_json, "
+            "calculated_at = (SELECT MAX(calculated_at) FROM arbitrage_history) AS is_current "
             "FROM arbitrage_history WHERE id = ?",
             (record_id,),
         ).fetchone()
@@ -5843,6 +5847,8 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 history_item = get_arbitrage_history_detail(history_id)
                 if history_item is None:
                     raise ValueError("Расчётная цепочка не найдена в истории")
+                if not history_item.get("is_current", False):
+                    raise ValueError("Расчётная цепочка устарела; исполнить можно только актуальную цепочку")
                 route = history_item.get("route") or {}
                 try:
                     route_profit = float(route.get("profit"))
