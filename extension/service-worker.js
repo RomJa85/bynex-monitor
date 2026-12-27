@@ -159,7 +159,7 @@ async function executeBridgeCommandOnce(command) {
     const validBalance = command?.command_type === "orders.balance" &&
         command.params && typeof command.params === "object" &&
         /^[A-Z0-9]{2,12}-[A-Z0-9]{2,12}$/.test(command.params.pair) &&
-        command.params.source === "manual";
+        ["manual", "arbitrage"].includes(command.params.source);
     const validPlace = command?.command_type === "orders.place" &&
         command.params && typeof command.params === "object" &&
         command.params.exchange_name === "Bynex" &&
