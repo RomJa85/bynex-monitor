@@ -3996,6 +3996,52 @@ function renderActiveArbitrageExecution(execution) {
         (execution.stop_reason ? " · причина: " + execution.stop_reason : "");
     container.append(summary);
 
+    if (leg?.facts?.arbitrage_poll_diagnostics) {
+        const details = document.createElement("details");
+        details.className = "history-detail-step";
+        const title = document.createElement("summary");
+        title.textContent = "Диагностика исполнения";
+        details.append(title);
+        const current = leg.facts.arbitrage_poll_diagnostics;
+        const rows = [
+            ["Последний опрос", current.polled_at || current.recorded_at || "—"],
+            ["BYNEX HTTP", current.exchange_http_status ?? "ошибка / не получен"],
+            ["Транзакций в ответе", current.transaction_count ?? "—"],
+            ["Передача серверу HTTP", current.server_http_status ?? "не выполнена"],
+            ["Сервер принял", current.server_processed === true ? "да" : current.server_processed === false ? "нет" : "—"],
+            ["Ордер / этап", current.order_id + " / " + (Number(leg.leg_index) + 1)],
+            ["Запрошено", current.requested_amount || leg.requested_amount || "—"],
+            ["Исполнено до опроса", current.filled_amount_before || "0"],
+            ["Остаток до опроса", current.remaining_amount_before || "—"],
+            ["Ошибка", current.error || "нет"]
+        ];
+        rows.forEach(([label, value]) => details.append(historyDetailLine(label, String(value))));
+        if (Array.isArray(current.transactions) && current.transactions.length) {
+            const tx = document.createElement("pre");
+            tx.textContent = current.transactions.map(item =>
+                [item.id, item.amount, "×", item.price, "fee", item.fee, item.fee_currency || "валюта не указана"].join(" ")
+            ).join("\\n");
+            details.append(tx);
+        }
+        const changes = (execution.events || []).filter(item =>
+            item.event_type === "transaction_poll_diagnostic_changed" &&
+            Number(item.leg_index) === Number(leg.leg_index)
+        ).slice(-20);
+        if (changes.length) {
+            const history = document.createElement("div");
+            history.textContent = "Изменения диагностики: " + changes.length;
+            details.append(history);
+            changes.forEach(item => details.append(historyDetailLine(
+                item.created_at || "—",
+                [item.details?.bridge_state || "—",
+                 "BYNEX HTTP " + (item.details?.exchange_http_status ?? "—"),
+                 "транзакций " + (item.details?.transaction_count ?? "—"),
+                 item.details?.error || ""].filter(Boolean).join(" · ")
+            )));
+        }
+        container.append(details);
+    }
+
     const cancelButton = document.createElement("button");
     cancelButton.type = "button";
     cancelButton.className = "history-secondary";
