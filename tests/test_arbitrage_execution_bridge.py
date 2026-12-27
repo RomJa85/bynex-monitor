@@ -1732,10 +1732,10 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.assertIn("USDT-BYN: 3.04", message)
         self.assertIn("Отменённые ордера для освобождения баланса:", message)
         self.assertIn("№1001 — USDT-BYN — 20.00 USDT", message)
-        self.assertIn("Результат: 1.2 USDT", message)
-        self.assertIn("Итоговый баланс стартовой валюты: 101.2 USDT", message)
+        self.assertIn("Результат: 1.20 USDT", message)
+        self.assertIn("Итоговый баланс стартовой валюты: 101.20 USDT", message)
         self.assertIn("Объём расчёта P/L: только завершённая часть", message)
-        self.assertIn("0.1 BYN", message)
+        self.assertIn("0.10 BYN", message)
 
     def test_failed_final_notification_does_not_report_profit(self):
         payload = {
