@@ -872,7 +872,7 @@ class ArbitrageExecutionStore:
                     total_with_fee = Decimal(str(transaction["total_with_fee"]))
                 except (InvalidOperation, TypeError, ValueError):
                     raise ValueError(
-                        "BYNEX не предоставил достаточные суммы для определения валюты комиссии"
+                        "BYNEX не предоставил достаточные суммы, чтобы определить валюту комиссии"
                     ) from None
                 quote_gross = amount * price
                 if (
