@@ -196,7 +196,7 @@ async function executeBridgeCommandOnce(command) {
             await sendCommandSocketMessage("ack", {
                 command_id: command.command_id,
                 status: "rejected",
-                reason: validationError,
+                reason: validationError + " [stage: validate_command]",
                 diagnostic_stage: "validate_command"
             });
         }
@@ -205,7 +205,9 @@ async function executeBridgeCommandOnce(command) {
 
     if (!command.expires_at || Date.parse(command.expires_at) <= Date.now()) {
         await sendCommandSocketMessage("ack", {
-            command_id: command.command_id, status: "rejected", reason: "expired"
+            command_id: command.command_id, status: "rejected",
+            reason: "expired [stage: validate_expiration]",
+            diagnostic_stage: "validate_expiration"
         });
         return;
     }
@@ -290,7 +292,15 @@ async function executeBridgeCommandOnce(command) {
                 completed_at: new Date().toISOString(),
                 error: response?.error || "bridge_command_failed",
                 diagnostic_stage: response?.diagnostic_stage || "wallet_command_rejected",
-                worker_stage: workerStage
+                worker_stage: workerStage,
+                result: {
+                    outcome: "rejected",
+                    reason: response?.error || "bridge_command_failed",
+                    diagnostics: {
+                        diagnostic_stage: response?.diagnostic_stage || "wallet_command_rejected",
+                        worker_stage: workerStage
+                    }
+                }
             };
         } else {
             result = {
@@ -315,7 +325,15 @@ async function executeBridgeCommandOnce(command) {
             error: errorIsUncertain ? "execution_outcome_unknown" : errorText,
             diagnostic_stage: workerStage,
             worker_stage: workerStage,
-            details: errorIsUncertain ? errorText : undefined
+            result: {
+                outcome: errorIsUncertain ? "uncertain" : "rejected",
+                reason: errorIsUncertain ? "execution_outcome_unknown" : errorText,
+                diagnostics: {
+                    diagnostic_stage: workerStage,
+                    worker_stage: workerStage,
+                    details: errorText
+                }
+            }
         };
     }
 
