@@ -75,7 +75,7 @@ test("order side uses green buy and red sell symbols without text labels", () =>
 test("partially filled open order has a short status label", () => {
     assert.equal(
         context.orderStatusLabel({ state:"partially_filled_open" }, false),
-        "Частично"
+        "Частично открыт"
     );
 });
 
