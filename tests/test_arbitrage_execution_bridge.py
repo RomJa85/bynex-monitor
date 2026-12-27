@@ -36,6 +36,69 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_manual_execution_accepts_positive_route_without_auto_thresholds(self):
+        store = ArbitrageExecutionStore(
+            os.path.join(self.temp.name, "manual-execution.db")
+        )
+        legs = []
+        route_pairs = [
+            ("USDT-BYN", "SELL", "USDT", "BYN"),
+            ("BYN-USD", "SELL", "BYN", "USD"),
+            ("USD-USDT", "SELL", "USD", "USDT"),
+        ]
+        for index, (pair, side, input_currency, output_currency) in enumerate(route_pairs):
+            legs.append({
+                "leg_index": index,
+                "pair": pair,
+                "side": side,
+                "input_currency": input_currency,
+                "output_currency": output_currency,
+                "requested_amount": "10",
+                "requested_price": "1.0",
+                "input_amount": "10",
+                "amount_currency": input_currency,
+                "expected_output": "10",
+                "expected_gross_output": "10",
+                "forecast_step": {},
+            })
+        plan = {"start_currency": "USDT", "start_amount": "10", "legs": legs}
+        config = {
+            "arbitrage": {
+                "auto_execution_enabled": False,
+                "min_margin": 99,
+                "min_profit_by_currency": {"USDT": 1000},
+                "threshold_logic": "and",
+            }
+        }
+        route = {"currency": "USDT", "amount": 10, "profit": 0.01, "steps": []}
+        with patch.object(server, "arbitrage_execution_store", store), \
+             patch.object(server, "config", config), \
+             patch.object(server, "build_arbitrage_execution_plan", return_value=plan):
+            created = server.persist_arbitrage_execution_plan(
+                route, config, execution_mode="manual"
+            )
+        saved = store.get_execution(created["execution_id"])
+        self.assertEqual(saved["state"], "preparing_balance")
+        self.assertEqual(saved["config_snapshot"]["execution_mode"], "manual")
+        self.assertEqual(len(saved["legs"]), 3)
+
+    def test_manual_execution_rejects_zero_or_negative_profit(self):
+        config = {"arbitrage": {"auto_execution_enabled": False}}
+        with patch.object(server, "config", config):
+            for profit in (0, -0.01, float("nan")):
+                with self.subTest(profit=profit):
+                    with self.assertRaisesRegex(ValueError, "прибылью больше нуля"):
+                        server.persist_arbitrage_execution_plan(
+                            {"currency": "USDT", "amount": 10, "profit": profit},
+                            config,
+                            execution_mode="manual",
+                        )
+
+    def test_arbitrage_notification_amounts_use_currency_precision(self):
+        self.assertEqual(server.format_arbitrage_currency_amount("1.995012207", "USDT"), "2.00")
+        self.assertEqual(server.format_arbitrage_currency_amount("1.23456", "SOL"), "1.235")
+        self.assertEqual(server.format_arbitrage_currency_amount("0.123456789123", "BTC"), "0.1234567891")
+
     def test_force_cancel_finalizes_only_unplaced_chain_without_bridge_calls(self):
         clean_store = ArbitrageExecutionStore(
             os.path.join(self.temp.name, "force-cancel.db")
