@@ -1549,6 +1549,22 @@ class ArbitrageLiveTestModeTests(unittest.TestCase):
         route["amount"] = 2.01
         self.assertFalse(server.live_test_route_is_exact(route))
 
+    def test_two_usdt_ltc_live_test_is_rejected_before_placement(self):
+        route = {
+            "currency": "USDT", "amount": 2.0, "end_currency": "USDT",
+            "steps": [
+                {"edge": {"pair": "USDT-USD", "side": "sell", "from": "USDT", "to": "USD"},
+                 "levels_used": [{"price": 0.99}], "in": 2.0, "out": 1.98},
+                {"edge": {"pair": "LTC-USD", "side": "buy", "from": "USD", "to": "LTC"},
+                 "levels_used": [{"price": 100}], "in": 1.98, "out": 0.0197},
+                {"edge": {"pair": "LTC-USDT", "side": "sell", "from": "LTC", "to": "USDT"},
+                 "levels_used": [{"price": 99}], "in": 0.0197, "out": 1.95},
+            ],
+        }
+
+        with self.assertRaisesRegex(ValueError, "Минимальный размер ордера для LTC-USD: 0.1 LTC"):
+            server.build_arbitrage_execution_plan(route)
+
     def test_live_test_route_calculation_keeps_negative_margin(self):
         books = [
             {"pair": "USDT-USD", "book": {"bids": [{"price": 0.99, "volume": 100}], "asks": [{"price": 1.00, "volume": 100}]}},
