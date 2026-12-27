@@ -237,7 +237,18 @@ async function executeBridgeCommandOnce(command) {
             command_id: command.command_id,
             status: "failed",
             completed_at: new Date().toISOString(),
-            error: "execution_outcome_unknown"
+            error: "execution_outcome_unknown",
+            diagnostic_stage: "service_worker_restart_recovery",
+            worker_stage: "service_worker_restart_recovery",
+            result: {
+                outcome: "uncertain",
+                reason: "execution_outcome_unknown",
+                diagnostics: {
+                    diagnostic_stage: "service_worker_restart_recovery",
+                    worker_stage: "service_worker_restart_recovery",
+                    details: "Durable in-flight marker exists; command was not repeated."
+                }
+            }
         };
         await cacheCommandResult(command.command_id, uncertainResult);
         await sendCommandSocketMessage("result", uncertainResult);
