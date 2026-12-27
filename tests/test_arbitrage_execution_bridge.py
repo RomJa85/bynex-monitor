@@ -1163,6 +1163,38 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         )
         facts = store.get_execution(execution["execution_id"])["legs"][0]["facts"]
         self.assertEqual(facts["balance_cancel_order_id"], "1001")
+        self.assertEqual(facts["balance_cancel_order"], {
+            "order_id": "1001",
+            "pair": "USDT-BYN",
+            "side": "SELL",
+            "remaining_amount": "20",
+        })
+
+    def test_balance_preparation_persists_cancelled_order_after_bridge_confirmation(self):
+        store, execution = self.make_preparing_execution()
+        store.set_leg_state(
+            execution["execution_id"], 0, "pending",
+            facts={
+                "balance_cancel_order_id": "1001",
+                "balance_cancel_order": {
+                    "order_id": "1001", "pair": "USDT-BYN",
+                    "side": "SELL", "remaining_amount": "20",
+                },
+            },
+        )
+        bridge_store = Mock()
+        bridge_store.get_order_close_operation.return_value = {"state": "confirmed"}
+        with patch.object(server, "arbitrage_execution_store", store), \
+             patch.object(server, "bridge_command_store", bridge_store):
+            result = server.advance_arbitrage_balance_preparation()
+
+        self.assertEqual(result["reason"], "balance_cancel_confirmed")
+        facts = store.get_execution(execution["execution_id"])["legs"][0]["facts"]
+        self.assertEqual(len(facts["balance_cancelled_orders"]), 1)
+        self.assertEqual(facts["balance_cancelled_orders"][0]["order_id"], "1001")
+        self.assertEqual(facts["balance_cancelled_orders"][0]["pair"], "USDT-BYN")
+        self.assertEqual(facts["balance_cancelled_orders"][0]["remaining_amount"], "20")
+        self.assertEqual(facts["balance_cancel_order_id"], "")
 
     def test_arbitrage_balance_request_uses_durable_request_id(self):
         bridge_store = Mock()
@@ -1387,7 +1419,13 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
                 "pair": "USDT-BYN",
                 "side": "SELL",
                 "requested_price": "3.04",
-                "facts": {"forecast_limit_price": "3.04"},
+                "facts": {
+                    "forecast_limit_price": "3.04",
+                    "balance_cancelled_orders": [{
+                        "order_id": "1001", "pair": "USDT-BYN",
+                        "side": "SELL", "remaining_amount": "20",
+                    }],
+                },
             }],
             "actual_result": {
                 "spent_start_amount": "100",
@@ -1404,6 +1442,8 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         message = server.format_arbitrage_execution_notification(payload)
 
         self.assertIn("USDT-BYN: 3.04", message)
+        self.assertIn("Отменённые ордера для освобождения баланса:", message)
+        self.assertIn("№1001 — USDT-BYN — 20 USDT", message)
         self.assertIn("Результат: 1.2 USDT", message)
         self.assertIn("Итоговый баланс стартовой валюты: 101.2 USDT", message)
         self.assertIn("Объём расчёта P/L: только завершённая часть", message)
