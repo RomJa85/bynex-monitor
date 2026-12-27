@@ -662,7 +662,8 @@ const ALLOWED_API_PATHS = new Set([
     "/api/orders/snapshot",
     "/api/orders/transactions",
     "/api/orders/history",
-    "/api/arbitrage/active-order"
+    "/api/arbitrage/active-order",
+    "/api/arbitrage/poll-diagnostics"
 ]);
 
 async function proxyLocalApi(path, body) {
