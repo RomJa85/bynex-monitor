@@ -1633,6 +1633,27 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.assertEqual(execution["stop_reason"], "user_cancelled")
         self.assertIsNone(execution["actual_result"]["profit"])
 
+    def test_service_worker_pre_dispatch_placement_rejection_is_definitive(self):
+        with patch.object(server, "arbitrage_execution_store", self.store):
+            server.reconcile_arbitrage_placement_result(
+                self.request_id, "failed",
+                error="invalid_orders_place_source [stage: validate_command]",
+            )
+        execution = self.store.get_execution(self.execution_id)
+        self.assertEqual(execution["state"], "paused")
+        self.assertEqual(
+            execution["legs"][0]["facts"]["placement_outcome"],
+            "rejected",
+        )
+        self.assertEqual(
+            execution["legs"][0]["facts"]["placement_error"],
+            "invalid_orders_place_source [stage: validate_command]",
+        )
+        self.assertEqual(
+            execution["legs"][0]["facts"]["placement_diagnostics"]["worker_stage"],
+            "validate_command",
+        )
+
     def test_rejected_bridge_result_pauses_execution_with_diagnostic_stage(self):
         with patch.object(server, "arbitrage_execution_store", self.store):
             server.reconcile_arbitrage_placement_result(
