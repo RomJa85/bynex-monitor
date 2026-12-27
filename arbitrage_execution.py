@@ -613,6 +613,54 @@ class ArbitrageExecutionStore:
             connection.commit()
         return self.get_leg(execution_id, int(leg_index))
 
+    def record_poll_diagnostics(self, execution_id, leg_index, order_id, diagnostics):
+        """Persist the latest Bridge poll and emit an event only when its outcome changes."""
+        if not isinstance(diagnostics, dict):
+            raise ValueError("Диагностика опроса должна быть объектом")
+        safe = dict(diagnostics)
+        safe["order_id"] = str(order_id)
+        safe["recorded_at"] = utc_now()
+        # Keep the persisted payload bounded and free of credentials/raw responses.
+        safe.pop("token", None)
+        safe.pop("authorization", None)
+        transactions = safe.get("transactions")
+        if isinstance(transactions, list):
+            safe["transactions"] = transactions[:50]
+        with closing(self._connect()) as connection:
+            row = connection.execute("""
+                SELECT state, order_id, facts_json, requested_amount
+                FROM arbitrage_execution_legs
+                WHERE execution_id = ? AND leg_index = ?
+            """, (execution_id, int(leg_index))).fetchone()
+            if row is None:
+                raise ValueError("Этап не найден")
+            if str(row["order_id"] or "") != str(order_id):
+                raise ValueError("Диагностика относится к другому ордеру")
+            facts = _decode(row["facts_json"], {})
+            previous = facts.get("arbitrage_poll_diagnostics") or {}
+            signature_fields = (
+                "bridge_state", "exchange_http_status", "server_http_status",
+                "transaction_count", "filled_amount", "remaining_amount",
+                "error", "reason",
+            )
+            signature = {key: safe.get(key) for key in signature_fields}
+            previous_signature = previous.get("event_signature")
+            safe["event_signature"] = signature
+            facts["arbitrage_poll_diagnostics"] = safe
+            connection.execute("""
+                UPDATE arbitrage_execution_legs
+                SET facts_json = ?, last_checked_at = ?
+                WHERE execution_id = ? AND leg_index = ?
+            """, (_json(facts), safe["recorded_at"], execution_id, int(leg_index)))
+            if signature != previous_signature:
+                self._event(
+                    connection, execution_id, "transaction_poll_diagnostic_changed",
+                    old_state=row["state"], new_state=row["state"],
+                    leg_index=int(leg_index), details=safe,
+                )
+            connection.commit()
+        return self.get_leg(execution_id, int(leg_index))
+
     def get_leg_fill_progress(self, execution_id, leg_index):
         """Return durable fill totals and the timestamp of the newest actual fill."""
         with closing(self._connect()) as connection:
