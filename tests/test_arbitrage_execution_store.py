@@ -414,6 +414,46 @@ class ArbitrageExecutionStoreTests(unittest.TestCase):
         self.assertEqual(len(second["transactions"]), 1)
         self.assertEqual(second["transactions"][0]["fee_currency"], "BYN")
 
+    def test_poll_diagnostics_persist_latest_and_only_emit_changed_events(self):
+        self.store.record_placement_intent(
+            self.execution_id, 0, "request-id-1234567890", "100", "3.00"
+        )
+        self.store.attach_placement_result(
+            self.execution_id, 0, "command-1", "5852669117"
+        )
+        diagnostic = {
+            "polled_at": "2026-12-27T10:00:00+00:00",
+            "bridge_state": "order_open",
+            "exchange_http_status": 200,
+            "server_http_status": 200,
+            "transaction_count": 0,
+        }
+        self.store.record_poll_diagnostics(
+            self.execution_id, 0, "5852669117", diagnostic
+        )
+        first_events = [
+            event for event in self.store.get_execution(self.execution_id)["events"]
+            if event["event_type"] == "transaction_poll_diagnostic_changed"
+        ]
+        self.assertEqual(len(first_events), 1)
+        self.store.record_poll_diagnostics(
+            self.execution_id, 0, "5852669117", diagnostic
+        )
+        second_events = [
+            event for event in self.store.get_execution(self.execution_id)["events"]
+            if event["event_type"] == "transaction_poll_diagnostic_changed"
+        ]
+        self.assertEqual(len(second_events), 1)
+        latest = self.store.get_leg(self.execution_id, 0)["facts"]["arbitrage_poll_diagnostics"]
+        self.assertEqual(latest["exchange_http_status"], 200)
+        self.assertEqual(latest["requested_amount"], "100")
+        self.assertEqual(latest["filled_amount"], "0")
+        self.assertEqual(latest["remaining_amount"], "100")
+        with self.assertRaisesRegex(ValueError, "другому ордеру"):
+            self.store.record_poll_diagnostics(
+                self.execution_id, 0, "wrong-order", diagnostic
+            )
+
     def test_history_keeps_status_and_actual_result_separate(self):
         result = {
             "spent_start_amount": "100",
