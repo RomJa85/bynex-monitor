@@ -35,12 +35,11 @@
     function setCommandStage(command, stage) {
         const commandId = String(command?.command_id || "unknown");
         commandStages.set(commandId, stage);
-        if (command?.command_type === "orders.place") {
-            bridgeLogger.info("Размещение ордера: этап", {
-                command_id: commandId,
-                stage
-            });
-        }
+        bridgeLogger.info("Команда Bridge: этап", {
+            command_type: command?.command_type || "unknown",
+            command_id: commandId,
+            stage
+        });
         while (commandStages.size > MAX_COMMAND_RESULTS) {
             commandStages.delete(commandStages.keys().next().value);
         }
@@ -1114,6 +1113,7 @@
     async function executeBridgeCommandOnce(command) {
         const startedAt = new Date().toISOString();
         const started = performance.now();
+        setCommandStage(command, "Проверка диагностического ping");
         if (command?.command_type === "diagnostics.ping" &&
             (!command.params || Object.keys(command.params).length === 0)) {
             return {
@@ -1422,6 +1422,7 @@
             };
         }
 
+        setCommandStage(command, "Проверка параметров отмены ордера");
         if (command?.command_type !== "orders.cancel" ||
             command.params?.exchange_name !== "Bynex" ||
             typeof command.params?.order_id !== "string" ||
@@ -1430,6 +1431,7 @@
             return { ok: false, error: "command_not_allowed" };
         }
         if (command.expires_at && Date.parse(command.expires_at) <= Date.now()) {
+            setCommandStage(command, "Команда отмены отклонена: срок действия истёк");
             return { ok: false, error: "command_expired" };
         }
         const activeInstance = instance;
@@ -1437,6 +1439,7 @@
             return { ok: false, error: "bridge_not_running" };
         }
 
+        setCommandStage(command, "Проверка авторизации BYNEX для отмены");
         let authData;
         try {
             authData = JSON.parse(localStorage.getItem("bynex_token") || "null");
@@ -1450,6 +1453,7 @@
         let deleteStatus = null;
         let deleteError = null;
         try {
+            setCommandStage(command, "DELETE /api/order: отправка запроса отмены");
             const response = await fetch(
                 "https://bynex.io/trading/ru/api/order/" + encodeURIComponent(orderId),
                 {
@@ -1465,19 +1469,23 @@
                 }
             );
             deleteStatus = response.status;
+            setCommandStage(command, "DELETE /api/order: получен HTTP " + deleteStatus);
         } catch (error) {
             deleteError = String(error?.message || error).slice(0, 300);
+            setCommandStage(command, "DELETE /api/order: ошибка транспорта; результат требует сверки");
         }
 
         let fastVerificationCompleted = false;
         let fastVerificationError = null;
         if (!deleteError && deleteStatus === 202) {
             try {
+                setCommandStage(command, "Проверка отсутствия ордера в свежем списке BYNEX");
                 fastVerificationCompleted = await verifyOrderCloseByTransactions(
                     orderId, token, activeInstance
                 );
             } catch (error) {
                 fastVerificationError = String(error?.message || error).slice(0, 300);
+                setCommandStage(command, "Проверка отмены отложена: " + fastVerificationError);
             }
         }
 
@@ -1486,6 +1494,14 @@
         // Full history synchronization remains on its independent background cycle.
         const historySyncCompleted = false;
         const historySyncError = null;
+        setCommandStage(
+            command,
+            deleteError
+                ? "Запрос отмены не получил подтверждённый ответ; требуется сверка"
+                : fastVerificationCompleted
+                    ? "Отмена подтверждена проверкой BYNEX"
+                    : "Запрос отмены отправлен; ожидается подтверждение"
+        );
 
         return {
             ok: true,
