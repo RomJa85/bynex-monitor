@@ -14,7 +14,7 @@ test("index.html inline JavaScript parses", () => {
 });
 
 const helperStart = script.indexOf("function orderFormat(value)");
-const helperEnd = script.indexOf("function orderStatusClass", helperStart);
+const helperEnd = script.indexOf("function updateOrdersPairOptions", helperStart);
 assert.ok(helperStart >= 0 && helperEnd > helperStart, "order formatting and queue helpers must exist");
 
 const helpers = script.slice(helperStart, helperEnd);
