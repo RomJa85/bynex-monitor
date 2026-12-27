@@ -34,6 +34,34 @@ class ArbitrageExecutionStoreTests(unittest.TestCase):
                 "BYN", "50", {"steps": []}, {"profit": "1"}, {"auto_enabled": True}
             )
 
+    def test_execution_history_is_sorted_by_chain_creation_not_completion(self):
+        ordered = ArbitrageExecutionStore(
+            os.path.join(self.temp.name, "history-order.db")
+        )
+        older = ordered.create_execution(
+            "USDT", "10", {"steps": []}, {"profit": "0"}, {}
+        )
+        ordered.finalize_execution(
+            older["execution_id"], False, {"profit": None}, "stopped"
+        )
+        newer = ordered.create_execution(
+            "BYN", "20", {"steps": []}, {"profit": "0"}, {}
+        )
+        ordered.finalize_execution(
+            newer["execution_id"], False, {"profit": None}, "stopped"
+        )
+        with sqlite3.connect(ordered.database_path) as connection:
+            connection.execute(
+                "UPDATE arbitrage_executions SET created_at = ?, updated_at = ? WHERE execution_id = ?",
+                ("2026-12-27T10:00:00+00:00", "2026-12-27T10:01:00+00:00", older["execution_id"]),
+            )
+            connection.execute(
+                "UPDATE arbitrage_executions SET created_at = ?, updated_at = ? WHERE execution_id = ?",
+                ("2026-12-27T09:00:00+00:00", "2026-12-27T11:00:00+00:00", newer["execution_id"]),
+            )
+        history = ordered.list_history()
+        self.assertEqual(history[0]["execution_id"], older["execution_id"])
+
     def test_force_cancel_keeps_history_and_releases_active_slot(self):
         finalized = self.store.force_cancel_execution(self.execution_id)
         self.assertEqual(finalized["state"], "cancelled")
