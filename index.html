@@ -4292,16 +4292,18 @@ function renderArbitrageExecutionDetail(item) {
             facts.forecast_step.price ? facts.forecast_step.price : "—";
         const forecastLimitPrice = facts.forecast_limit_price || forecastAveragePrice;
         const placedPrice = leg.requested_price || "—";
+        const amountCurrency = facts.amount_currency || leg.input_currency;
+        const baseCurrency = String(leg.pair || "").split("-")[0];
         const priceDeviation = averagePrice !== null && Number(forecastAveragePrice) > 0
             ? ((averagePrice / Number(forecastAveragePrice)) - 1) * 100
             : null;
         section.append(
             historyDetailLine("BYNEX order ID", leg.order_id || "—"),
-            historyDetailLine("Расчётная средняя цена", forecastAveragePrice),
-            historyDetailLine("Расчётная лимитная цена", forecastLimitPrice),
-            historyDetailLine("Лимитная цена размещения", placedPrice),
-            historyDetailLine("Запрошено / исполнено", historyAmount(leg.requested_amount, leg.input_currency) + " " + leg.input_currency +
-                " / " + historyAmount(filledAmount, String(leg.pair || "").split("-")[0]) + " " + String(leg.pair || "").split("-")[0]),
+            historyDetailLine("Расчётная средняя цена", orderFormat(forecastAveragePrice)),
+            historyDetailLine("Расчётная лимитная цена", orderFormat(forecastLimitPrice)),
+            historyDetailLine("Лимитная цена размещения", orderFormat(placedPrice)),
+            historyDetailLine("Запрошено / исполнено", historyAmount(leg.requested_amount, amountCurrency) + " " + amountCurrency +
+                " / " + historyAmount(filledAmount, baseCurrency) + " " + baseCurrency),
             historyDetailLine("Средняя фактическая цена", averagePrice === null ? "—" : orderFormat(averagePrice)),
             historyDetailLine("Отклонение от расчётной средней цены", priceDeviation === null ? "—" : priceDeviation.toFixed(4) + "%"),
             historyDetailLine("Фактически потрачено", facts.actual_input_spent == null ? "—" : historyAmount(facts.actual_input_spent, leg.input_currency) + " " + leg.input_currency),
