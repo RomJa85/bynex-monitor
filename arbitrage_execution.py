@@ -946,8 +946,8 @@ class ArbitrageExecutionStore:
             if row["state"] in TERMINAL_STATES:
                 raise ValueError("Цепочка уже завершена")
             legs = connection.execute("""
-                SELECT leg_index, state, request_id, order_id,
-                       executed_base_amount, received_amount
+                SELECT leg_index, state, request_id, command_id, order_id,
+                       placed_at, executed_base_amount, received_amount
                 FROM arbitrage_execution_legs
                 WHERE execution_id = ? ORDER BY leg_index
             """, (execution_id,)).fetchall()
@@ -957,7 +957,9 @@ class ArbitrageExecutionStore:
                 if (
                     leg["state"] != "pending"
                     or leg["request_id"] is not None
+                    or leg["command_id"] is not None
                     or leg["order_id"] is not None
+                    or leg["placed_at"] is not None
                     or Decimal(str(leg["executed_base_amount"] or "0")) != 0
                     or Decimal(str(leg["received_amount"] or "0")) != 0
                 ):
