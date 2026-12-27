@@ -916,11 +916,24 @@ def get_active_arbitrage_order_polling_state():
         cancel_operation = bridge_command_store.get_order_close_operation(
             "Bynex", order_id
         )
+    fill_progress = arbitrage_execution_store.get_leg_fill_progress(
+        execution.get("execution_id"), leg_index
+    )
     return {
         "active": True,
         "execution_id": execution.get("execution_id"),
         "leg_index": leg_index,
         "order_id": order_id,
+        "pair": leg.get("pair"),
+        "side": leg.get("side"),
+        "requested_amount": fill_progress.get("requested_amount"),
+        "filled_amount": fill_progress.get("filled_amount"),
+        "remaining_amount": fill_progress.get("remaining_amount"),
+        "fill_percent": (
+            str((Decimal(fill_progress["filled_amount"]) /
+                 Decimal(fill_progress["requested_amount"]) * Decimal("100")).quantize(Decimal("0.01")))
+            if Decimal(fill_progress["requested_amount"]) > 0 else "0"
+        ),
         "leg_state": leg.get("state"),
         "execution_state": execution.get("state"),
         "poll_interval_ms": poll_interval_ms,
