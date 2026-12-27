@@ -37,7 +37,7 @@ jobs:
 
       - name: Run JS queue tests
         if: always()
-        run: node --test tests/js/wallet-bridge-queue.test.mjs tests/js/classic-journal.test.mjs tests/js/service-worker-proxy.test.mjs tests/js/order-table.test.mjs
+        run: node --test tests/js/wallet-bridge-queue.test.mjs tests/js/classic-journal.test.mjs tests/js/service-worker-proxy.test.mjs tests/js/order-table.test.mjs tests/js/transaction-amount.test.mjs
 
       - name: Verify classic content script build
         if: always()
