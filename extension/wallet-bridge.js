@@ -784,7 +784,9 @@
         if (options.diagnostics) {
             options.diagnostics.server_processed = uploadResult?.processed === true;
             options.diagnostics.accepted_transactions =
-                uploadResult?.order?.transaction_count ?? normalized.length;
+                uploadResult?.order?.arbitrage_transactions_inserted ?? 0;
+            options.diagnostics.received_transactions =
+                uploadResult?.order?.arbitrage_transactions_received ?? normalized.length;
         }
         if (!uploadResult || uploadResult.ok !== true || uploadResult.processed !== true) {
             throw new Error(
