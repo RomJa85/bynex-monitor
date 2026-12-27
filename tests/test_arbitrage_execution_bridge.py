@@ -37,12 +37,23 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.temp.cleanup()
 
     def test_force_cancel_finalizes_only_unplaced_chain_without_bridge_calls(self):
+        clean_store = ArbitrageExecutionStore(
+            os.path.join(self.temp.name, "force-cancel.db")
+        )
+        clean = clean_store.create_execution(
+            "USDT", "100", {"steps": [{"pair": "USDT-BYN"}]},
+            {"profit": "1.0"}, {"auto_execution_enabled": True},
+        )
+        clean_store.add_leg(
+            clean["execution_id"], 0, "USDT-BYN", "SELL",
+            "USDT", "BYN", "100", "3.00",
+        )
         bridge_store = Mock()
-        with patch.object(server, "arbitrage_execution_store", self.store), \
+        with patch.object(server, "arbitrage_execution_store", clean_store), \
              patch.object(server, "bridge_command_store", bridge_store):
-            result = server.request_arbitrage_chain_force_cancel(self.execution_id)
+            result = server.request_arbitrage_chain_force_cancel(clean["execution_id"])
         self.assertEqual(result["state"], "cancelled")
-        self.assertIsNone(self.store.get_active_execution())
+        self.assertIsNone(clean_store.get_active_execution())
         bridge_store.enqueue_order_cancel.assert_not_called()
         bridge_store.get_order_close_operation.assert_not_called()
 
