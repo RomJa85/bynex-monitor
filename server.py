@@ -5512,7 +5512,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                     currency = str(asset.get("currency", "")).upper()
                     amount = asset.get("amount")
                     if (
-                        currency not in (SUPPORTED_STARTING_CURRENCIES | {"BTC", "LTC", "ETH", "SOL"})
+                        currency not in SUPPORTED_STARTING_CURRENCIES
                         or isinstance(amount, bool)
                         or not isinstance(amount, (int, float))
                         or not math.isfinite(amount) or amount <= 0
