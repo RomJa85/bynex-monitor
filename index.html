@@ -818,7 +818,6 @@ input[type="checkbox"] {
 
 
 /* История автоматических расчётов арбитража */
-.arbitrage-history-heading { display:flex; align-items:center; gap:10px; }
 .current-arbitrage-indicator { display:inline-block; width:10px; height:10px; flex:0 0 10px; border-radius:50%; background:#8792a2; box-shadow:0 0 0 3px rgba(135,146,162,.15); }
 .current-arbitrage-indicator.active { background:#25c58a; box-shadow:0 0 0 3px rgba(37,197,138,.18); }
 .history-toolbar { display:flex; flex-wrap:wrap; align-items:end; gap:10px; margin:14px 0; }
@@ -1168,7 +1167,7 @@ input[type="checkbox"] {
 
     <!-- История автоматических расчётов арбитража -->
     <div class="panel orders-panel" id="arbitrage-history-panel">
-        <div class="arbitrage-history-heading"><h2>История арбитража</h2><span id="currentArbitrageIndicator" class="current-arbitrage-indicator" title="Нет актуальной прибыльной цепочки" aria-label="Нет актуальной прибыльной цепочки"></span></div>
+        <h2>История арбитража</h2><span id="currentArbitrageIndicator" class="current-arbitrage-indicator" title="Нет актуальной прибыльной цепочки" aria-label="Нет актуальной прибыльной цепочки"></span>
         <div id="activeArbitrageExecution" class="history-meta" hidden></div>
         <div class="history-actions">
             <button type="button" id="startArbitrageLiveTest" class="history-secondary">Тестовая цепочка · 2 USDT</button>
@@ -1605,7 +1604,9 @@ function attachCollapsible(panel, key, title, headingSelector = null) {
     const content = document.createElement("div");
     content.className = "collapsible-content";
     const heading = headingSelector ? panel.querySelector(headingSelector) : null;
-    const headerAccessory = key === "bynex-connection" ? panel.querySelector("#bynexConnectionIndicator") : null;
+    const headerAccessory = key === "bynex-connection"
+        ? panel.querySelector("#bynexConnectionIndicator")
+        : key === "arbitrage-history" ? panel.querySelector("#currentArbitrageIndicator") : null;
 
     const header = document.createElement("div");
     header.className = "collapsible-header";
