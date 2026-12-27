@@ -276,7 +276,7 @@ class ArbitrageExecutionStoreTests(unittest.TestCase):
             "id": "tx-missing-fee-currency", "amount": "2", "price": "3.00",
             "fee": "0.1",
         }])
-        with self.assertRaisesRegex(ValueError, "валюта"):
+        with self.assertRaisesRegex(ValueError, "валют"):
             self.store.get_leg_actual_output(self.execution_id, 0)
 
     def test_pending_leg_plan_can_be_repriced_before_placement_intent(self):
