@@ -36,6 +36,24 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_force_cancel_finalizes_only_unplaced_chain_without_bridge_calls(self):
+        bridge_store = Mock()
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "bridge_command_store", bridge_store):
+            result = server.request_arbitrage_chain_force_cancel(self.execution_id)
+        self.assertEqual(result["state"], "cancelled")
+        self.assertIsNone(self.store.get_active_execution())
+        bridge_store.enqueue_order_cancel.assert_not_called()
+        bridge_store.get_order_close_operation.assert_not_called()
+
+    def test_force_cancel_refuses_chain_with_placement_intent(self):
+        bridge_store = Mock()
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "bridge_command_store", bridge_store):
+            with self.assertRaisesRegex(ValueError, "намерение размещения"):
+                server.request_arbitrage_chain_force_cancel(self.execution_id)
+        self.assertIsNotNone(self.store.get_active_execution())
+
     def test_confirmed_bridge_result_attaches_exchange_order_id(self):
         with patch.object(server, "arbitrage_execution_store", self.store):
             server.reconcile_arbitrage_placement_result(
