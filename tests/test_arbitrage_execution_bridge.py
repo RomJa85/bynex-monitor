@@ -1072,7 +1072,7 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
                 "available_quote": "100",
             },
         }
-        with patch.object(server, "arbitrage_execution_store", store), \\
+        with patch.object(server, "arbitrage_execution_store", store), \
              patch.object(server, "bridge_command_store", bridge_store):
             result = server.advance_arbitrage_balance_preparation()
 
