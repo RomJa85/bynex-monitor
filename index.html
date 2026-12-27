@@ -4023,6 +4023,39 @@ function renderActiveArbitrageExecution(execution) {
     });
     container.append(cancelButton);
 
+    const forceCancelButton = document.createElement("button");
+    forceCancelButton.type = "button";
+    forceCancelButton.className = "history-secondary";
+    forceCancelButton.textContent = "Принудительно завершить";
+    forceCancelButton.addEventListener("click", async () => {
+        if (!confirm(
+            "Принудительно завершить цепочку и убрать её из активных? " +
+            "Действие доступно только если ни один торговый ордер не размещён " +
+            "и ни один этап не исполнен. Пользовательские ордера BYNEX не отменяются."
+        )) {
+            return;
+        }
+        forceCancelButton.disabled = true;
+        try {
+            const response = await fetch(API_BASE + "/api/arbitrage/force-cancel", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ execution_id: execution.execution_id }),
+                cache: "no-store",
+            });
+            const result = await response.json();
+            if (!response.ok) {
+                throw new Error(result.error || ("HTTP " + response.status));
+            }
+            await loadArbitrageHistory();
+            await loadArbitrageExecutionDetail(execution.execution_id);
+        } catch (error) {
+            summary.textContent += " · принудительное завершение отклонено: " + error.message;
+            forceCancelButton.disabled = false;
+        }
+    });
+    container.append(forceCancelButton);
+
     if (execution.state === "paused") {
         const resumeButton = document.createElement("button");
         resumeButton.type = "button";
