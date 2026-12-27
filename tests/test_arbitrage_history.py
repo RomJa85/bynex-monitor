@@ -65,8 +65,13 @@ class ArbitrageHistoryTests(unittest.TestCase):
                 })
                 self.assertEqual(page["total"], 2)
                 self.assertEqual(len(page["items"]), 2)
+                self.assertTrue(page["items"][0]["is_current"])
+                self.assertFalse(page["items"][1]["is_current"])
 
                 detail = server.get_arbitrage_history_detail(page["items"][0]["id"])
+                self.assertTrue(detail["is_current"])
+                stale_detail = server.get_arbitrage_history_detail(page["items"][1]["id"])
+                self.assertFalse(stale_detail["is_current"])
                 self.assertEqual(len(detail["route"]["steps"]), 3)
                 self.assertEqual(detail["total_fees"].keys(), {"A", "B", "C"})
 
