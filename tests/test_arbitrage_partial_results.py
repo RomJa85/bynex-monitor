@@ -79,7 +79,7 @@ class PartialArbitrageTests(unittest.TestCase):
         })
         self.assertEqual(
             config["arbitrage"]["starting_assets"],
-            [{"currency": "BTC", "amount": 2.5}],
+            [{"currency": "USDT", "amount": 100.0}],
         )
 
     def test_new_starting_assets_config_supports_multiple_currencies(self):
@@ -90,7 +90,6 @@ class PartialArbitrageTests(unittest.TestCase):
                     {"currency": "USD", "amount": 10},
                     {"currency": "USDT", "amount": 20},
                     {"currency": "BYN", "amount": 30},
-                    {"currency": "BTC", "amount": 0.001},
                 ],
             },
         })
@@ -100,7 +99,6 @@ class PartialArbitrageTests(unittest.TestCase):
                 {"currency": "USD", "amount": 10.0},
                 {"currency": "USDT", "amount": 20.0},
                 {"currency": "BYN", "amount": 30.0},
-                {"currency": "BTC", "amount": 0.001},
             ],
         )
 
