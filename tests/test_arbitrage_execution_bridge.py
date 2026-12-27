@@ -1170,6 +1170,64 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
             "remaining_amount": "20",
         })
 
+    def test_live_test_mode_uses_automatic_balance_release_for_locked_start_currency(self):
+        store = ArbitrageExecutionStore(
+            os.path.join(self.temp.name, "live-test-balance-release.db")
+        )
+        route = self.make_persistable_route()
+        execution = store.create_execution(
+            "USDT", "11", route, route, {"execution_mode": "live_test"}
+        )
+        request_id = "live-test-balance-check-123"
+        store.add_leg(
+            execution["execution_id"], 0, "USDT-BYN", "SELL",
+            "USDT", "BYN", "11", "3.04",
+            facts={
+                "input_amount": "11",
+                "balance_request_id": request_id,
+                "balance_attempt": 0,
+            },
+        )
+        store.set_execution_state(
+            execution["execution_id"], "preparing_balance", current_leg=0
+        )
+        bridge_store = Mock()
+        bridge_store.get.return_value = {
+            "status": "succeeded",
+            "result": {
+                "pair": "USDT-BYN",
+                "available_base": "1",
+                "available_quote": "100",
+            },
+        }
+        bridge_store.get_order_close_operation.return_value = None
+        bridge_store.enqueue_order_cancel.return_value = {
+            "created": True, "operation": {"state": "queued"},
+        }
+        with patch.object(server, "arbitrage_execution_store", store), \
+             patch.object(server, "bridge_command_store", bridge_store), \
+             patch.dict(server.orders_state, {
+                 "initialized": True,
+                 "open": {
+                     "Bynex:1001": {
+                         "id": "1001", "pair": "USDT-BYN",
+                         "side": "Продажа", "order_type": "sellLimitOrder",
+                         "price": "3.07", "rest": "20",
+                     },
+                 },
+             }, clear=False):
+            result = server.advance_arbitrage_balance_preparation()
+
+        self.assertEqual(result["reason"], "balance_order_cancel_queued")
+        self.assertEqual(result["order_id"], "1001")
+        self.assertEqual(
+            store.get_execution(execution["execution_id"])["state"],
+            "preparing_balance",
+        )
+        bridge_store.enqueue_order_cancel.assert_called_once_with(
+            "Bynex", "1001", "arbitrage"
+        )
+
     def test_balance_preparation_persists_cancelled_order_after_bridge_confirmation(self):
         store, execution = self.make_preparing_execution()
         store.set_leg_state(
