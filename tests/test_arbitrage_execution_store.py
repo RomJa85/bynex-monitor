@@ -34,6 +34,26 @@ class ArbitrageExecutionStoreTests(unittest.TestCase):
                 "BYN", "50", {"steps": []}, {"profit": "1"}, {"auto_enabled": True}
             )
 
+    def test_force_cancel_keeps_history_and_releases_active_slot(self):
+        finalized = self.store.force_cancel_execution(self.execution_id)
+        self.assertEqual(finalized["state"], "cancelled")
+        self.assertEqual(finalized["result_status"], "Отменена принудительно")
+        self.assertEqual(finalized["stop_reason"], "force_cancelled_by_user")
+        self.assertTrue(finalized["actual_result"]["force_cancelled"])
+        self.assertIsNone(self.store.get_active_execution())
+        history = self.store.list_history()
+        self.assertEqual(history[0]["execution_id"], self.execution_id)
+        self.assertEqual(history[0]["state"], "cancelled")
+        self.assertIsNone(history[0]["actual_result"]["profit"])
+
+    def test_force_cancel_rejects_any_leg_with_placement_intent(self):
+        self.store.record_placement_intent(
+            self.execution_id, 0, "request-id-force-cancel-1234", "100", "3.00"
+        )
+        with self.assertRaisesRegex(ValueError, "намерение размещения"):
+            self.store.force_cancel_execution(self.execution_id)
+        self.assertIsNotNone(self.store.get_active_execution())
+
     def test_transaction_facts_are_available_in_execution_detail(self):
         self.store.record_placement_intent(
             self.execution_id, 0, "request-id-1234567890", "100", "3.00"
