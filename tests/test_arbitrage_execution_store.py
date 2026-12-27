@@ -213,6 +213,34 @@ class ArbitrageExecutionStoreTests(unittest.TestCase):
             "basis": "pair_quote_and_matching_transaction_totals",
         }])
 
+    def test_missing_fee_currency_for_buy_is_inferred_as_quote_input_currency(self):
+        self.store.add_leg(
+            self.execution_id, 1, "USDT-BYN", "BUY", "BYN", "USDT",
+            "30", "3.00",
+        )
+        self.store.record_placement_intent(
+            self.execution_id, 1, "request-id-buy-fee-inference-123",
+            "30", "3.00",
+        )
+        self.store.attach_placement_result(
+            self.execution_id, 1, "command-buy-fee-inference", "5885079475"
+        )
+        self.store.record_transactions(self.execution_id, 1, [{
+            "id": "tx-buy-fee-inference",
+            "amount": "10",
+            "price": "3.00",
+            "fee": "0.02",
+            "feeCurrency": None,
+            "totalWithoutFee": "30.00",
+            "totalWithFee": "29.98",
+        }])
+
+        actual = self.store.get_leg_actual_output(self.execution_id, 1)
+        self.assertEqual(actual["input_spent"], "30.02")
+        self.assertEqual(actual["gross_output"], "10")
+        self.assertEqual(actual["net_output"], "10")
+        self.assertEqual(actual["fees"], {"BYN": "0.02"})
+
     def test_missing_fee_currency_is_not_inferred_from_inconsistent_totals(self):
         self.store.add_leg(
             self.execution_id, 1, "SOL-USDT", "SELL", "SOL", "USDT",
