@@ -708,6 +708,42 @@ function createCancelCommand(commandId, seq = 1) {
     };
 }
 
+function createArbitrageCancelCommand(commandId, seq = 1) {
+    return {
+        command_id: commandId,
+        command_type: 'orders.cancel',
+        seq,
+        params: {
+            exchange_name: 'Bynex',
+            order_id: '5884520321',
+            source: 'arbitrage',
+        },
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+    };
+}
+
+function createArbitragePlacementCommand(commandId, seq = 1) {
+    return {
+        command_id: commandId,
+        command_type: 'orders.place',
+        seq,
+        params: {
+            request_id: commandId,
+            exchange_name: 'Bynex',
+            pair: 'USDT-USD',
+            side: 'SELL',
+            price: '1.0075',
+            base_amount: '2',
+            amount_currency: 'USDT',
+            taker_fee: '0.0025',
+            min_base_amount: '1',
+            price_decimals: 5,
+            source: 'server_trigger',
+        },
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+    };
+}
+
 function createArbitrageBalanceCommand(commandId, seq = 1) {
     return {
         command_id: commandId,
@@ -729,6 +765,106 @@ async function waitForCondition(predicate, description) {
 
     assert.fail(`Timed out waiting for: ${description}`);
 }
+
+test('service worker accepts and delivers arbitrage order cancellation commands', async () => {
+    const command = createArbitrageCancelCommand('sw-arbitrage-cancel-001');
+    const storageState = {
+        enabled: true,
+        apiUrl: 'http://127.0.0.1:8000/api/wallet-balance',
+    };
+    let deliveredCommand = null;
+    const harness = createServiceWorkerRuntimeHarness({
+        storageState,
+        sendTabMessage: async (_tabId, message) => {
+            deliveredCommand = message.command;
+            return {
+                ok: true,
+                started_at: new Date().toISOString(),
+                duration_ms: 3,
+                diagnostic_stage: 'DELETE /api/order завершён',
+                result: { outcome: 'request_sent', order_id: command.params.order_id },
+            };
+        },
+    });
+    const socket = await harness.start();
+
+    await socket.receive('command', command);
+    await waitForCondition(
+        () => !!storageState.bridgeCommandResults?.[command.command_id],
+        'arbitrage cancel command result'
+    );
+
+    assert.equal(deliveredCommand.params.source, 'arbitrage');
+    const result = storageState.bridgeCommandResults[command.command_id].result;
+    assert.equal(result.status, 'succeeded');
+    assert.equal(result.diagnostic_stage, 'DELETE /api/order завершён');
+    assert.equal(result.result.outcome, 'request_sent');
+    harness.dispose();
+});
+
+test('service worker keeps server_trigger order placement source and returns worker diagnostic stage', async () => {
+    const command = createArbitragePlacementCommand('sw-arbitrage-place-001');
+    const storageState = {
+        enabled: true,
+        apiUrl: 'http://127.0.0.1:8000/api/wallet-balance',
+    };
+    let deliveredCommand = null;
+    const harness = createServiceWorkerRuntimeHarness({
+        storageState,
+        sendTabMessage: async (_tabId, message) => {
+            deliveredCommand = message.command;
+            return {
+                ok: false,
+                error: 'insufficient_quote_balance',
+                diagnostic_stage: 'Проверка суммы, комиссии и доступного остатка',
+            };
+        },
+    });
+    const socket = await harness.start();
+
+    await socket.receive('command', command);
+    await waitForCondition(
+        () => !!storageState.bridgeCommandResults?.[command.command_id],
+        'arbitrage placement failure result'
+    );
+
+    assert.equal(deliveredCommand.params.source, 'server_trigger');
+    const result = storageState.bridgeCommandResults[command.command_id].result;
+    assert.equal(result.status, 'failed');
+    assert.equal(result.error, 'insufficient_quote_balance');
+    assert.equal(result.diagnostic_stage, 'Проверка суммы, комиссии и доступного остатка');
+    assert.equal(result.worker_stage, 'process_wallet_response');
+    harness.dispose();
+});
+
+test('service worker rejects malformed command with an explicit diagnostic ACK', async () => {
+    const command = createArbitrageCancelCommand('sw-invalid-cancel-001');
+    command.params.source = 'unknown';
+    const harness = createServiceWorkerRuntimeHarness({
+        storageState: {
+            enabled: true,
+            apiUrl: 'http://127.0.0.1:8000/api/wallet-balance',
+        },
+    });
+    const socket = await harness.start();
+
+    await socket.receive('command', command);
+    await waitForCondition(
+        () => socket.sent.some(message =>
+            message.type === 'ack' &&
+            message.payload.command_id === command.command_id &&
+            message.payload.status === 'rejected'
+        ),
+        'explicit invalid command rejection'
+    );
+
+    const rejection = socket.sent.find(message =>
+        message.type === 'ack' && message.payload.command_id === command.command_id
+    );
+    assert.equal(rejection.payload.reason, 'invalid_orders_cancel_command');
+    assert.equal(rejection.payload.diagnostic_stage, 'validate_command');
+    harness.dispose();
+});
 
 test('service worker delivers arbitrage balance checks to the wallet tab', async () => {
     const command = createArbitrageBalanceCommand('sw-arbitrage-balance-001');
