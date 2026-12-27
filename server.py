@@ -1633,7 +1633,7 @@ def validate_config(candidate):
             "amount": arb.get("amount", 100),
         }]
     starting_assets = []
-    allowed_currencies = {"USDT", "BTC", "LTC", "ETH", "SOL", "BYN", "USD"}
+    allowed_currencies = SUPPORTED_STARTING_CURRENCIES
     for asset in raw_assets[:20]:
         if not isinstance(asset, dict):
             continue
@@ -2228,7 +2228,7 @@ def live_test_route_is_exact(route):
             return False
     except (InvalidOperation, TypeError, ValueError):
         return False
-    expected = [("USDT-USD", "sell", "USDT", "USD"), ("BTC-USD", "buy", "USD", "BTC"), ("BTC-USDT", "sell", "BTC", "USDT")]
+    expected = [("USDT-USD", "sell", "USDT", "USD"), ("LTC-USD", "buy", "USD", "LTC"), ("LTC-USDT", "sell", "LTC", "USDT")]
     steps = route.get("steps")
     if not isinstance(steps, list) or len(steps) != 3:
         return False
@@ -2265,7 +2265,7 @@ def persist_arbitrage_execution_plan(route, config_snapshot, execution_mode="aut
         if arb.get("auto_execution_enabled", False):
             raise ValueError("Перед тестом выключите обычное автоисполнение")
         if not live_test_route_is_exact(route):
-            raise ValueError("Тест разрешает только цепочку USDT → USD → BTC → USDT на 2 USDT")
+            raise ValueError("Тест разрешает только цепочку USDT → USD → LTC → USDT на 2 USDT")
         live_config_snapshot["execution_mode"] = "live_test"
     else:
         if not arb.get("auto_execution_enabled", False):
@@ -5684,7 +5684,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 if arbitrage_execution_store is None or arbitrage_execution_store.get_active_execution() is not None:
                     raise ValueError("Уже выполняется другая цепочка или хранилище недоступно")
                 books = []
-                for pair in ("USDT-USD", "BTC-USD", "BTC-USDT"):
+                for pair in ("USDT-USD", "LTC-USD", "LTC-USDT"):
                     bids, asks = fetch_full_orderbook(pair)
                     if not bids or not asks:
                         raise ValueError("Нет актуального стакана для " + pair)
@@ -5697,7 +5697,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 created = persist_arbitrage_execution_plan(route, current, execution_mode="live_test")
                 self.send_json(200, {"ok": True, "execution_id": created["execution_id"],
                     "mode": "live_test", "start_currency": "USDT", "start_amount": "2",
-                    "route": ["USDT", "USD", "BTC", "USDT"],
+                    "route": ["USDT", "USD", "LTC", "USDT"],
                     "forecast_profit": route.get("profit"), "forecast_margin": route.get("margin")})
             except ValueError as error:
                 self.send_json(400, {"error": str(error)})
