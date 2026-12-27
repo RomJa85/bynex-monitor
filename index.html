@@ -3050,13 +3050,27 @@ function orderVolumeFormat(value, pair) {
     if (!Number.isFinite(number)) return "—";
     const baseCurrency = String(pair || "").split("-")[0].toUpperCase();
     if (baseCurrency === "BTC") {
-        return number.toLocaleString("ru-RU", { minimumFractionDigits: 8, maximumFractionDigits: 8 });
+        const match = raw.match(/^(-?)(\\d+)(?:\\.(\\d+))?$/);
+        if (match) {
+            const integer = match[2].replace(/\\B(?=(\\d{3})+(?!\\d))/g, "\\u00a0");
+            return match[1] + integer + (match[3] ? "," + match[3] : "");
+        }
+        return raw.replace(".", ",");
     }
     const precision = { ETH: 4, LTC: 3, SOL: 3, USD: 2, USDT: 2, BYN: 2 };
     const digits = precision[baseCurrency];
     return number.toLocaleString("ru-RU", digits == null
         ? { minimumFractionDigits: 0, maximumFractionDigits: 20 }
         : { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+function orderAheadVolumeFormat(value, pair) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return "—";
+    const baseCurrency = String(pair || "").split("-")[0].toUpperCase();
+    if (baseCurrency === "BTC") {
+        return number.toLocaleString("ru-RU", { minimumFractionDigits: 8, maximumFractionDigits: 8 });
+    }
+    return orderVolumeFormat(value, pair);
 }
 function orderDate(value) {
     if (!value) return "—";
@@ -3136,7 +3150,7 @@ async function updateOrderBookMetricsForRows(renderVersion) {
                     return;
                 }
                 bestCell.textContent = orderFormat(metrics.bestPrice);
-                aheadCell.textContent = orderVolumeFormat(metrics.volumeAhead, pair);
+                aheadCell.textContent = orderAheadVolumeFormat(metrics.volumeAhead, pair);
             });
         } catch (error) {
             if (renderVersion !== ordersRenderVersion) return;
