@@ -1,6 +1,7 @@
 import os
 import sqlite3
 import tempfile
+from contextlib import closing
 import unittest
 
 from arbitrage_execution import ArbitrageExecutionStore
@@ -201,7 +202,7 @@ class ArbitrageExecutionStoreTests(unittest.TestCase):
             self.execution_id, 0, "command-empty-poll",
             order_id="5852669250", command_state="completed",
         )
-        with sqlite3.connect(self.store.database_path) as connection:
+        with closing(sqlite3.connect(self.store.database_path)) as connection:
             before = connection.execute(
                 "SELECT COUNT(*) FROM arbitrage_execution_events WHERE execution_id = ?",
                 (self.execution_id,),
@@ -212,7 +213,7 @@ class ArbitrageExecutionStoreTests(unittest.TestCase):
         self.store.record_transactions(self.execution_id, 0, [])
         self.store.record_transaction_poll(self.execution_id, 0)
 
-        with sqlite3.connect(self.store.database_path) as connection:
+        with closing(sqlite3.connect(self.store.database_path)) as connection:
             after = connection.execute(
                 "SELECT COUNT(*) FROM arbitrage_execution_events WHERE execution_id = ?",
                 (self.execution_id,),
