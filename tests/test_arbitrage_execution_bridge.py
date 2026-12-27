@@ -662,6 +662,54 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
             }},
         ]
 
+    def test_paused_fill_reconciliation_recovers_from_persisted_transactions(self):
+        store, execution = self.make_preparing_execution()
+        store.record_placement_intent(
+            execution["execution_id"], 0,
+            "arb-recovery-request-123456",
+            "11", "3.04",
+        )
+        store.attach_placement_result(
+            execution["execution_id"], 0,
+            "arb-recovery-request-123456", "5885079473",
+        )
+        store.record_transactions(execution["execution_id"], 0, [{
+            "id": "tx-recovery-fill",
+            "amount": "11",
+            "price": "3.04",
+            "fee": "0.1",
+            "feeCurrency": None,
+            "totalWithoutFee": "33.44",
+            "totalWithFee": "33.34",
+        }])
+        store.set_execution_state(
+            execution["execution_id"], "paused",
+            reason="actual_fill_reconciliation_failed", current_leg=0,
+        )
+
+        with patch.object(server, "arbitrage_execution_store", store):
+            result = server.advance_arbitrage_after_fill(
+                self.make_remaining_route_books(),
+                {"fee": 0.1, "min_margin": 0.3,
+                 "min_profit_by_currency": {"USDT": 0}, "threshold_logic": "and"},
+            )
+
+        current = store.get_execution(execution["execution_id"])
+        self.assertEqual(result["reason"], "next_leg_prepared")
+        self.assertEqual(current["state"], "preparing_balance")
+        self.assertEqual(current["current_leg"], 1)
+        self.assertEqual(
+            current["legs"][0]["facts"]["actual_net_output"], "33.34"
+        )
+        self.assertEqual(
+            current["legs"][0]["facts"]["actual_fee_currency_inferences"], [{
+                "transaction_id": "tx-recovery-fill",
+                "currency": "BYN",
+                "basis": "pair_quote_and_matching_transaction_totals",
+            }],
+        )
+        self.assertFalse(current["legs"][1]["facts"]["balance_ready"])
+
     def test_full_fill_reprices_remaining_legs_from_actual_output(self):
         store, execution = self.prepare_first_leg_fill()
         with patch.object(server, "arbitrage_execution_store", store):
