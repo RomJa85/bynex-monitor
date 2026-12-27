@@ -3219,7 +3219,15 @@ def advance_arbitrage_after_fill(order_books, arbitrage_settings):
     if arbitrage_execution_store is None:
         return {"advanced": False, "reason": "execution_storage_unavailable"}
     execution = arbitrage_execution_store.get_active_execution()
-    if not execution or execution.get("state") not in ("order_open", "reconciling"):
+    recoverable_reconciliation_pause = bool(
+        execution
+        and execution.get("state") == "paused"
+        and execution.get("stop_reason") == "actual_fill_reconciliation_failed"
+    )
+    if not execution or (
+        execution.get("state") not in ("order_open", "reconciling")
+        and not recoverable_reconciliation_pause
+    ):
         return {"advanced": False, "reason": "no_reconciled_fill_to_advance"}
 
     leg_index = int(execution.get("current_leg", 0))
@@ -3282,6 +3290,7 @@ def advance_arbitrage_after_fill(order_books, arbitrage_settings):
             "actual_net_output": str(net_output),
             "actual_gross_output": flow["gross_output"],
             "actual_fees": flow["fees"],
+            "actual_fee_currency_inferences": flow.get("fee_currency_inferences", []),
             "cost_basis_start_currency": str(cost_basis),
             "actual_flow_reconciled_at": utc_now(),
         },
@@ -3309,6 +3318,7 @@ def advance_arbitrage_after_fill(order_books, arbitrage_settings):
                 "actual_net_output": str(net_output),
                 "actual_gross_output": flow["gross_output"],
                 "actual_fees": flow["fees"],
+                "actual_fee_currency_inferences": flow.get("fee_currency_inferences", []),
                 "cost_basis_start_currency": str(cost_basis),
             })
         actual_legs.append({
@@ -4367,6 +4377,13 @@ def monitor_loop():
                         if inactivity.get("reason") == "order_fully_filled":
                             advance_arbitrage_after_fill(order_books, arb)
                     elif execution_state == "reconciling":
+                        advance_arbitrage_after_fill(order_books, arb)
+                    elif (
+                        execution_state == "paused"
+                        and active_execution.get("stop_reason") == "actual_fill_reconciliation_failed"
+                    ):
+                        # Retry only reconciliation of persisted transactions.
+                        # This path does not poll or place an exchange order.
                         advance_arbitrage_after_fill(order_books, arb)
             except Exception as execution_error:
                 print(
