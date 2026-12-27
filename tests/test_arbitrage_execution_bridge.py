@@ -2,6 +2,7 @@ import json
 import os
 import sqlite3
 import tempfile
+from contextlib import closing
 import unittest
 from decimal import Decimal
 from datetime import datetime, timezone, timedelta
@@ -727,7 +728,7 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         old_time = (
             datetime.now(timezone.utc) - timedelta(seconds=age_seconds)
         ).isoformat()
-        with sqlite3.connect(store.database_path) as connection:
+        with closing(sqlite3.connect(store.database_path)) as connection:
             if partial_amount is None:
                 connection.execute(
                     "UPDATE arbitrage_execution_legs SET placed_at = ? WHERE execution_id = ? AND leg_index = 0",
@@ -738,6 +739,7 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
                     "UPDATE arbitrage_execution_transactions SET received_at = ? WHERE execution_id = ? AND leg_index = 0",
                     (old_time, execution["execution_id"]),
                 )
+            connection.commit()
         current_leg = store.get_leg(execution["execution_id"], 0)
         store.set_leg_state(
             execution["execution_id"], 0, current_leg["state"],
