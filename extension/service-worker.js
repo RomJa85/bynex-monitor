@@ -311,7 +311,13 @@ async function executeBridgeCommandOnce(command) {
                 duration_ms: response.duration_ms || 0,
                 diagnostic_stage: response.diagnostic_stage || null,
                 worker_stage: workerStage,
-                result: response.result || {}
+                result: {
+                    ...(response.result || {}),
+                    diagnostics: {
+                        diagnostic_stage: response.diagnostic_stage || null,
+                        worker_stage: workerStage
+                    }
+                }
             };
         }
     } catch (error) {
