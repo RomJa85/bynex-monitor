@@ -4011,9 +4011,12 @@ function renderActiveArbitrageExecution(execution) {
             ["Сервер принял", current.server_processed === true ? "да" : current.server_processed === false ? "нет" : "—"],
             ["Ордер / этап", current.order_id + " / " + (Number(leg.leg_index) + 1)],
             ["Запрошено", current.requested_amount || leg.requested_amount || "—"],
-            ["Исполнено до опроса", current.filled_amount_before || "0"],
-            ["Остаток до опроса", current.remaining_amount_before || "—"],
-            ["Ошибка", current.error || "нет"]
+            ["Состояние ноги до опроса", current.bridge_state || "—"],
+            ["Состояние ноги после обработки", current.leg_state_after || "—"],
+            ["Исполнено", current.filled_amount || current.filled_amount_before || "0"],
+            ["Остаток", current.remaining_amount || current.remaining_amount_before || "—"],
+            ["Исполнение", (current.fill_percent ?? "—") + "%"],
+            ["Ошибка / причина", current.error || current.reason || "нет"]
         ];
         rows.forEach(([label, value]) => details.append(historyDetailLine(label, String(value))));
         if (Array.isArray(current.transactions) && current.transactions.length) {
