@@ -708,6 +708,12 @@
         }
     }
 
+    function isValidTransactionAmount(amount) {
+        return /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(amount) &&
+            Number.isFinite(Number(amount)) &&
+            Number(amount) > 0;
+    }
+
     async function sendOrderTransactions(orderId, token, endpoint, options = {}) {
         const response = await fetch(
             "https://bynex.io/trading/ru/api/order/transactions/" + encodeURIComponent(orderId),
@@ -732,7 +738,7 @@
                 throw new Error("В транзакции отсутствует сумма исполнения");
             }
             const amount = String(item.amount).trim();
-            if (!/^(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?$/.test(amount) || !Number.isFinite(Number(amount)) || Number(amount) <= 0) {
+            if (!isValidTransactionAmount(amount)) {
                 throw new Error("Некорректная сумма исполнения в транзакции");
             }
             const price = String(item.price ?? "").trim();
