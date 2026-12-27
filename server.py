@@ -4497,7 +4497,14 @@ def reconcile_arbitrage_placement_result(command_id, status, result=None, error=
     )
     arbitrage_execution_store.set_leg_state(
         execution_id, leg_index, "paused",
-        facts={"placement_outcome": outcome or status, "placement_error": str(reason)[:500]},
+        facts={
+            "placement_outcome": outcome or status,
+            "placement_error": str(reason)[:500],
+            "placement_diagnostics": (
+                payload.get("diagnostics")
+                if isinstance(payload.get("diagnostics"), dict) else {}
+            ),
+        },
     )
     arbitrage_execution_store.set_execution_state(
         execution_id, "paused",
@@ -4757,7 +4764,15 @@ class BynexHandler(SimpleHTTPRequestHandler):
                         raise ValueError("Invalid Bridge message payload")
                     command_id = data.get("command_id")
                     if kind == "ack" and isinstance(command_id, str):
-                        bridge_command_store.apply_ack(command_id, data.get("status"), data.get("reason"))
+                        ack_reason = data.get("reason")
+                        diagnostic_stage = data.get("diagnostic_stage")
+                        if diagnostic_stage:
+                            ack_reason = "{} [stage: {}]".format(
+                                ack_reason or "rejected", str(diagnostic_stage)[:120]
+                            )
+                        bridge_command_store.apply_ack(
+                            command_id, data.get("status"), ack_reason
+                        )
                     elif kind == "command_status" and isinstance(command_id, str):
                         bridge_command_store.apply_status(command_id, data.get("status"))
                     elif kind == "result" and isinstance(command_id, str):
