@@ -51,12 +51,49 @@ test("sell queue metrics use best Ask and sum only lower Ask levels", () => {
     });
 });
 
-test("order volumes use currency display precision while BTC retains source decimals", () => {
+test("order volumes use currency display precision and BTC is rounded to eight decimals", () => {
     assert.equal(context.orderVolumeFormat("1.23456", "ETH-USDT"), "1,2346");
     assert.equal(context.orderVolumeFormat("1.23456", "LTC-USDT"), "1,235");
     assert.equal(context.orderVolumeFormat("1.239", "USDT-USD"), "1,24");
     assert.equal(
         context.orderVolumeFormat("0.123456789123456789", "BTC-USDT"),
-        "0,123456789123456789"
+        "0,12345679"
     );
+});
+
+test("order side uses green buy and red sell symbols without text labels", () => {
+    assert.deepEqual(
+        JSON.parse(JSON.stringify(context.orderSideInfo("Покупка"))),
+        { symbol:"▲", label:"Покупка", className:"buy" }
+    );
+    assert.deepEqual(
+        JSON.parse(JSON.stringify(context.orderSideInfo("SELL"))),
+        { symbol:"▼", label:"Продажа", className:"sell" }
+    );
+});
+
+test("partially filled open order has a short status label", () => {
+    assert.equal(
+        context.orderStatusLabel({ state:"partially_filled_open" }, false),
+        "Частично"
+    );
+});
+
+test("order table columns follow the requested order", () => {
+    const table = html.match(/<table class="orders-table">([\\s\\S]*?)<\\/table>/i);
+    assert.ok(table);
+    const labels = ["Цена", "Объём", "Лучшая цена", "Объём впереди"];
+    let previous = -1;
+    for (const label of labels) {
+        const position = table[1].indexOf(label);
+        assert.ok(position > previous, label + " must follow the previous column");
+        previous = position;
+    }
+});
+
+test("calculation and execution history use separate table bodies", () => {
+    assert.match(html, /id="historyTableBody"/);
+    assert.match(html, /id="executionHistoryTableBody"/);
+    assert.ok(html.indexOf('id="historyPageSize"') > html.indexOf('id="historyTableBody"'));
+    assert.match(script, /if \\(Number\\(item\\.profit\\) > 0\\)/);
 });
