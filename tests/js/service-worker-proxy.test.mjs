@@ -16,6 +16,8 @@ const ALLOWED = [
     "/api/orders/snapshot",
     "/api/orders/transactions",
     "/api/orders/history",
+    "/api/arbitrage/active-order",
+    "/api/arbitrage/poll-diagnostics",
 ];
 
 test('service worker allowlists all local API routes', () => {
