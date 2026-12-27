@@ -178,6 +178,65 @@ class ArbitrageExecutionStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "третьей валюте"):
             self.store.get_leg_actual_output(self.execution_id, 0)
 
+    def test_missing_fee_currency_is_inferred_from_pair_and_matching_totals(self):
+        self.store.add_leg(
+            self.execution_id, 1, "SOL-USDT", "SELL", "SOL", "USDT",
+            "0.03259771", "60.32",
+        )
+        self.store.record_placement_intent(
+            self.execution_id, 1, "request-id-sol-fee-inference-123",
+            "0.03259771", "60.32",
+        )
+        self.store.attach_placement_result(
+            self.execution_id, 1, "command-sol-fee-inference", "5885079473"
+        )
+        self.store.record_transactions(self.execution_id, 1, [{
+            "id": "tx-sol-fee-inference",
+            "amount": "0.03259771",
+            "price": "60.32",
+            "fee": "0.004915734668",
+            "feeCurrency": None,
+            "totalWithoutFee": "1.9662938672",
+            "totalWithFee": "1.961378132532",
+        }])
+
+        actual = self.store.get_leg_actual_output(self.execution_id, 1)
+        self.assertEqual(actual["input_currency"], "SOL")
+        self.assertEqual(actual["output_currency"], "USDT")
+        self.assertEqual(actual["input_spent"], "0.03259771")
+        self.assertEqual(actual["gross_output"], "1.9662938672")
+        self.assertEqual(actual["net_output"], "1.961378132532")
+        self.assertEqual(actual["fees"], {"USDT": "0.004915734668"})
+        self.assertEqual(actual["fee_currency_inferences"], [{
+            "transaction_id": "tx-sol-fee-inference",
+            "currency": "USDT",
+            "basis": "pair_quote_and_matching_transaction_totals",
+        }])
+
+    def test_missing_fee_currency_is_not_inferred_from_inconsistent_totals(self):
+        self.store.add_leg(
+            self.execution_id, 1, "SOL-USDT", "SELL", "SOL", "USDT",
+            "0.03259771", "60.32",
+        )
+        self.store.record_placement_intent(
+            self.execution_id, 1, "request-id-sol-bad-totals-123",
+            "0.03259771", "60.32",
+        )
+        self.store.attach_placement_result(
+            self.execution_id, 1, "command-sol-bad-totals", "5885079474"
+        )
+        self.store.record_transactions(self.execution_id, 1, [{
+            "id": "tx-sol-bad-totals",
+            "amount": "0.03259771",
+            "price": "60.32",
+            "fee": "0.004915734668",
+            "feeCurrency": None,
+            "totalWithoutFee": "1.9662938672",
+            "totalWithFee": "1.9614",
+        }])
+        with self.assertRaisesRegex(ValueError, "не подтверждают валюту"):
+            self.store.get_leg_actual_output(self.execution_id, 1)
+
     def test_actual_output_rejects_fee_without_currency(self):
         self.store.record_placement_intent(
             self.execution_id, 0, "request-id-missing-fee-123", "100", "3.00"
