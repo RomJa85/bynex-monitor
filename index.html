@@ -3160,7 +3160,7 @@ function orderStatusClass(order, isClosed) {
 }
 function orderStatusLabel(order, isClosed) {
     if (isClosed) return order.final_status || "Закрыт";
-    return order.state === "partially_filled_open" ? "Частично" : "Открыт";
+    return order.state === "partially_filled_open" ? "Частично открыт" : "Открыт";
 }
 function orderSideInfo(side) {
     const value = String(side || "").toLowerCase();
