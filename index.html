@@ -688,7 +688,7 @@ input[type="checkbox"] {
 .collapsible-header {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-start;
     gap: 12px;
     min-width: 0;
     margin: -2px 0 0;
@@ -699,14 +699,18 @@ input[type="checkbox"] {
     overflow-wrap: anywhere;
     font-size: 22px;
 }
-.collapsible-title { font-size: 22px; font-weight: 700; }
-.collapsible-header .bynex-connection-indicator { margin-left: auto; font-size: 13px; }
 .collapsible-title {
     min-width: 0;
-    font-size: 16px;
+    font-size: 22px;
     font-weight: 700;
     overflow-wrap: anywhere;
 }
+.collapsible-header .bynex-connection-indicator { font-size: 13px; }
+.collapsible-header .bynex-connection-dot { margin: 0; }
+.collapsible-header .collapsible-toggle { margin-left: auto; }
+.collapsible-header .bynex-connection-dot.connected { background: #25c58a; box-shadow: 0 0 0 3px rgba(37,197,138,.16); }
+.collapsible-header .bynex-connection-dot.warning { background: #e5ad45; box-shadow: 0 0 0 3px rgba(229,173,69,.16); }
+.collapsible-header .bynex-connection-dot.offline { background: #e05c62; box-shadow: 0 0 0 3px rgba(224,92,98,.16); }
 .collapsible-toggle {
     flex: 0 0 auto;
     display: inline-flex;
@@ -1002,9 +1006,9 @@ input[type="checkbox"] {
     <div class="panel collapsible-panel" id="bynex-connection-panel">
         <h2>Связь с BYNEX</h2>
         <div id="bynexConnectionIndicator" class="bynex-connection-indicator">
-            <span class="bynex-connection-dot"></span>
             <span id="bynexConnectionLabel">Ожидание сигнала от страницы</span>
         </div>
+        <span id="bynexConnectionHeaderDot" class="bynex-connection-dot offline" aria-label="Состояние подключения BYNEX" title="Состояние подключения BYNEX"></span>
         <div id="bynexConnectionMeta" class="bynex-connection-meta">Последний сигнал: — · Последний успешный ответ API: —</div>
     </div>
 
@@ -1605,7 +1609,7 @@ function attachCollapsible(panel, key, title, headingSelector = null) {
     content.className = "collapsible-content";
     const heading = headingSelector ? panel.querySelector(headingSelector) : null;
     const headerAccessory = key === "bynex-connection"
-        ? panel.querySelector("#bynexConnectionIndicator")
+        ? panel.querySelector("#bynexConnectionHeaderDot")
         : key === "arbitrage-history" ? panel.querySelector("#currentArbitrageIndicator") : null;
 
     const header = document.createElement("div");
@@ -2808,6 +2812,7 @@ async function pollWalletBalance() {
 }
 
 const bynexConnectionIndicator = document.getElementById("bynexConnectionIndicator");
+const bynexConnectionHeaderDot = document.getElementById("bynexConnectionHeaderDot");
 const bynexConnectionLabel = document.getElementById("bynexConnectionLabel");
 const bynexConnectionMeta = document.getElementById("bynexConnectionMeta");
 
@@ -2845,6 +2850,7 @@ function renderBynexConnection(data) {
     }
 
     bynexConnectionIndicator.className = "bynex-connection-indicator " + state;
+    bynexConnectionHeaderDot.className = "bynex-connection-dot " + state;
     bynexConnectionLabel.textContent = label;
     bynexConnectionMeta.textContent = "Последний сигнал: " + connectionTime(data?.last_seen_at) +
         " · Последний успешный ответ API: " + connectionTime(data?.last_api_success_at);
@@ -2857,6 +2863,7 @@ async function pollBynexConnection() {
         renderBynexConnection(await response.json());
     } catch (error) {
         bynexConnectionIndicator.className = "bynex-connection-indicator offline";
+        bynexConnectionHeaderDot.className = "bynex-connection-dot offline";
         bynexConnectionLabel.textContent = "Нет связи с сервером";
         console.warn("BYNEX connection diagnostics:", error);
     }
