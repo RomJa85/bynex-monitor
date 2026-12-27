@@ -51,12 +51,16 @@ test("sell queue metrics use best Ask and sum only lower Ask levels", () => {
     });
 });
 
-test("order volumes use currency display precision and BTC is rounded to eight decimals", () => {
+test("order volume keeps BTC source precision while volume ahead uses eight decimals", () => {
     assert.equal(context.orderVolumeFormat("1.23456", "ETH-USDT"), "1,2346");
     assert.equal(context.orderVolumeFormat("1.23456", "LTC-USDT"), "1,235");
     assert.equal(context.orderVolumeFormat("1.239", "USDT-USD"), "1,24");
     assert.equal(
         context.orderVolumeFormat("0.123456789123456789", "BTC-USDT"),
+        "0,123456789123456789"
+    );
+    assert.equal(
+        context.orderAheadVolumeFormat("0.123456789123456789", "BTC-USDT"),
         "0,12345679"
     );
 });
