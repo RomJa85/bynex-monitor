@@ -796,6 +796,7 @@ input[type="checkbox"] {
 .order-side-icon { display:inline-flex; width:22px; height:22px; align-items:center; justify-content:center; border-radius:6px; font-size:16px; font-weight:800; line-height:1; }
 .order-side-icon.buy { color:#36d69a; background:rgba(54,214,154,.12); }
 .order-side-icon.sell { color:#ff7373; background:rgba(255,115,115,.12); }
+.order-side-icon { transform:rotate(-90deg); }
 .order-close-button { padding: 6px 10px; border: 1px solid #a94e55; border-radius: 6px; background: rgba(224,92,98,.12); color: #ff9a9e; font-size: 11px; }
 .order-close-button:hover:not(:disabled) { background: rgba(224,92,98,.22); }
 .order-close-button:disabled { opacity: .55; cursor: wait; }
@@ -3966,7 +3967,7 @@ function renderArbitrageHistory(data) {
             detailButton.textContent = "Подробнее";
             detailButton.addEventListener("click", () => loadArbitrageHistoryDetail(item.id));
             actionCell.append(detailButton);
-            if (Number(item.profit) > 0) {
+            if (item.is_current === true && Number(item.profit) > 0) {
                 const executeButton = document.createElement("button");
                 executeButton.type = "button";
                 executeButton.className = "history-row-button";
