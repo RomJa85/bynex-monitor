@@ -1127,7 +1127,7 @@ class ArbitrageExecutionStore:
                        stop_reason, current_leg
                 FROM arbitrage_executions
                 WHERE state IN ('succeeded', 'failed', 'cancelled')
-                ORDER BY updated_at DESC LIMIT ?
+                ORDER BY created_at DESC, execution_id DESC LIMIT ?
             """, (int(limit),)).fetchall()
         return [{
             **dict(row),
