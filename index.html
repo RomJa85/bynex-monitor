@@ -4249,13 +4249,14 @@ function renderArbitrageExecutionDetail(item) {
     actualSummary.append(document.createElement("h4"));
     actualSummary.lastChild.textContent = "Фактический итог";
     if (actual.profit !== null && actual.profit !== undefined) {
+        const profitCurrency = actual.profit_currency || item.start_currency;
         actualSummary.append(
-            historyDetailLine("Потрачено", (actual.spent_start_amount ?? "—") + " " + item.start_currency),
-            historyDetailLine("Получено по последнему этапу", (actual.final_start_currency_amount ?? "—") + " " + item.start_currency),
-            historyDetailLine("Неиспользованный стартовый остаток", (actual.unspent_start_currency_amount ?? "—") + " " + item.start_currency),
-            historyDetailLine("Итоговый баланс стартовой валюты", (actual.ending_start_currency_balance ?? actual.final_start_currency_amount ?? "—") + " " + item.start_currency),
+            historyDetailLine("Потрачено", historyAmount(actual.spent_start_amount, item.start_currency) + " " + item.start_currency),
+            historyDetailLine("Получено по последнему этапу", historyAmount(actual.final_start_currency_amount, item.start_currency) + " " + item.start_currency),
+            historyDetailLine("Неиспользованный стартовый остаток", historyAmount(actual.unspent_start_currency_amount, item.start_currency) + " " + item.start_currency),
+            historyDetailLine("Итоговый баланс стартовой валюты", historyAmount(actual.ending_start_currency_balance ?? actual.final_start_currency_amount, item.start_currency) + " " + item.start_currency),
             historyDetailLine("Объём расчёта P/L", actual.profit_scope === "completed_portion_only" ? "Только завершённая часть; промежуточные остатки показаны отдельно" : "Полный цикл в стартовой валюте"),
-            historyDetailLine("Прибыль / убыток", (actual.profit ?? "—") + " " + (actual.profit_currency || item.start_currency))
+            historyDetailLine("Прибыль / убыток", historyAmount(actual.profit, profitCurrency) + " " + profitCurrency)
         );
     } else {
         actualSummary.append(historyDetailLine(
@@ -4263,10 +4264,10 @@ function renderArbitrageExecutionDetail(item) {
         ));
     }
     Object.entries(actual.fees || {}).forEach(([currency, amount]) => {
-        actualSummary.append(historyDetailLine("Комиссии · " + currency, amount));
+        actualSummary.append(historyDetailLine("Комиссии · " + currency, historyAmount(amount, currency)));
     });
-    Object.entries(actual.residual_assets || {}).forEach(([currency, amount]) => {
-        actualSummary.append(historyDetailLine("Остаток актива · " + currency, amount));
+    Object.entries(actual.residual_assets || actual.remaining_assets || {}).forEach(([currency, amount]) => {
+        actualSummary.append(historyDetailLine("Остаток актива · " + currency, historyAmount(amount, currency)));
     });
     historyDetail.append(actualSummary);
 
@@ -4298,21 +4299,21 @@ function renderArbitrageExecutionDetail(item) {
             historyDetailLine("Расчётная средняя цена", forecastAveragePrice),
             historyDetailLine("Расчётная лимитная цена", forecastLimitPrice),
             historyDetailLine("Лимитная цена размещения", placedPrice),
-            historyDetailLine("Запрошено / исполнено", (leg.requested_amount || "—") +
-                " / " + (filledAmount > 0 ? filledAmount.toFixed(10) : "0")),
-            historyDetailLine("Средняя фактическая цена", averagePrice === null ? "—" : averagePrice.toPrecision(10)),
+            historyDetailLine("Запрошено / исполнено", historyAmount(leg.requested_amount, leg.input_currency) + " " + leg.input_currency +
+                " / " + historyAmount(filledAmount, String(leg.pair || "").split("-")[0]) + " " + String(leg.pair || "").split("-")[0]),
+            historyDetailLine("Средняя фактическая цена", averagePrice === null ? "—" : orderFormat(averagePrice)),
             historyDetailLine("Отклонение от расчётной средней цены", priceDeviation === null ? "—" : priceDeviation.toFixed(4) + "%"),
-            historyDetailLine("Фактически потрачено", facts.actual_input_spent || "—"),
-            historyDetailLine("Получено после комиссий", facts.actual_net_output || "—")
+            historyDetailLine("Фактически потрачено", facts.actual_input_spent == null ? "—" : historyAmount(facts.actual_input_spent, leg.input_currency) + " " + leg.input_currency),
+            historyDetailLine("Получено после комиссий", facts.actual_net_output == null ? "—" : historyAmount(facts.actual_net_output, leg.output_currency) + " " + leg.output_currency)
         );
         Object.entries(facts.actual_fees || {}).forEach(([currency, amount]) => {
-            section.append(historyDetailLine("Фактическая комиссия · " + currency, amount));
+            section.append(historyDetailLine("Фактическая комиссия · " + currency, historyAmount(amount, currency)));
         });
         transactions.forEach(tx => {
             section.append(historyDetailLine(
                 "Транзакция " + tx.transaction_id,
-                tx.amount + " @ " + tx.price +
-                (tx.fee == null ? "" : " · комиссия " + tx.fee + " " + (tx.fee_currency || ""))
+                historyAmount(tx.amount, String(leg.pair || "").split("-")[0]) + " @ " + orderFormat(tx.price) +
+                (tx.fee == null ? "" : " · комиссия " + historyAmount(tx.fee, tx.fee_currency) + " " + (tx.fee_currency || ""))
             ));
         });
         historyDetail.append(section);
@@ -4359,11 +4360,11 @@ function renderArbitrageHistoryDetail(item) {
     header.append(title, close);
     historyDetail.append(header);
     historyDetail.append(
-        historyDetailLine("Стартовая сумма", historyNumber(item.start_amount) + " " + item.start_currency),
-        historyDetailLine("Итоговая сумма", historyNumber(item.final_amount) + " " + item.start_currency),
-        historyDetailLine("Прибыль / убыток", historyNumber(item.profit) + " " + item.start_currency),
-        historyDetailLine("Чистая доходность", historyNumber(item.margin) + "%"),
-        historyDetailLine("Порог на момент расчёта", historyNumber(item.min_margin) + "%"),
+        historyDetailLine("Стартовая сумма", historyAmount(item.start_amount, item.start_currency) + " " + item.start_currency),
+        historyDetailLine("Итоговая сумма", historyAmount(item.final_amount, item.start_currency) + " " + item.start_currency),
+        historyDetailLine("Прибыль / убыток", historyAmount(item.profit, item.start_currency) + " " + item.start_currency),
+        historyDetailLine("Чистая доходность", historyYield(item.margin) + "%"),
+        historyDetailLine("Порог на момент расчёта", historyYield(item.min_margin) + "%"),
         historyDetailLine("Критерий поиска", item.meets_threshold ? "ОК" : "Нет"),
         historyDetailLine("Общая расчётная комиссия", historyFeesText(item.total_fees))
     );
@@ -4375,17 +4376,17 @@ function renderArbitrageHistoryDetail(item) {
         heading.textContent = (index + 1) + ". " + (edge.pair || "—") + " · " + (edge.direction || "");
         section.append(heading);
         section.append(
-            historyDetailLine("Вход", historyNumber(step.in) + " " + (edge.from || "")),
-            historyDetailLine("Цена (средневзвешенная)", historyNumber(step.price)),
-            historyDetailLine("Валовой выход", historyNumber(step.gross_output) + " " + (edge.to || "")),
-            historyDetailLine("Расчётная комиссия", historyNumber(step.fee_amount) + " " + (step.fee_currency || "")),
-            historyDetailLine("Выход после комиссии", historyNumber(step.out) + " " + (edge.to || ""))
+            historyDetailLine("Вход", historyAmount(step.in, edge.from) + " " + (edge.from || "")),
+            historyDetailLine("Цена (средневзвешенная)", orderFormat(step.price)),
+            historyDetailLine("Валовой выход", historyAmount(step.gross_output, edge.to) + " " + (edge.to || "")),
+            historyDetailLine("Расчётная комиссия", historyAmount(step.fee_amount, step.fee_currency) + " " + (step.fee_currency || "")),
+            historyDetailLine("Выход после комиссии", historyAmount(step.out, edge.to) + " " + (edge.to || ""))
         );
         const levels = document.createElement("div");
         levels.className = "history-detail-levels";
         levels.textContent = "Использованные уровни: " + (step.levels_used || []).map(level =>
-            historyNumber(level.input_amount) + " " + edge.from + " @ " + historyNumber(level.price) +
-            " → " + historyNumber(level.gross_output) + " " + edge.to
+            historyAmount(level.input_amount, edge.from) + " " + edge.from + " @ " + orderFormat(level.price) +
+            " → " + historyAmount(level.gross_output, edge.to) + " " + edge.to
         ).join(" · ");
         section.append(levels);
         historyDetail.append(section);
