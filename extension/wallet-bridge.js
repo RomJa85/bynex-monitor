@@ -729,9 +729,16 @@
                 cache: "no-store"
             }
         );
+        if (options.diagnostics) {
+            options.diagnostics.exchange_http_status = response.status;
+            options.diagnostics.exchange_ok = response.ok;
+        }
         if (!response.ok) throw new Error("HTTP " + response.status);
         const transactions = await response.json();
         if (!Array.isArray(transactions)) throw new Error("Некорректный ответ API транзакций");
+        if (options.diagnostics) {
+            options.diagnostics.transaction_count = transactions.length;
+        }
 
         const normalized = transactions.map((item, index) => {
             if (!item || typeof item !== "object" || item.amount === null || item.amount === undefined) {
@@ -757,13 +764,28 @@
                 date: item.date ?? null
             };
         });
+        if (options.diagnostics) {
+            options.diagnostics.transactions = normalized.map(item => ({
+                id: item.id, amount: item.amount, price: item.price,
+                fee: item.fee, fee_currency: item.feeCurrency
+            }));
+        }
         const upload = await localFetchLike("/api/orders/transactions", {
             order_id: String(orderId),
             transactions: normalized,
             open_order_absent: options.openOrderAbsent === true
         });
+        if (options.diagnostics) {
+            options.diagnostics.server_http_status = upload.status;
+            options.diagnostics.server_ok = upload.ok;
+        }
         if (!upload.ok) throw new Error("Не удалось передать итог ордера: HTTP " + upload.status);
         const uploadResult = await upload.json();
+        if (options.diagnostics) {
+            options.diagnostics.server_processed = uploadResult?.processed === true;
+            options.diagnostics.accepted_transactions =
+                uploadResult?.order?.transaction_count ?? normalized.length;
+        }
         if (!uploadResult || uploadResult.ok !== true || uploadResult.processed !== true) {
             throw new Error(
                 uploadResult?.processed === false
@@ -827,6 +849,7 @@
         if (activeInstance.arbitrageTransactionsPolling) return;
         activeInstance.arbitrageTransactionsPolling = true;
         let nextDelayMs = 2000;
+        let diagnostic = null;
         try {
             const stateResponse = await localFetchLike("/api/arbitrage/active-order", {});
             if (!stateResponse.ok) {
@@ -834,6 +857,17 @@
             }
             const state = await stateResponse.json();
             if (state?.active === true && state.order_id != null) {
+                diagnostic = {
+                    execution_id: state.execution_id,
+                    leg_index: state.leg_index,
+                    order_id: String(state.order_id),
+                    polled_at: new Date().toISOString(),
+                    bridge_state: state.leg_state || null,
+                    execution_state: state.execution_state || null,
+                    requested_amount: state.requested_amount || null,
+                    filled_amount_before: state.filled_amount || "0",
+                    remaining_amount_before: state.remaining_amount || state.requested_amount || null
+                };
                 const rawAuthData = localStorage.getItem("bynex_token");
                 if (!rawAuthData) throw new Error("BYNEX token недоступен для проверки арбитражного ордера");
                 let authData;
@@ -854,19 +888,20 @@
                 const shouldVerifyCancellation = state.cancel_requested === true
                     && ["awaiting_verification", "uncertain", "confirmed"].includes(cancelState);
                 if (shouldVerifyCancellation) {
-                    // Repeat the exchange-side open-list check after restart or
-                    // a lost response; this never issues another DELETE.
                     const closeVerified = await verifyOrderCloseByTransactions(
                         String(state.order_id), token, activeInstance
                     );
+                    diagnostic.open_order_absent = closeVerified;
                     if (!closeVerified) {
                         await sendOrderTransactions(
-                            String(state.order_id), token, transactionEndpoint.toString()
+                            String(state.order_id), token, transactionEndpoint.toString(),
+                            { diagnostics: diagnostic }
                         );
                     }
                 } else {
                     await sendOrderTransactions(
-                        String(state.order_id), token, transactionEndpoint.toString()
+                        String(state.order_id), token, transactionEndpoint.toString(),
+                        { diagnostics: diagnostic }
                     );
                 }
                 const configuredInterval = Number(state.poll_interval_ms);
@@ -878,9 +913,25 @@
                     : baseInterval;
             }
         } catch (error) {
+            if (diagnostic) diagnostic.error = error?.message || String(error);
             bridgeLogger.warn("Ускоренная проверка арбитражного ордера отложена:", error.message);
             nextDelayMs = 1000;
         } finally {
+            if (diagnostic && diagnostic.execution_id && Number.isInteger(diagnostic.leg_index)) {
+                try {
+                    const report = await localFetchLike("/api/arbitrage/poll-diagnostics", {
+                        execution_id: diagnostic.execution_id,
+                        leg_index: diagnostic.leg_index,
+                        order_id: diagnostic.order_id,
+                        diagnostics: diagnostic
+                    });
+                    if (!report.ok) {
+                        bridgeLogger.warn("Не удалось сохранить диагностику арбитражного опроса: HTTP " + report.status);
+                    }
+                } catch (error) {
+                    bridgeLogger.warn("Не удалось передать диагностику арбитражного опроса:", error.message);
+                }
+            }
             activeInstance.arbitrageTransactionsPolling = false;
             if (instance === activeInstance && !activeInstance.stopped) {
                 activeInstance.arbitrageTransactionsTimer = setTimeout(
