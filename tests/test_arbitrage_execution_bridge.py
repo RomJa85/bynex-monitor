@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 import server
 from arbitrage_execution import ArbitrageExecutionStore
+from bridge_command_channel import BridgeCommandStore
 
 
 class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
@@ -274,6 +275,88 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         execution = self.store.get_execution(self.execution_id)
         self.assertEqual(execution["state"], "reconciling")
         self.assertEqual(execution["legs"][0]["state"], "filled")
+
+    def test_user_cancel_requeues_expired_unacknowledged_funding_cancel(self):
+        self.store.set_leg_state(
+            self.execution_id, 0, "pending",
+            facts={"balance_cancel_order_id": "5884520321"},
+        )
+        self.store.set_execution_state(
+            self.execution_id, "cancel_requested",
+            reason="user_cancel_requested", current_leg=0,
+        )
+        bridge_store = BridgeCommandStore(
+            os.path.join(self.temp.name, "bridge.db")
+        )
+        first = bridge_store.enqueue_order_cancel(
+            "Bynex", "5884520321", "arbitrage"
+        )
+        old_id = first["operation"]["command_id"]
+        connection = sqlite3.connect(bridge_store.database_path)
+        try:
+            connection.execute(
+                "UPDATE bridge_commands SET expires_at = 0 WHERE command_id = ?",
+                (old_id,),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        bridge_store.pending()
+        self.assertEqual(
+            bridge_store.get_order_close_operation("Bynex", "5884520321")["state"],
+            "retryable",
+        )
+
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "bridge_command_store", bridge_store):
+            result = server.advance_arbitrage_cancellation()
+
+        self.assertTrue(result["advanced"])
+        self.assertEqual(result["reason"], "funding_cancel_requeued")
+        operation = bridge_store.get_order_close_operation("Bynex", "5884520321")
+        self.assertEqual(operation["state"], "queued")
+        self.assertNotEqual(operation["command_id"], old_id)
+        self.assertEqual(bridge_store.get(old_id)["status"], "expired")
+        self.assertEqual(bridge_store.pending()[0]["command_id"], operation["command_id"])
+
+    def test_user_cancel_requeues_expired_unacknowledged_active_order_cancel(self):
+        self.store.attach_placement_result(
+            self.execution_id, 0, self.request_id,
+            order_id="5852669117", command_state="completed",
+        )
+        self.store.set_leg_state(self.execution_id, 0, "cancel_requested")
+        self.store.set_execution_state(
+            self.execution_id, "cancel_requested",
+            reason="user_cancel_requested", current_leg=0,
+        )
+        bridge_store = BridgeCommandStore(
+            os.path.join(self.temp.name, "bridge.db")
+        )
+        first = bridge_store.enqueue_order_cancel(
+            "Bynex", "5852669117", "arbitrage"
+        )
+        old_id = first["operation"]["command_id"]
+        connection = sqlite3.connect(bridge_store.database_path)
+        try:
+            connection.execute(
+                "UPDATE bridge_commands SET expires_at = 0 WHERE command_id = ?",
+                (old_id,),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        bridge_store.pending()
+
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "bridge_command_store", bridge_store):
+            result = server.advance_arbitrage_cancellation()
+
+        self.assertTrue(result["advanced"])
+        self.assertEqual(result["reason"], "active_order_cancel_queued")
+        operation = bridge_store.get_order_close_operation("Bynex", "5852669117")
+        self.assertEqual(operation["state"], "queued")
+        self.assertNotEqual(operation["command_id"], old_id)
+        self.assertEqual(bridge_store.get(old_id)["status"], "expired")
 
     def test_arbitrage_cancel_confirmation_keeps_partial_transactions(self):
         self.store.attach_placement_result(

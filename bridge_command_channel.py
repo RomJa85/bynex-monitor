@@ -275,7 +275,7 @@ class BridgeCommandStore:
                   ON command.command_id = operation.command_id
                 WHERE operation.exchange_name = ? AND operation.order_id = ?
             """, (params["exchange_name"], params["order_id"])).fetchone()
-            if existing is not None and existing["close_state"] != "rejected":
+            if existing is not None and existing["close_state"] not in ("rejected", "retryable"):
                 connection.commit()
                 return {
                     "created": False,
@@ -315,15 +315,15 @@ class BridgeCommandStore:
                     params["source"], now, now,
                 ))
             else:
-                # A rejected result is only used for explicit pre-DELETE failures.
-                # Keep the old command in bridge_commands for audit, but let the
-                # operation point to a fresh command after the user retries.
+                # Rejected commands and expired commands with no Bridge ACK are
+                # safe to retry for this same order ID. Keep the old command for
+                # audit and point the operation at a fresh durable command.
                 connection.execute("""
                     UPDATE bridge_order_close_operations
                     SET command_id = ?, source = ?, state = 'queued',
                         created_at = ?, updated_at = ?
                     WHERE exchange_name = ? AND order_id = ?
-                      AND state = 'rejected'
+                      AND state IN ('rejected', 'retryable')
                 """, (
                     command_id, params["source"], now, now,
                     params["exchange_name"], params["order_id"],
@@ -353,7 +353,7 @@ class BridgeCommandStore:
     def update_order_close_state(self, exchange_name, order_id, state):
         allowed_states = {
             "queued", "running", "awaiting_verification", "uncertain",
-            "confirmed", "resolved_other", "rejected",
+            "confirmed", "resolved_other", "rejected", "retryable",
         }
         if state not in allowed_states:
             raise ValueError("Invalid order close operation state")
@@ -461,8 +461,18 @@ class BridgeCommandStore:
             """, (expired_at, now))
             connection.execute("""
                 UPDATE bridge_order_close_operations
-                SET state = 'uncertain', updated_at = ?
-                WHERE state NOT IN ('confirmed', 'resolved_other', 'rejected') AND command_id IN (
+                SET state = CASE
+                    WHEN command_id IN (
+                        SELECT command_id FROM bridge_commands
+                        WHERE command_type = 'orders.cancel'
+                          AND status = 'expired' AND result_json IS NULL
+                          AND received_at IS NULL AND started_at IS NULL
+                    ) THEN 'retryable'
+                    ELSE 'uncertain'
+                END,
+                updated_at = ?
+                WHERE state NOT IN ('confirmed', 'resolved_other', 'rejected')
+                  AND command_id IN (
                     SELECT command_id FROM bridge_commands
                     WHERE command_type = 'orders.cancel'
                       AND status = 'expired' AND result_json IS NULL
@@ -498,6 +508,21 @@ class BridgeCommandStore:
                         received_at = COALESCE(received_at, ?), updated_at = ?
                     WHERE command_id = ? AND status IN ('queued', 'sent', 'received')
                 """, (now, now, command_id))
+                # A late ACK may arrive after the command TTL elapsed. Preserve
+                # the expired status for audit, but revoke retryability: the
+                # Bridge did receive the command and its outcome must be checked.
+                late_cursor = connection.execute("""
+                    UPDATE bridge_commands
+                    SET received_at = COALESCE(received_at, ?), updated_at = ?
+                    WHERE command_id = ? AND status = 'expired'
+                """, (now, now, command_id))
+                if late_cursor.rowcount == 1:
+                    connection.execute("""
+                        UPDATE bridge_order_close_operations
+                        SET state = 'uncertain', updated_at = ?
+                        WHERE command_id = ?
+                          AND state NOT IN ('confirmed', 'resolved_other')
+                    """, (now, command_id))
             else:
                 cursor = connection.execute("""
                     UPDATE bridge_commands SET status = 'failed',
@@ -511,6 +536,22 @@ class BridgeCommandStore:
                         WHERE command_id = ?
                           AND state NOT IN ('confirmed', 'resolved_other')
                     """, (now, command_id))
+                else:
+                    # An explicit late rejection ACK proves that the expired
+                    # command was rejected before execution; preserve that fact.
+                    late_cursor = connection.execute("""
+                        UPDATE bridge_commands
+                        SET error = ?, completed_at = ?, updated_at = ?
+                        WHERE command_id = ? AND status = 'expired'
+                          AND result_json IS NULL
+                    """, (str(reason or "rejected")[:500], now, now, command_id))
+                    if late_cursor.rowcount == 1:
+                        connection.execute("""
+                            UPDATE bridge_order_close_operations
+                            SET state = 'rejected', updated_at = ?
+                            WHERE command_id = ?
+                              AND state NOT IN ('confirmed', 'resolved_other')
+                        """, (now, command_id))
             connection.commit()
 
     def apply_status(self, command_id, status):

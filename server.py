@@ -1408,7 +1408,7 @@ def request_order_close(exchange_name, order_id, source="manual"):
         existing = bridge_command_store.get_order_close_operation(
             exchange_name, order_id
         )
-        if existing is not None and existing.get("state") != "rejected":
+        if existing is not None and existing.get("state") not in ("rejected", "retryable"):
             return {"created": False, "operation": existing}
 
         order = orders_state["open"].get(storage_key)
@@ -2642,7 +2642,7 @@ def advance_arbitrage_cancellation():
         operation = bridge_command_store.get_order_close_operation(
             "Bynex", funding_cancel_id
         )
-        if operation is None:
+        if operation is None or operation.get("state") == "retryable":
             try:
                 request_order_close("Bynex", funding_cancel_id, source="arbitrage")
             except Exception as error:
@@ -2690,7 +2690,7 @@ def advance_arbitrage_cancellation():
         operation = bridge_command_store.get_order_close_operation(
             "Bynex", order_id
         )
-        if operation is None:
+        if operation is None or operation.get("state") == "retryable":
             try:
                 cancel = request_order_close(
                     "Bynex", order_id, source="arbitrage"
