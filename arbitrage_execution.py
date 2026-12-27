@@ -19,7 +19,7 @@ ACTIVE_STATES = {
     "order_open", "waiting_transactions", "cancelling_remainder",
     "reconciling", "paused", "cancel_requested",
 }
-TERMINAL_STATES = {"succeeded", "failed"}
+TERMINAL_STATES = {"succeeded", "failed", "cancelled"}
 ALLOWED_STATES = ACTIVE_STATES | TERMINAL_STATES
 
 LEG_STATES = {
@@ -932,6 +932,73 @@ class ArbitrageExecutionStore:
             """.format(placeholders), tuple(sorted(ACTIVE_STATES))).fetchone()
         return None if row is None else self.get_execution(row["execution_id"])
 
+    def force_cancel_execution(self, execution_id, reason="force_cancelled_by_user"):
+        """Finalize only a chain that provably has no placed or executed leg."""
+        if reason != "force_cancelled_by_user":
+            raise ValueError("Некорректная причина принудительного завершения")
+        with closing(self._connect()) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute("""
+                SELECT state FROM arbitrage_executions WHERE execution_id = ?
+            """, (execution_id,)).fetchone()
+            if row is None:
+                raise ValueError("Цепочка не найдена")
+            if row["state"] in TERMINAL_STATES:
+                raise ValueError("Цепочка уже завершена")
+            legs = connection.execute("""
+                SELECT leg_index, state, request_id, order_id,
+                       executed_base_amount, received_amount
+                FROM arbitrage_execution_legs
+                WHERE execution_id = ? ORDER BY leg_index
+            """, (execution_id,)).fetchall()
+            if not legs:
+                raise ValueError("Нельзя завершить цепочку без сохранённых этапов")
+            for leg in legs:
+                if (
+                    leg["state"] != "pending"
+                    or leg["request_id"] is not None
+                    or leg["order_id"] is not None
+                    or Decimal(str(leg["executed_base_amount"] or "0")) != 0
+                    or Decimal(str(leg["received_amount"] or "0")) != 0
+                ):
+                    raise ValueError(
+                        "Принудительное завершение запрещено: этап {} имеет "
+                        "намерение размещения, ордер или исполнение".format(
+                            leg["leg_index"] + 1
+                        )
+                    )
+            transactions = connection.execute("""
+                SELECT COUNT(*) AS total
+                FROM arbitrage_execution_transactions
+                WHERE execution_id = ?
+            """, (execution_id,)).fetchone()["total"]
+            if transactions:
+                raise ValueError(
+                    "Принудительное завершение запрещено: найдены транзакции"
+                )
+            now = utc_now()
+            actual_result = {
+                "profit": None,
+                "force_cancelled": True,
+                "profit_not_calculated": True,
+            }
+            connection.execute("""
+                UPDATE arbitrage_executions
+                SET state = 'cancelled',
+                    result_status = 'Отменена принудительно',
+                    actual_result_json = ?,
+                    stop_reason = ?,
+                    updated_at = ?
+                WHERE execution_id = ?
+            """, (_json(actual_result), reason, now, execution_id))
+            self._event(
+                connection, execution_id, "execution_force_cancelled",
+                old_state=row["state"], new_state="cancelled",
+                details={"reason": reason, "trading_actions_confirmed_absent": True},
+            )
+            connection.commit()
+        return self.get_execution(execution_id)
+
     def list_history(self, limit=100):
         if isinstance(limit, bool) or not 1 <= int(limit) <= 1000:
             raise ValueError("Лимит истории должен быть от 1 до 1000")
@@ -941,7 +1008,7 @@ class ArbitrageExecutionStore:
                        start_currency, start_amount, actual_result_json,
                        stop_reason, current_leg
                 FROM arbitrage_executions
-                WHERE state IN ('succeeded', 'failed')
+                WHERE state IN ('succeeded', 'failed', 'cancelled')
                 ORDER BY updated_at DESC LIMIT ?
             """, (int(limit),)).fetchall()
         return [{
