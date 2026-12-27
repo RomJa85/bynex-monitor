@@ -4595,7 +4595,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             )
             or (
                 origin in ("http://127.0.0.1:8000", "http://localhost:8000")
-                and path in ("/api/arbitrage/cancel", "/api/arbitrage/resume")
+                and path in ("/api/arbitrage/cancel", "/api/arbitrage/resume", "/api/arbitrage/force-cancel")
             )
             or wallet_origin_allowed(origin, path)
             or (
@@ -4645,6 +4645,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             "/api/arbitrage/history",
             "/api/arbitrage/cancel",
             "/api/arbitrage/resume",
+            "/api/arbitrage/force-cancel",
             "/api/arbitrage/history/export",
             "/api/arbitrage/calculate",
             "/api/diagnostics/events",
