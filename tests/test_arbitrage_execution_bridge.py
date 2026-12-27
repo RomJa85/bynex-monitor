@@ -1633,14 +1633,32 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.assertEqual(execution["stop_reason"], "user_cancelled")
         self.assertIsNone(execution["actual_result"]["profit"])
 
-    def test_rejected_bridge_result_pauses_execution(self):
+    def test_rejected_bridge_result_pauses_execution_with_diagnostic_stage(self):
         with patch.object(server, "arbitrage_execution_store", self.store):
             server.reconcile_arbitrage_placement_result(
-                self.request_id, "failed", error="invalid_order_parameters",
+                self.request_id, "failed",
+                result={
+                    "outcome": "rejected",
+                    "reason": "insufficient_quote_balance",
+                    "diagnostics": {
+                        "diagnostic_stage": "Проверка суммы и доступного остатка",
+                        "worker_stage": "process_wallet_response",
+                    },
+                },
+                error="insufficient_quote_balance",
             )
         execution = self.store.get_execution(self.execution_id)
         self.assertEqual(execution["state"], "paused")
-        self.assertEqual(execution["stop_reason"], "invalid_order_parameters")
+        self.assertEqual(execution["stop_reason"], "insufficient_quote_balance")
+        facts = execution["legs"][0]["facts"]
+        self.assertEqual(
+            facts["placement_diagnostics"]["diagnostic_stage"],
+            "Проверка суммы и доступного остатка",
+        )
+        self.assertEqual(
+            facts["placement_diagnostics"]["worker_stage"],
+            "process_wallet_response",
+        )
 
 
 if __name__ == "__main__":
