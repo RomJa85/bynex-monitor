@@ -29,7 +29,7 @@ from admin_settings import (
 from collections import defaultdict, deque
 from contextlib import closing
 from datetime import datetime, timezone, timedelta
-from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_UP
+from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_UP, ROUND_HALF_UP
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse, parse_qs
@@ -2277,7 +2277,7 @@ def persist_arbitrage_execution_plan(route, config_snapshot, execution_mode="aut
         )
     arb = live_config_snapshot.get("arbitrage")
     live_test = execution_mode == "live_test"
-    if execution_mode not in ("auto", "live_test") or not isinstance(arb, dict):
+    if execution_mode not in ("auto", "live_test", "manual") or not isinstance(arb, dict):
         raise ValueError("Некорректный режим или настройки исполнения")
     if live_test:
         if arb.get("auto_execution_enabled", False):
@@ -2285,6 +2285,14 @@ def persist_arbitrage_execution_plan(route, config_snapshot, execution_mode="aut
         if not live_test_route_is_exact(route):
             raise ValueError("Тест разрешает только цепочку USDT → USD → SOL → USDT на 2 USDT")
         live_config_snapshot["execution_mode"] = "live_test"
+    elif execution_mode == "manual":
+        try:
+            route_profit = float(route.get("profit"))
+        except (AttributeError, TypeError, ValueError):
+            raise ValueError("Некорректная прибыль маршрута") from None
+        if not math.isfinite(route_profit) or route_profit <= 0:
+            raise ValueError("Ручное исполнение разрешено только для цепочки с прибылью больше нуля")
+        live_config_snapshot["execution_mode"] = "manual"
     else:
         if not arb.get("auto_execution_enabled", False):
             raise ValueError("Автоисполнение арбитража выключено")
@@ -2310,6 +2318,14 @@ def persist_arbitrage_execution_plan(route, config_snapshot, execution_mode="aut
             if latest_arb.get("auto_execution_enabled", False) or not live_test_route_is_exact(route):
                 raise ValueError("Тестовый запуск больше не соответствует безопасным условиям")
             latest_config_snapshot["execution_mode"] = "live_test"
+        elif execution_mode == "manual":
+            try:
+                route_profit = float(route.get("profit"))
+            except (AttributeError, TypeError, ValueError):
+                raise ValueError("Некорректная прибыль маршрута") from None
+            if not math.isfinite(route_profit) or route_profit <= 0:
+                raise ValueError("Ручное исполнение разрешено только для цепочки с прибылью больше нуля")
+            latest_config_snapshot["execution_mode"] = "manual"
         else:
             if not latest_arb.get("auto_execution_enabled", False):
                 raise ValueError("Автоисполнение арбитража выключено")
@@ -2510,6 +2526,26 @@ def finalize_arbitrage_user_cancelled(execution_id, current_leg, reason="user_ca
     )
 
 
+def format_arbitrage_currency_amount(value, currency):
+    """Format displayed amounts with the same currency precision as wallet balances."""
+    if value is None or value == "":
+        return "—"
+    currency = str(currency or "").upper()
+    precision = {"ETH": 4, "LTC": 3, "SOL": 3, "USD": 2, "USDT": 2, "BYN": 2}
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        return str(value)
+    if not number.is_finite():
+        return str(value)
+    digits = precision.get(currency, 10)
+    rounded = number.quantize(Decimal(1).scaleb(-digits), rounding=ROUND_HALF_UP)
+    formatted = format(rounded, "f")
+    if currency in precision:
+        return formatted
+    return formatted.rstrip("0").rstrip(".") if "." in formatted else formatted
+
+
 def format_arbitrage_execution_notification(payload):
     execution_id = str(payload.get("execution_id") or "")
     result_status = str(payload.get("result_status") or "Неуспех")
@@ -2519,7 +2555,7 @@ def format_arbitrage_execution_notification(payload):
     lines = [
         "Автоарбитраж: {}".format(result_status),
         "ID: {}".format(execution_id),
-        "Старт: {} {}".format(start_amount, start_currency),
+        "Старт: {} {}".format(format_arbitrage_currency_amount(start_amount, start_currency), start_currency),
     ]
     legs = payload.get("legs") or []
     cancelled_orders = []
@@ -2532,7 +2568,7 @@ def format_arbitrage_execution_notification(payload):
             pair = str(item.get("pair") or "—")
             base_currency = pair.split("-", 1)[0] if "-" in pair else ""
             amount_text = "{} {}".format(
-                item.get("remaining_amount", "—"), base_currency
+                format_arbitrage_currency_amount(item.get("remaining_amount", "—"), base_currency), base_currency
             ).strip()
             lines.append("№{} — {} — {}".format(
                 item.get("order_id", "—"), pair, amount_text
@@ -2556,26 +2592,27 @@ def format_arbitrage_execution_notification(payload):
     if result_status == "Успех":
         lines.extend([
             "Фактически потрачено: {} {}".format(
-                actual.get("spent_start_amount", "—"), start_currency
+                format_arbitrage_currency_amount(actual.get("spent_start_amount", "—"), start_currency), start_currency
             ),
             "Получено по последнему этапу: {} {}".format(
-                actual.get("final_start_currency_amount", "—"), start_currency
+                format_arbitrage_currency_amount(actual.get("final_start_currency_amount", "—"), start_currency), start_currency
             ),
             "Остаток стартовой валюты: {} {}".format(
-                actual.get("unspent_start_currency_amount", "—"), start_currency
+                format_arbitrage_currency_amount(actual.get("unspent_start_currency_amount", "—"), start_currency), start_currency
             ),
             "Итоговый баланс стартовой валюты: {} {}".format(
-                actual.get(
+                format_arbitrage_currency_amount(actual.get(
                     "ending_start_currency_balance",
                     actual.get("final_start_currency_amount", "—"),
-                ), start_currency
+                ), start_currency), start_currency
             ),
             "Объём расчёта P/L: {}".format(
                 "только завершённая часть" if actual.get("profit_scope") == "completed_portion_only"
                 else "полный цикл в стартовой валюте"
             ),
             "Результат: {} {}".format(
-                actual.get("profit", "—"), actual.get("profit_currency", start_currency)
+                format_arbitrage_currency_amount(actual.get("profit", "—"), actual.get("profit_currency", start_currency)),
+                actual.get("profit_currency", start_currency)
             ),
         ])
     else:
@@ -2588,14 +2625,14 @@ def format_arbitrage_execution_notification(payload):
     if fees:
         lines.append("Фактические комиссии:")
         lines.extend(
-            "{} {}".format(amount, currency)
+            "{} {}".format(format_arbitrage_currency_amount(amount, currency), currency)
             for currency, amount in sorted(fees.items())
         )
     residual_assets = actual.get("residual_assets") or {}
     if residual_assets:
         lines.append("Остатки активов после частичных исполнений:")
         lines.extend(
-            "{} {}".format(amount, currency)
+            "{} {}".format(format_arbitrage_currency_amount(amount, currency), currency)
             for currency, amount in sorted(residual_assets.items())
         )
     return "\n".join(lines)[:3900]
@@ -4682,6 +4719,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
             "/api/orders/place",
             "/api/orders/placement-status",
             "/api/arbitrage/history",
+            "/api/arbitrage/manual-execute",
             "/api/arbitrage/cancel",
             "/api/arbitrage/resume",
             "/api/arbitrage/force-cancel",
@@ -5773,6 +5811,62 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 self.send_json(400, {"error": str(error)})
             except Exception as error:
                 self.send_json(500, {"error": str(error)})
+            return
+
+        if parsed.path == "/api/arbitrage/manual-execute":
+            origin = self.headers.get("Origin")
+            host = self.headers.get("Host", "")
+            same_host_origin = False
+            if origin:
+                try:
+                    parsed_origin = urlparse(origin)
+                    same_host_origin = parsed_origin.scheme in ("http", "https") and parsed_origin.netloc == host
+                except ValueError:
+                    same_host_origin = False
+            if origin not in (GITHUB_ORIGIN, "http://127.0.0.1:8000", "http://localhost:8000") and not same_host_origin:
+                self.send_json(403, {"error": "Origin not allowed"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 1024:
+                    raise ValueError("Некорректный размер запроса")
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("Ожидался JSON-объект")
+                history_id = payload.get("history_id")
+                if isinstance(history_id, bool) or not isinstance(history_id, int) or history_id <= 0:
+                    raise ValueError("Некорректный идентификатор расчёта")
+                if arbitrage_execution_store is None:
+                    raise RuntimeError("Хранилище автоисполнения не инициализировано")
+                if arbitrage_execution_store.get_active_execution() is not None:
+                    raise ValueError("Уже выполняется другая арбитражная цепочка")
+                history_item = get_arbitrage_history_detail(history_id)
+                if history_item is None:
+                    raise ValueError("Расчётная цепочка не найдена в истории")
+                route = history_item.get("route") or {}
+                try:
+                    route_profit = float(route.get("profit"))
+                except (AttributeError, TypeError, ValueError):
+                    raise ValueError("В сохранённом расчёте отсутствует корректная прибыль") from None
+                if not math.isfinite(route_profit) or route_profit <= 0:
+                    raise ValueError("Ручное исполнение разрешено только для цепочки с прибылью больше нуля")
+                with lock:
+                    current = json.loads(json.dumps(config)) if isinstance(config, dict) else {}
+                created = persist_arbitrage_execution_plan(
+                    route, current, execution_mode="manual"
+                )
+                self.send_json(200, {
+                    "ok": True,
+                    "execution_id": created["execution_id"],
+                    "mode": "manual",
+                    "history_id": history_id,
+                    "start_currency": created["start_currency"],
+                    "start_amount": created["start_amount"],
+                })
+            except ValueError as error:
+                self.send_json(400, {"error": str(error)})
+            except (RuntimeError, sqlite3.Error, OSError) as error:
+                self.send_json(503, {"error": str(error)})
             return
 
         if parsed.path == "/api/arbitrage/live-test/start":
