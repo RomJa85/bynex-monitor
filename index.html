@@ -4025,7 +4025,7 @@ function renderActiveArbitrageExecution(execution) {
             const tx = document.createElement("pre");
             tx.textContent = current.transactions.map(item =>
                 [item.id, item.amount, "×", item.price, "fee", item.fee, item.fee_currency || "валюта не указана"].join(" ")
-            ).join("\\n");
+            ).join("\n");
             details.append(tx);
         }
         const changes = (execution.events || []).filter(item =>
