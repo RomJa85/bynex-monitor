@@ -160,7 +160,11 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
              patch.object(server, "bridge_command_store", Mock()) as bridge_store, \
              patch.object(
                  self.store, "get_leg_fill_progress",
-                 side_effect=AssertionError("poll endpoint must not evaluate timeout"),
+                 return_value={
+                     "requested_amount": "100",
+                     "filled_amount": "0",
+                     "remaining_amount": "100",
+                 },
              ), \
              patch.object(
                  server, "request_order_close",
@@ -171,6 +175,9 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.assertTrue(state["active"])
         self.assertFalse(state["cancel_requested"])
         self.assertEqual(state["execution_state"], "order_open")
+        self.assertEqual(state["requested_amount"], "100")
+        self.assertEqual(state["filled_amount"], "0")
+        self.assertEqual(state["remaining_amount"], "100")
         self.assertEqual(
             self.store.get_execution(self.execution_id)["state"], "order_open"
         )
