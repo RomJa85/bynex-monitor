@@ -864,6 +864,8 @@
                     leg_index: state.leg_index,
                     order_id: String(state.order_id),
                     polled_at: new Date().toISOString(),
+                    active_order_http_status: stateResponse.status,
+                    active_order_server_ok: stateResponse.ok,
                     bridge_state: state.leg_state || null,
                     execution_state: state.execution_state || null,
                     requested_amount: state.requested_amount || null,
