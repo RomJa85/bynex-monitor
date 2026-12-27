@@ -4006,7 +4006,9 @@ function renderActiveArbitrageExecution(execution) {
         const rows = [
             ["Последний опрос", current.polled_at || current.recorded_at || "—"],
             ["BYNEX HTTP", current.exchange_http_status ?? "ошибка / не получен"],
-            ["Транзакций в ответе", current.transaction_count ?? "—"],
+            ["Транзакций в ответе BYNEX", current.transaction_count ?? "—"],
+            ["Новых транзакций сохранено", current.accepted_transactions ?? "—"],
+            ["Всего транзакций передано", current.received_transactions ?? "—"],
             ["Передача серверу HTTP", current.server_http_status ?? "не выполнена"],
             ["Сервер принял", current.server_processed === true ? "да" : current.server_processed === false ? "нет" : "—"],
             ["Ордер / этап", current.order_id + " / " + (Number(leg.leg_index) + 1)],
