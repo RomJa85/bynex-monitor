@@ -2780,6 +2780,18 @@ def request_arbitrage_chain_cancel(execution_id):
     return advance_arbitrage_cancellation()
 
 
+def request_arbitrage_chain_force_cancel(execution_id):
+    """Force-finalize only an execution with no placement intent or exchange fills."""
+    if arbitrage_execution_store is None:
+        raise RuntimeError("Хранилище автоисполнения не инициализировано")
+    execution = arbitrage_execution_store.get_active_execution()
+    if not execution or execution.get("execution_id") != str(execution_id):
+        raise ValueError("Активная арбитражная цепочка не найдена")
+    return arbitrage_execution_store.force_cancel_execution(
+        execution_id, reason="force_cancelled_by_user"
+    )
+
+
 def request_arbitrage_chain_resume(execution_id):
     """Persist a resume request; market profitability is checked in the monitor loop."""
     if arbitrage_execution_store is None:
@@ -5812,6 +5824,47 @@ class BynexHandler(SimpleHTTPRequestHandler):
                     raise ValueError("Некорректный идентификатор цепочки")
                 result = request_arbitrage_chain_resume(execution_id)
                 self.send_json(200, result)
+            except ValueError as error:
+                self.send_json(400, {"error": str(error)})
+            except (RuntimeError, sqlite3.Error) as error:
+                self.send_json(503, {"error": str(error)})
+            return
+
+        if parsed.path == "/api/arbitrage/force-cancel":
+            origin = self.headers.get("Origin")
+            host = self.headers.get("Host", "")
+            same_host_origin = False
+            if origin:
+                try:
+                    parsed_origin = urlparse(origin)
+                    same_host_origin = (
+                        parsed_origin.scheme in ("http", "https")
+                        and parsed_origin.netloc == host
+                    )
+                except ValueError:
+                    same_host_origin = False
+            if origin not in (
+                GITHUB_ORIGIN, "http://127.0.0.1:8000", "http://localhost:8000"
+            ) and not same_host_origin:
+                self.send_json(403, {"error": "Origin not allowed"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 4096:
+                    raise ValueError("Некорректный размер запроса")
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("Ожидался JSON-объект")
+                execution_id = str(payload.get("execution_id") or "").strip()
+                if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", execution_id):
+                    raise ValueError("Некорректный идентификатор цепочки")
+                result = request_arbitrage_chain_force_cancel(execution_id)
+                self.send_json(200, {
+                    "ok": True,
+                    "execution_id": execution_id,
+                    "state": result.get("state"),
+                    "result_status": result.get("result_status"),
+                })
             except ValueError as error:
                 self.send_json(400, {"error": str(error)})
             except (RuntimeError, sqlite3.Error) as error:
