@@ -638,10 +638,33 @@ class ArbitrageExecutionStore:
                 raise ValueError("Диагностика относится к другому ордеру")
             facts = _decode(row["facts_json"], {})
             previous = facts.get("arbitrage_poll_diagnostics") or {}
+            requested = Decimal(str(row["requested_amount"] or "0"))
+            tx_rows = connection.execute("""
+                SELECT transaction_id, amount, price, fee, fee_currency
+                FROM arbitrage_execution_transactions
+                WHERE execution_id = ? AND leg_index = ?
+                ORDER BY id
+            """, (execution_id, int(leg_index))).fetchall()
+            filled = sum((Decimal(str(item["amount"])) for item in tx_rows), Decimal("0"))
+            remaining = max(Decimal("0"), requested - filled)
+            safe["requested_amount"] = str(requested)
+            safe["filled_amount"] = str(filled)
+            safe["remaining_amount"] = str(remaining)
+            safe["fill_percent"] = (
+                str((filled / requested * Decimal("100")).quantize(Decimal("0.01")))
+                if requested > 0 else "0"
+            )
+            safe["leg_state_after"] = row["state"]
+            safe["transaction_summary"] = [{
+                "id": item["transaction_id"], "amount": item["amount"],
+                "price": item["price"], "fee": item["fee"],
+                "fee_currency": item["fee_currency"],
+            } for item in tx_rows[:50]]
+            previous = facts.get("arbitrage_poll_diagnostics") or {}
             signature_fields = (
                 "bridge_state", "exchange_http_status", "server_http_status",
                 "transaction_count", "filled_amount", "remaining_amount",
-                "error", "reason",
+                "leg_state_after", "error", "reason", "transaction_summary",
             )
             signature = {key: safe.get(key) for key in signature_fields}
             previous_signature = previous.get("event_signature")
