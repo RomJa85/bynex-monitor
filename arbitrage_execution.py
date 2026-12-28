@@ -943,7 +943,7 @@ class ArbitrageExecutionStore:
             if fee > 0 and not fee_currency:
                 # BYNEX may omit feeCurrency. The pair determines the quote
                 # currency, while transaction totals must independently prove
-                # that the fee was deducted from that quote amount.
+                # that the fee affects the quote total in the side-specific direction.
                 pair_parts = str(leg["pair"] or "").upper().split("-", 1)
                 if len(pair_parts) != 2 or not all(pair_parts):
                     raise ValueError("Невозможно определить валюту котировки торговой пары")
@@ -968,7 +968,11 @@ class ArbitrageExecutionStore:
                     or total_without_fee < 0
                     or total_with_fee < 0
                     or total_without_fee != quote_gross
-                    or total_without_fee - total_with_fee != fee
+                    or (
+                        total_with_fee - total_without_fee
+                        if side == "BUY"
+                        else total_without_fee - total_with_fee
+                    ) != fee
                 ):
                     raise ValueError(
                         "Суммы BYNEX не подтверждают валюту или размер комиссии"
