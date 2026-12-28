@@ -80,6 +80,36 @@ class ArbitrageOrderHistoryConfirmationTests(unittest.TestCase):
             self.store.get_leg(self.execution_id, 0)["state"], "filled"
         )
 
+    def test_newly_attached_order_requires_immediate_history_check(self):
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "admin_settings", {
+                 "server": {
+                     "arbitrage_no_transaction_timeout_seconds": 5,
+                     "arbitrage_transaction_poll_interval_ms": 500,
+                 }
+             }), \
+             patch.object(
+                 self.store, "get_leg_fill_progress",
+                 return_value={
+                     "requested_amount": "100",
+                     "filled_amount": "0",
+                     "remaining_amount": "100",
+                     "fully_filled": False,
+                     "has_fills": False,
+                     "activity_reference_at": None,
+                 },
+             ):
+            state = server.get_active_arbitrage_order_polling_state()
+
+        self.assertTrue(state["active"])
+        self.assertTrue(state["history_check_required"])
+        self.assertEqual(state["order_id"], self.order_id)
+        self.assertEqual(state["history_from_ms"], int(
+            datetime.fromisoformat(
+                self.store.get_execution(self.execution_id)["created_at"].replace("Z", "+00:00")
+            ).timestamp() * 1000
+        ))
+
     def test_timeout_waits_for_targeted_history_check_before_cancel(self):
         stale_activity = (
             datetime.now(timezone.utc) - timedelta(seconds=10)
