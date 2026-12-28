@@ -940,21 +940,22 @@ def get_active_arbitrage_order_polling_state():
     poll_diagnostics = leg_facts.get("arbitrage_poll_diagnostics")
     poll_diagnostics = poll_diagnostics if isinstance(poll_diagnostics, dict) else {}
     history_checked_at = poll_diagnostics.get("history_checked_at")
-    history_check_required = False
+    # The first targeted history lookup is required as soon as the placement
+    # response has supplied an order ID. A fast fill may already be absent
+    # from the open-order list, so do not wait for the inactivity timeout.
+    history_check_required = not bool(history_checked_at)
     activity_reference_at = fill_progress.get("activity_reference_at")
-    if activity_reference_at:
+    if activity_reference_at and history_checked_at:
         try:
             activity_time = datetime.fromisoformat(
                 str(activity_reference_at).replace("Z", "+00:00")
             )
             elapsed = (datetime.now(timezone.utc) - activity_time).total_seconds()
-            checked_time = (
-                datetime.fromisoformat(str(history_checked_at).replace("Z", "+00:00"))
-                if history_checked_at else None
+            checked_time = datetime.fromisoformat(
+                str(history_checked_at).replace("Z", "+00:00")
             )
             history_check_required = (
-                elapsed >= timeout_seconds
-                and (checked_time is None or checked_time < activity_time)
+                elapsed >= timeout_seconds and checked_time < activity_time
             )
         except (TypeError, ValueError, OverflowError):
             history_check_required = True
