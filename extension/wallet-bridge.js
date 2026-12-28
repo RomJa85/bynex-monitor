@@ -900,6 +900,22 @@
                     /\/api\/wallet-balance$/,
                     "/api/orders/transactions"
                 );
+                // For every newly attached order ID, verify closed-order history
+                // immediately. This is especially important for arbitrage legs:
+                // they are expected to fill at once and may never appear as open.
+                if (state.history_check_required === true) {
+                    const historySynced = await syncOrderHistory(
+                        token, activeInstance,
+                        {
+                            orderId: String(state.order_id),
+                            fromTimestamp: state.history_from_ms
+                        }
+                    );
+                    if (historySynced === true) {
+                        diagnostic.history_checked_at = new Date().toISOString();
+                        diagnostic.history_sync_completed = true;
+                    }
+                }
                 const cancelState = state.cancel_operation?.state;
                 const shouldVerifyCancellation = state.cancel_requested === true
                     && ["awaiting_verification", "uncertain", "confirmed"].includes(cancelState);
@@ -920,22 +936,7 @@
                         { diagnostics: diagnostic }
                     );
                 }
-                // For every newly attached order ID, verify closed-order history
-                // immediately. This is especially important for arbitrage legs:
-                // they are expected to fill at once and may never appear as open.
-                if (state.history_check_required === true) {
-                    const historySynced = await syncOrderHistory(
-                        token, activeInstance,
-                        {
-                            orderId: String(state.order_id),
-                            fromTimestamp: state.history_from_ms
-                        }
-                    );
-                    if (historySynced === true) {
-                        diagnostic.history_checked_at = new Date().toISOString();
-                        diagnostic.history_sync_completed = true;
-                    }
-                }
+
                 const configuredInterval = Number(state.poll_interval_ms);
                 const baseInterval = Number.isInteger(configuredInterval)
                     ? Math.min(5000, Math.max(100, configuredInterval))
