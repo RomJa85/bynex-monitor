@@ -1174,8 +1174,8 @@ input[type="checkbox"] {
         <h2>История арбитража</h2><span id="currentArbitrageIndicator" class="current-arbitrage-indicator" title="Нет актуальной прибыльной цепочки" aria-label="Нет актуальной прибыльной цепочки"></span>
         <div id="activeArbitrageExecution" class="history-meta" hidden></div>
         <div class="history-actions">
-            <button type="button" id="startArbitrageLiveTest" class="history-secondary">Тестовая цепочка · 2 USDT</button>
-            <span class="history-meta">Реальные ордера BYNEX: USDT → USD → SOL → USDT. Отрицательная маржа не останавливает тест.</span>
+            <button type="button" id="startArbitrageLiveTest" class="history-secondary">Тестовая цепочка · 6 BYN</button>
+            <span class="history-meta">Реальные ордера BYNEX: BYN → USDT → SOL → BYN. Отрицательная маржа не останавливает тест.</span>
         </div>
         <div class="history-toolbar">
             <label>Дата с <input type="date" id="historyDateFrom"></label>
@@ -4518,10 +4518,10 @@ document.getElementById("historyExportAllJson").addEventListener("click", () => 
 document.getElementById("historyExportFilteredCsv").addEventListener("click", () => exportArbitrageHistory("csv", "filtered"));
 document.getElementById("historyExportFilteredJson").addEventListener("click", () => exportArbitrageHistory("json", "filtered"));
 document.getElementById("startArbitrageLiveTest").addEventListener("click", async () => {
-    if (!window.confirm("Запустить РЕАЛЬНУЮ тестовую цепочку BYNEX на 2 USDT?\n\n" +
-        "Три автоматических лимитных ордера: USDT → USD → SOL → USDT.\n" +
+    if (!window.confirm("Запустить РЕАЛЬНУЮ тестовую цепочку BYNEX на 6 BYN?\n\n" +
+        "Три автоматических лимитных ордера: BYN → USDT → SOL → BYN.\n" +
         "Отрицательная маржа не остановит тест. Возможны убыток и остаток в промежуточной валюте.\n" +
-        "При ошибке цепочка остановится без дополнительных сделок. Пользовательские ордера не отменяются.")) return;
+        "При ошибке цепочка остановится без дополнительных сделок. Ордера, блокирующие стартовый BYN, могут быть отменены для освобождения баланса.")) return;
     const button = document.getElementById("startArbitrageLiveTest");
     button.disabled = true;
     try {

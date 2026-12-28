@@ -2385,14 +2385,18 @@ def is_live_test_execution(execution):
 
 
 def live_test_route_is_exact(route):
-    if not isinstance(route, dict) or str(route.get("currency") or "").upper() != "USDT":
+    if not isinstance(route, dict) or str(route.get("currency") or "").upper() != "BYN":
         return False
     try:
-        if Decimal(str(route.get("amount"))) != Decimal("2"):
+        if Decimal(str(route.get("amount"))) != Decimal("6"):
             return False
     except (InvalidOperation, TypeError, ValueError):
         return False
-    expected = [("USDT-USD", "sell", "USDT", "USD"), ("SOL-USD", "buy", "USD", "SOL"), ("SOL-USDT", "sell", "SOL", "USDT")]
+    expected = [
+        ("USDT-BYN", "buy", "BYN", "USDT"),
+        ("SOL-USDT", "buy", "USDT", "SOL"),
+        ("SOL-BYN", "sell", "SOL", "BYN"),
+    ]
     steps = route.get("steps")
     if not isinstance(steps, list) or len(steps) != 3:
         return False
@@ -2400,7 +2404,12 @@ def live_test_route_is_exact(route):
         edge = step.get("edge") if isinstance(step, dict) else None
         if not isinstance(edge, dict):
             return False
-        actual = (str(edge.get("pair") or "").upper(), str(edge.get("side") or "").lower(), str(edge.get("from") or "").upper(), str(edge.get("to") or "").upper())
+        actual = (
+            str(edge.get("pair") or "").upper(),
+            str(edge.get("side") or "").lower(),
+            str(edge.get("from") or "").upper(),
+            str(edge.get("to") or "").upper(),
+        )
         if actual != target:
             return False
     return True
@@ -2408,12 +2417,12 @@ def live_test_route_is_exact(route):
 
 def build_live_test_route(order_books, fee):
     edges = build_arbitrage_edges(order_books, fee)
-    routes = find_arbitrage(edges, "USDT", 2.0, -100000.0)
+    routes = find_arbitrage(edges, "BYN", 6.0, -100000.0)
     return next((route for route in routes if live_test_route_is_exact(route)), None)
 
 
 def persist_arbitrage_execution_plan(route, config_snapshot, execution_mode="auto"):
-    """Persist a normal auto chain or the strictly bounded 2 USDT live test."""
+    """Persist a normal auto chain or the strictly bounded 6 BYN live test."""
     if not isinstance(config_snapshot, dict):
         raise ValueError("Некорректный снимок конфигурации")
     with lock:
@@ -2429,7 +2438,7 @@ def persist_arbitrage_execution_plan(route, config_snapshot, execution_mode="aut
         if arb.get("auto_execution_enabled", False):
             raise ValueError("Перед тестом выключите обычное автоисполнение")
         if not live_test_route_is_exact(route):
-            raise ValueError("Тест разрешает только цепочку USDT → USD → SOL → USDT на 2 USDT")
+            raise ValueError("Тест разрешает только цепочку BYN → USDT → SOL → BYN на 6 BYN")
         live_config_snapshot["execution_mode"] = "live_test"
     elif execution_mode == "manual":
         try:
@@ -6534,7 +6543,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                 if arbitrage_execution_store is None or arbitrage_execution_store.get_active_execution() is not None:
                     raise ValueError("Уже выполняется другая цепочка или хранилище недоступно")
                 books = []
-                for pair in ("USDT-USD", "SOL-USD", "SOL-USDT"):
+                for pair in ("USDT-BYN", "SOL-USDT", "SOL-BYN"):
                     bids, asks, _fetched = refresh_orderbook(pair, max_age_seconds=0)
                     if not bids or not asks:
                         raise ValueError("Нет актуального стакана для " + pair)
@@ -6546,8 +6555,8 @@ class BynexHandler(SimpleHTTPRequestHandler):
                     raise ValueError("Тестовый маршрут должен содержать ровно три этапа")
                 created = persist_arbitrage_execution_plan(route, current, execution_mode="live_test")
                 self.send_json(200, {"ok": True, "execution_id": created["execution_id"],
-                    "mode": "live_test", "start_currency": "USDT", "start_amount": "2",
-                    "route": ["USDT", "USD", "SOL", "USDT"],
+                    "mode": "live_test", "start_currency": "BYN", "start_amount": "6",
+                    "route": ["BYN", "USDT", "SOL", "BYN"],
                     "forecast_profit": route.get("profit"), "forecast_margin": route.get("margin")})
             except ValueError as error:
                 self.send_json(400, {"error": str(error)})
