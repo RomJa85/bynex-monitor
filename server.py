@@ -940,6 +940,7 @@ def get_active_arbitrage_order_polling_state():
     poll_diagnostics = leg_facts.get("arbitrage_poll_diagnostics")
     poll_diagnostics = poll_diagnostics if isinstance(poll_diagnostics, dict) else {}
     history_checked_at = poll_diagnostics.get("history_checked_at")
+    history_confirmation = leg_facts.get("order_history_confirmation")
     # The first targeted history lookup is required as soon as the placement
     # response has supplied an order ID. A fast fill may already be absent
     # from the open-order list, so do not wait for the inactivity timeout.
@@ -959,6 +960,16 @@ def get_active_arbitrage_order_polling_state():
             )
         except (TypeError, ValueError, OverflowError):
             history_check_required = True
+    # An open-order-list miss only proves that the order disappeared from the
+    # open list. While cancellation is pending, keep querying exact-ID history
+    # until BYNEX supplies an authoritative terminal category.
+    awaiting_terminal_history = (
+        execution.get("state") == "cancelling_remainder"
+        or leg.get("state") in ("cancel_requested", "cancelled")
+        or execution.get("stop_reason") == "user_cancel_requested"
+    )
+    if awaiting_terminal_history and not isinstance(history_confirmation, dict):
+        history_check_required = True
     return {
         "active": True,
         "execution_id": execution.get("execution_id"),
@@ -1079,11 +1090,8 @@ def _process_order_transactions_unlocked(order_id, transactions, open_order_abse
                 if order_amount > 0 else Decimal("0")
             )
             final_status = (
-                "Исполнен полностью"
-                if is_arbitrage_cancel and order_amount > 0
-                and executed_amount >= order_amount
-                else "Частично исполнен, остаток отменён"
-                if is_arbitrage_cancel and executed_amount > 0
+                "Ожидает подтверждения истории BYNEX"
+                if is_arbitrage_cancel
                 else "Отменён без исполнения"
             )
             closed = {
@@ -1151,49 +1159,26 @@ def _process_order_transactions_unlocked(order_id, transactions, open_order_abse
                         checked_at=utc_now(),
                     )
                     if close_confirmed:
-                        fill_progress = arbitrage_execution_store.get_leg_fill_progress(
+                        # The fresh open-order list confirms disappearance,
+                        # not whether the order filled or was cancelled.
+                        # Keep the leg non-terminal until exact-ID BYNEX
+                        # closed-order history supplies its final category.
+                        current_leg = arbitrage_execution_store.get_leg(
                             execution_leg["execution_id"],
                             execution_leg["leg_index"],
                         )
-                        terminal_leg_state = (
-                            "filled" if fill_progress["fully_filled"]
-                            else "partially_filled_cancelled"
-                            if fill_progress["has_fills"]
-                            else "cancelled"
-                        )
-                        arbitrage_execution_store.set_leg_state(
-                            execution_leg["execution_id"],
-                            execution_leg["leg_index"],
-                            terminal_leg_state,
-                            facts={
-                                "cancel_confirmed_at": utc_now(),
-                                "cancel_confirmation_source": "fresh_open_order_list",
-                            },
-                        )
-                        current_execution = arbitrage_execution_store.get_execution(
-                            execution_leg["execution_id"]
-                        )
-                        if (
-                            current_execution
-                            and current_execution.get("stop_reason") == "user_cancel_requested"
+                        if current_leg and current_leg.get("state") not in (
+                            "filled", "partially_filled_cancelled", "failed"
                         ):
-                            finalize_arbitrage_user_cancelled(
+                            arbitrage_execution_store.set_leg_state(
                                 execution_leg["execution_id"],
                                 execution_leg["leg_index"],
-                            )
-                        elif Decimal(fill_progress["filled_amount"]) <= 0:
-                            arbitrage_execution_store.finalize_execution(
-                                execution_leg["execution_id"],
-                                False,
-                                {},
-                                stop_reason="order_cancelled_without_fills",
-                            )
-                        else:
-                            arbitrage_execution_store.set_execution_state(
-                                execution_leg["execution_id"],
-                                "reconciling",
-                                reason="remainder_cancelled",
-                                current_leg=execution_leg["leg_index"],
+                                current_leg["state"],
+                                facts={
+                                    "open_order_absent_at": utc_now(),
+                                    "close_confirmation_source": "fresh_open_order_list_provisional",
+                                    "awaiting_order_history_confirmation": True,
+                                },
                             )
         except (ValueError, sqlite3.Error) as execution_error:
             print("ARBITRAGE EXECUTION: транзакции не сохранены ({}).".format(
