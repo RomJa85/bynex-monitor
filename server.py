@@ -3249,6 +3249,22 @@ def advance_arbitrage_inactivity_timeout():
         # Recover a crash after the confirmed cancel and durable leg-state write,
         # but before the parent execution was advanced.
         if leg.get("state") in ("cancelled", "filled", "partially_filled_cancelled"):
+            leg_facts = leg.get("facts") if isinstance(leg.get("facts"), dict) else {}
+            if (
+                leg.get("state") == "cancelled"
+                and not isinstance(leg_facts.get("order_history_confirmation"), dict)
+            ):
+                # Recover legacy/provisional cancellations without treating
+                # open-order-list absence as an authoritative terminal result.
+                arbitrage_execution_store.set_execution_state(
+                    execution["execution_id"], "paused",
+                    reason="awaiting_order_history_confirmation",
+                    current_leg=leg_index,
+                )
+                return {
+                    "advanced": False,
+                    "reason": "waiting_for_order_history_confirmation",
+                }
             progress = arbitrage_execution_store.get_leg_fill_progress(
                 execution["execution_id"], leg_index
             )
