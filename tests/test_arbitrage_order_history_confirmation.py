@@ -133,12 +133,12 @@ class ArbitrageOrderHistoryConfirmationTests(unittest.TestCase):
             "sum": "99.99",
             "closeDate": "2026-12-28T18:00:00Z",
         }
-        with patch.object(server, "arbitrage_execution_store", self.store), \\
+        with patch.object(server, "arbitrage_execution_store", self.store), \
              patch.object(server, "orders_state", {
                  "open": {}, "pending": {}, "closed": [],
                  "history_records": {}, "updated_at": None,
-             }), \\
-             patch.object(server, "persist_orders_state"), \\
+             }), \
+             patch.object(server, "persist_orders_state"), \
              patch.object(server, "retry_order_notifications"):
             server.process_order_history("Bynex", "completed", record)
 
@@ -161,7 +161,7 @@ class ArbitrageOrderHistoryConfirmationTests(unittest.TestCase):
             self.execution_id, "cancelling_remainder",
             reason="no_new_transactions_timeout", current_leg=0,
         )
-        with patch.object(server, "arbitrage_execution_store", self.store), \\
+        with patch.object(server, "arbitrage_execution_store", self.store), \
              patch.object(server, "admin_settings", {
                  "server": {
                      "arbitrage_no_transaction_timeout_seconds": 5,
