@@ -4521,7 +4521,7 @@ document.getElementById("startArbitrageLiveTest").addEventListener("click", asyn
     if (!window.confirm("Запустить РЕАЛЬНУЮ тестовую цепочку BYNEX на 6 BYN?\n\n" +
         "Три автоматических лимитных ордера: BYN → USDT → SOL → BYN.\n" +
         "Отрицательная маржа не остановит тест. Возможны убыток и остаток в промежуточной валюте.\n" +
-        "При ошибке цепочка остановится без дополнительных сделок. Пользовательские ордера не отменяются.")) return;
+        "При ошибке цепочка остановится без дополнительных сделок. Ордера, блокирующие стартовый BYN, могут быть отменены для освобождения баланса.")) return;
     const button = document.getElementById("startArbitrageLiveTest");
     button.disabled = true;
     try {
