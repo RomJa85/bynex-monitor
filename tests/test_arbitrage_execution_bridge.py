@@ -505,6 +505,11 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
             self.execution_id, 0, self.request_id,
             order_id="5852669117", command_state="completed",
         )
+        self.store.set_leg_state(self.execution_id, 0, "cancel_requested")
+        self.store.set_execution_state(
+            self.execution_id, "cancelling_remainder",
+            reason="no_new_transactions_timeout", current_leg=0,
+        )
         bridge_store = Mock()
         bridge_store.get_order_close_operation.return_value = {
             "state": "awaiting_verification", "source": "arbitrage",
@@ -533,8 +538,8 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
             result["final_status"], "Ожидает подтверждения истории BYNEX"
         )
         execution = self.store.get_execution(self.execution_id)
-        self.assertEqual(execution["state"], "order_open")
-        self.assertEqual(execution["legs"][0]["state"], "order_open")
+        self.assertEqual(execution["state"], "cancelling_remainder")
+        self.assertEqual(execution["legs"][0]["state"], "cancel_requested")
         self.assertEqual(len(execution["legs"][0]["transactions"]), 1)
 
     def test_arbitrage_cancel_does_not_depend_on_cached_open_order(self):
