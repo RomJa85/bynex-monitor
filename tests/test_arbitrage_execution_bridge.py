@@ -281,6 +281,10 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
             datetime.now(timezone.utc) - timedelta(seconds=12)
         ).isoformat()
         recent_poll = datetime.now(timezone.utc).isoformat()
+        self.store.set_leg_state(
+            self.execution_id, 0, "order_open",
+            facts={"arbitrage_poll_diagnostics": {"history_checked_at": recent_poll}},
+        )
         bridge_store = Mock()
         bridge_store.get_order_close_operation.return_value = {
             "state": "queued", "source": "arbitrage",
@@ -1005,6 +1009,12 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
 
     def test_no_fill_timeout_cancels_open_order_after_five_seconds(self):
         store, execution = self.make_open_execution_for_timeout(age_seconds=8)
+        store.set_leg_state(
+            execution["execution_id"], 0, "order_open",
+            facts={"arbitrage_poll_diagnostics": {
+                "history_checked_at": datetime.now(timezone.utc).isoformat()
+            }},
+        )
         bridge_store = Mock()
         bridge_store.get_order_close_operation.return_value = None
         bridge_store.enqueue_order_cancel.return_value = {
@@ -1029,6 +1039,12 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
     def test_partial_fill_timeout_uses_last_new_transaction_timestamp(self):
         store, execution = self.make_open_execution_for_timeout(
             partial_amount="5", age_seconds=8
+        )
+        store.set_leg_state(
+            execution["execution_id"], 0, "order_open",
+            facts={"arbitrage_poll_diagnostics": {
+                "history_checked_at": datetime.now(timezone.utc).isoformat()
+            }},
         )
         bridge_store = Mock()
         bridge_store.get_order_close_operation.return_value = None
