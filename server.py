@@ -1267,10 +1267,20 @@ def process_order_history(exchange_name, category, record):
     now = utc_now()
     was_tracked = False
 
+    # Preserve the existing conflict rule: contradictory history categories
+    # are diagnostic evidence, not a basis for changing an execution state.
+    with lock:
+        conflicting_history = any(
+            item.get("exchange_name", "Bynex") == exchange_name
+            and str(item.get("order_id")) == order_id
+            and item.get("category") != category
+            for item in orders_state.setdefault("history_records", {}).values()
+        )
+
     # BYNEX closed-order history is authoritative for an arbitrage leg's
     # terminal status. Reconcile before the idempotent history write so a
     # retry can recover an interruption after the exchange record arrived.
-    if arbitrage_execution_store is not None:
+    if arbitrage_execution_store is not None and not conflicting_history:
         execution_leg = arbitrage_execution_store.find_leg_by_order_id(order_id)
         active_execution = arbitrage_execution_store.get_active_execution()
         if (
