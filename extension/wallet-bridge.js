@@ -900,6 +900,22 @@
                     /\/api\/wallet-balance$/,
                     "/api/orders/transactions"
                 );
+                // For every newly attached order ID, verify closed-order history
+                // immediately. This is especially important for arbitrage legs:
+                // they are expected to fill at once and may never appear as open.
+                if (state.history_check_required === true) {
+                    const historySynced = await syncOrderHistory(
+                        token, activeInstance,
+                        {
+                            orderId: String(state.order_id),
+                            fromTimestamp: state.history_from_ms
+                        }
+                    );
+                    if (historySynced === true) {
+                        diagnostic.history_checked_at = new Date().toISOString();
+                        diagnostic.history_sync_completed = true;
+                    }
+                }
                 const cancelState = state.cancel_operation?.state;
                 const shouldVerifyCancellation = state.cancel_requested === true
                     && ["awaiting_verification", "uncertain", "confirmed"].includes(cancelState);
@@ -920,19 +936,7 @@
                         { diagnostics: diagnostic }
                     );
                 }
-                if (state.history_check_required === true) {
-                    const historySynced = await syncOrderHistory(
-                        token, activeInstance,
-                        {
-                            orderId: String(state.order_id),
-                            fromTimestamp: state.history_from_ms
-                        }
-                    );
-                    if (historySynced === true) {
-                        diagnostic.history_checked_at = new Date().toISOString();
-                        diagnostic.history_sync_completed = true;
-                    }
-                }
+
                 const configuredInterval = Number(state.poll_interval_ms);
                 const baseInterval = Number.isInteger(configuredInterval)
                     ? Math.min(5000, Math.max(100, configuredInterval))
@@ -1442,68 +1446,57 @@
                 };
             }
 
-            setCommandStage(command, "POST успешен; проверка ID в списке открытых ордеров");
-            let found = false;
-            let verificationError = null;
-            try {
-                for (let attempt = 0; attempt < 3 && !found; attempt += 1) {
-                    if (attempt > 0) {
-                        await new Promise(resolve => setTimeout(resolve, 400));
+            // A successful BYNEX placement response with a valid ID is the
+            // placement confirmation. For server-triggered arbitrage, do not
+            // look for the order in the open list: the limit order is expected
+            // to execute immediately and may already be in closed-order history.
+            const serverTriggered = params.source === "server_trigger";
+            if (serverTriggered) {
+                setCommandStage(command, "BYNEX вернул ID; передача ID серверу для проверки истории исполнения");
+                return {
+                    ok: true,
+                    started_at: startedAt,
+                    duration_ms: Math.max(0, Math.round(performance.now() - started)),
+                    result: {
+                        outcome: "confirmed",
+                        order_id: orderId,
+                        pair,
+                        side: params.side,
+                        amount: baseAmountText,
+                        price: String(price),
+                        confirmation_source: "bynex_placement_response"
                     }
-                    const listResult = await fetchTextWithTimeout(
-                        "https://bynex.io/trading/ru/api/order/list/trading?page=1&pageSize=25&status=confirmed&status=notConfirmed",
-                        {
-                            method: "GET",
-                            headers: {
-                                "Accept": "application/json, text/plain, */*",
-                                "Authorization": "Bearer " + token
-                            },
-                            referrer: "https://bynex.io/trading/ru/wallets",
-                            mode: "cors",
-                            credentials: "include",
-                            cache: "no-store"
-                        },
-                        10000,
-                        "open_orders"
-                    );
-                    const listResponse = listResult.response;
-                    if (!listResponse.ok) throw new Error("open_orders_http_" + listResponse.status);
-                    let listPayload;
-                    try { listPayload = JSON.parse(listResult.text); }
-                    catch { throw new Error("invalid_open_orders_json"); }
-                    const openOrders = extractOrderList(listPayload);
-                    if (openOrders === null) throw new Error("invalid_open_orders_response");
-                    found = openOrders.some(item => String(item?.id ?? "") === orderId);
-                }
-            } catch (error) {
-                verificationError = String(error?.message || error).slice(0, 250);
+                };
             }
 
-            if (found) {
-                // Refresh the server-side open-order snapshot before reporting success.
+            // Manual placement also trusts the ID returned by BYNEX. Refresh
+            // the regular order snapshot for the UI, but do not try to prove the
+            // ID by searching the open list: a fast fill may already be closed.
+            if (!serverTriggered) {
+                setCommandStage(command, "ID получен; обновление снимка ордеров");
                 try {
                     await pollOrders();
                 } catch (error) {
                     bridgeLogger.warn(
-                        "Ордер подтверждён BYNEX, но снимок открытых ордеров не обновлён:",
+                        "ID ордера получен BYNEX, но снимок ордеров не обновлён:",
                         error?.message || String(error)
                     );
                 }
+            } else {
+                setCommandStage(command, "BYNEX вернул ID; ожидание проверки истории исполнения");
             }
-
-            setCommandStage(command, found ? "Ордер найден в открытых ордерах" : "Проверка ордера не подтвердила его наличие");
             return {
                 ok: true,
                 started_at: startedAt,
                 duration_ms: Math.max(0, Math.round(performance.now() - started)),
                 result: {
-                    outcome: found ? "confirmed" : "uncertain",
+                    outcome: "confirmed",
                     order_id: orderId,
                     pair,
                     side: params.side,
                     amount: baseAmountText,
                     price: String(price),
-                    verification_error: verificationError
+                    confirmation_source: "bynex_placement_response"
                 }
             };
         }

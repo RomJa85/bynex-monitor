@@ -335,7 +335,17 @@ class ArbitrageExecutionStore:
             if row is None:
                 raise ValueError("Этап не найден")
             old_state = row["state"]
-            if old_state in ("filled", "cancelled", "failed") and new_state != old_state:
+            authoritative_history_upgrade = (
+                old_state == "cancelled"
+                and new_state in ("filled", "partially_filled_cancelled")
+                and isinstance(facts, dict)
+                and isinstance(facts.get("order_history_confirmation"), dict)
+            )
+            if (
+                old_state in ("filled", "cancelled", "failed")
+                and new_state != old_state
+                and not authoritative_history_upgrade
+            ):
                 raise ValueError("Нельзя изменить завершённый этап")
             merged_facts = _decode(row["facts_json"], {})
             if facts:

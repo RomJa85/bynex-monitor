@@ -80,6 +80,102 @@ class ArbitrageOrderHistoryConfirmationTests(unittest.TestCase):
             self.store.get_leg(self.execution_id, 0)["state"], "filled"
         )
 
+    def test_newly_attached_order_requires_immediate_history_check(self):
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "admin_settings", {
+                 "server": {
+                     "arbitrage_no_transaction_timeout_seconds": 5,
+                     "arbitrage_transaction_poll_interval_ms": 500,
+                 }
+             }), \
+             patch.object(
+                 self.store, "get_leg_fill_progress",
+                 return_value={
+                     "requested_amount": "100",
+                     "filled_amount": "0",
+                     "remaining_amount": "100",
+                     "fully_filled": False,
+                     "has_fills": False,
+                     "activity_reference_at": None,
+                 },
+             ):
+            state = server.get_active_arbitrage_order_polling_state()
+
+        self.assertTrue(state["active"])
+        self.assertTrue(state["history_check_required"])
+        self.assertEqual(state["order_id"], self.order_id)
+        self.assertEqual(state["history_from_ms"], int(
+            datetime.fromisoformat(
+                self.store.get_execution(self.execution_id)["created_at"].replace("Z", "+00:00")
+            ).timestamp() * 1000
+        ))
+
+
+    def test_cancelled_leg_can_be_corrected_by_authoritative_completed_history(self):
+        self.store.set_leg_state(
+            self.execution_id, 0, "cancelled",
+            facts={
+                "close_confirmation_source": "fresh_open_order_list_provisional",
+                "awaiting_order_history_confirmation": True,
+            },
+        )
+        self.store.set_execution_state(
+            self.execution_id, "cancelling_remainder",
+            reason="no_new_transactions_timeout", current_leg=0,
+        )
+        record = {
+            "order": {
+                "id": self.order_id,
+                "amount": "100",
+                "rest": "0",
+                "executionPercent": "100",
+                "currencyPair": "LTC-USDT",
+                "orderType": "sellLimitOrder",
+                "price": "10",
+            },
+            "sum": "99.99",
+            "closeDate": "2026-12-28T18:00:00Z",
+        }
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "orders_state", {
+                 "open": {}, "pending": {}, "closed": [],
+                 "history_records": {}, "updated_at": None,
+             }), \
+             patch.object(server, "persist_orders_state"), \
+             patch.object(server, "retry_order_notifications"):
+            server.process_order_history("Bynex", "completed", record)
+
+        leg = self.store.get_leg(self.execution_id, 0)
+        execution = self.store.get_execution(self.execution_id)
+        self.assertEqual(leg["state"], "filled")
+        self.assertEqual(
+            leg["facts"]["order_history_confirmation"]["category"], "completed"
+        )
+        self.assertEqual(execution["state"], "reconciling")
+
+    def test_cancel_requested_leg_keeps_requesting_history_after_a_successful_empty_lookup(self):
+        self.store.set_leg_state(
+            self.execution_id, 0, "cancel_requested",
+            facts={"arbitrage_poll_diagnostics": {
+                "history_checked_at": datetime.now(timezone.utc).isoformat()
+            }},
+        )
+        self.store.set_execution_state(
+            self.execution_id, "cancelling_remainder",
+            reason="no_new_transactions_timeout", current_leg=0,
+        )
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "admin_settings", {
+                 "server": {
+                     "arbitrage_no_transaction_timeout_seconds": 5,
+                     "arbitrage_transaction_poll_interval_ms": 500,
+                 }
+             }):
+            state = server.get_active_arbitrage_order_polling_state()
+
+        self.assertTrue(state["history_check_required"])
+        self.assertTrue(state["cancel_requested"])
+
     def test_timeout_waits_for_targeted_history_check_before_cancel(self):
         stale_activity = (
             datetime.now(timezone.utc) - timedelta(seconds=10)
