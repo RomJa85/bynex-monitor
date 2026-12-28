@@ -920,6 +920,9 @@
                         { diagnostics: diagnostic }
                     );
                 }
+                // For every newly attached order ID, verify closed-order history
+                // immediately. This is especially important for arbitrage legs:
+                // they are expected to fill at once and may never appear as open.
                 if (state.history_check_required === true) {
                     const historySynced = await syncOrderHistory(
                         token, activeInstance,
@@ -1442,7 +1445,32 @@
                 };
             }
 
-            setCommandStage(command, "POST успешен; проверка ID в списке открытых ордеров");
+            // A successful BYNEX placement response with a valid ID is the
+            // placement confirmation. For server-triggered arbitrage, do not
+            // look for the order in the open list: the limit order is expected
+            // to execute immediately and may already be in closed-order history.
+            const serverTriggered = params.source === "server_trigger";
+            if (serverTriggered) {
+                setCommandStage(command, "BYNEX вернул ID; передача ID серверу для проверки истории исполнения");
+                return {
+                    ok: true,
+                    started_at: startedAt,
+                    duration_ms: Math.max(0, Math.round(performance.now() - started)),
+                    result: {
+                        outcome: "confirmed",
+                        order_id: orderId,
+                        pair,
+                        side: params.side,
+                        amount: baseAmountText,
+                        price: String(price),
+                        confirmation_source: "bynex_placement_response"
+                    }
+                };
+            }
+
+            // Manual placement keeps its open-order snapshot refresh, while
+            // the exchange ID itself is already known from the POST response.
+            setCommandStage(command, "POST успешен; обновление списка открытых ордеров");
             let found = false;
             let verificationError = null;
             try {
@@ -1480,29 +1508,31 @@
             }
 
             if (found) {
-                // Refresh the server-side open-order snapshot before reporting success.
                 try {
                     await pollOrders();
                 } catch (error) {
                     bridgeLogger.warn(
-                        "Ордер подтверждён BYNEX, но снимок открытых ордеров не обновлён:",
+                        "Ордер найден в открытых ордерах, но снимок не обновлён:",
                         error?.message || String(error)
                     );
                 }
             }
 
-            setCommandStage(command, found ? "Ордер найден в открытых ордерах" : "Проверка ордера не подтвердила его наличие");
+            setCommandStage(command, found ? "Ордер найден в открытых ордерах" : "ID получен; ордер не найден в открытом списке");
             return {
                 ok: true,
                 started_at: startedAt,
                 duration_ms: Math.max(0, Math.round(performance.now() - started)),
                 result: {
-                    outcome: found ? "confirmed" : "uncertain",
+                    // Never discard a valid ID because a later open-order
+                    // snapshot did not contain it (it may already be closed).
+                    outcome: "confirmed",
                     order_id: orderId,
                     pair,
                     side: params.side,
                     amount: baseAmountText,
                     price: String(price),
+                    open_order_found: found,
                     verification_error: verificationError
                 }
             };
