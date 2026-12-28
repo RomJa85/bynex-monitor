@@ -500,7 +500,7 @@ class ArbitrageExecutionStore:
         inserted = 0
         with closing(self._connect()) as connection:
             leg = connection.execute("""
-                SELECT order_id, output_currency, requested_amount, state
+                SELECT order_id, output_currency, requested_amount, state, facts_json
                 FROM arbitrage_execution_legs
                 WHERE execution_id = ? AND leg_index = ?
             """, (execution_id, int(leg_index))).fetchone()
@@ -557,7 +557,13 @@ class ArbitrageExecutionStore:
             )
             has_fills = filled_amount > 0
             old_state = leg["state"]
-            if old_state in (
+            leg_facts = _decode(leg["facts_json"], {})
+            history_confirmation = leg_facts.get("order_history_confirmation") or {}
+            if history_confirmation.get("leg_state") == "filled":
+                # Do not regress an authoritative BYNEX completed-history
+                # status because the transaction endpoint rounds below 100%.
+                new_state = "filled"
+            elif old_state in (
                 "cancel_requested", "partially_filled_cancelled",
                 "cancelled", "paused", "failed",
             ):

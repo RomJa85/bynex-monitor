@@ -928,11 +928,44 @@ def get_active_arbitrage_order_polling_state():
     fill_progress = arbitrage_execution_store.get_leg_fill_progress(
         execution.get("execution_id"), leg_index
     )
+    history_from_ms = None
+    try:
+        created_at = datetime.fromisoformat(
+            str(execution.get("created_at") or "").replace("Z", "+00:00")
+        )
+        history_from_ms = max(0, int(created_at.timestamp() * 1000))
+    except (TypeError, ValueError, OverflowError):
+        pass
+    leg_facts = leg.get("facts") if isinstance(leg.get("facts"), dict) else {}
+    poll_diagnostics = leg_facts.get("arbitrage_poll_diagnostics")
+    poll_diagnostics = poll_diagnostics if isinstance(poll_diagnostics, dict) else {}
+    history_checked_at = poll_diagnostics.get("history_checked_at")
+    history_check_required = False
+    activity_reference_at = fill_progress.get("activity_reference_at")
+    if activity_reference_at:
+        try:
+            activity_time = datetime.fromisoformat(
+                str(activity_reference_at).replace("Z", "+00:00")
+            )
+            elapsed = (datetime.now(timezone.utc) - activity_time).total_seconds()
+            checked_time = (
+                datetime.fromisoformat(str(history_checked_at).replace("Z", "+00:00"))
+                if history_checked_at else None
+            )
+            history_check_required = (
+                elapsed >= timeout_seconds
+                and (checked_time is None or checked_time < activity_time)
+            )
+        except (TypeError, ValueError, OverflowError):
+            history_check_required = True
     return {
         "active": True,
         "execution_id": execution.get("execution_id"),
         "leg_index": leg_index,
         "order_id": order_id,
+        "chain_started_at": execution.get("created_at"),
+        "history_from_ms": history_from_ms,
+        "history_check_required": history_check_required,
         "pair": leg.get("pair"),
         "side": leg.get("side"),
         "requested_amount": fill_progress.get("requested_amount"),
@@ -1233,6 +1266,84 @@ def process_order_history(exchange_name, category, record):
     history_key = order_history_key(exchange_name, category, record)
     now = utc_now()
     was_tracked = False
+
+    # Preserve the existing conflict rule: contradictory history categories
+    # are diagnostic evidence, not a basis for changing an execution state.
+    with lock:
+        conflicting_history = any(
+            item.get("exchange_name", "Bynex") == exchange_name
+            and str(item.get("order_id")) == order_id
+            and item.get("category") != category
+            for item in orders_state.setdefault("history_records", {}).values()
+        )
+
+    # BYNEX closed-order history is authoritative for an arbitrage leg's
+    # terminal status. Reconcile before the idempotent history write so a
+    # retry can recover an interruption after the exchange record arrived.
+    if arbitrage_execution_store is not None and not conflicting_history:
+        execution_leg = arbitrage_execution_store.find_leg_by_order_id(order_id)
+        active_execution = arbitrage_execution_store.get_active_execution()
+        if (
+            execution_leg is not None
+            and active_execution is not None
+            and execution_leg["execution_id"] == active_execution.get("execution_id")
+            and int(execution_leg["leg_index"]) == int(active_execution.get("current_leg", 0))
+        ):
+            if category == "completed" or remaining == 0:
+                history_leg_state = "filled"
+            elif executed > 0:
+                history_leg_state = "partially_filled_cancelled"
+            else:
+                history_leg_state = "cancelled"
+            with arbitrage_execution_lock:
+                latest_execution = arbitrage_execution_store.get_active_execution()
+                if (
+                    latest_execution is not None
+                    and latest_execution.get("execution_id") == execution_leg["execution_id"]
+                    and int(latest_execution.get("current_leg", 0)) == int(execution_leg["leg_index"])
+                ):
+                    arbitrage_execution_store.set_leg_state(
+                        execution_leg["execution_id"],
+                        execution_leg["leg_index"],
+                        history_leg_state,
+                        facts={
+                            "order_history_confirmation": {
+                                "category": category,
+                                "leg_state": history_leg_state,
+                                "amount": format(amount, "f"),
+                                "executed_amount": format(executed, "f"),
+                                "remaining_amount": format(remaining, "f"),
+                                "execution_percent": format(percent, "f"),
+                                "confirmed_at": now,
+                            },
+                        },
+                    )
+                    if history_leg_state == "cancelled":
+                        if latest_execution.get("stop_reason") == "user_cancel_requested":
+                            finalize_arbitrage_user_cancelled(
+                                execution_leg["execution_id"], execution_leg["leg_index"]
+                            )
+                        else:
+                            arbitrage_execution_store.finalize_execution(
+                                execution_leg["execution_id"], False, {},
+                                stop_reason="order_cancelled_without_fills",
+                            )
+                    elif latest_execution.get("stop_reason") == "user_cancel_requested":
+                        finalize_arbitrage_user_cancelled(
+                            execution_leg["execution_id"], execution_leg["leg_index"]
+                        )
+                    else:
+                        arbitrage_execution_store.set_execution_state(
+                            execution_leg["execution_id"],
+                            "reconciling",
+                            reason="order_history_confirmed",
+                            current_leg=execution_leg["leg_index"],
+                            details={
+                                "order_id": order_id,
+                                "history_category": category,
+                                "history_leg_state": history_leg_state,
+                            },
+                        )
 
     with lock:
         records = orders_state.setdefault("history_records", {})
@@ -3290,6 +3401,27 @@ def advance_arbitrage_inactivity_timeout():
         return {
             "advanced": False,
             "reason": "waiting_for_new_transactions",
+            "seconds_without_transactions": max(0, elapsed),
+            "timeout_seconds": timeout_seconds,
+        }
+
+    # Before cancelling an order with no recent fills, require a successful
+    # targeted BYNEX closed-order history query covering the whole chain.
+    # The history category is authoritative even if transaction totals are
+    # slightly below the requested amount due to exchange precision.
+    poll_diagnostics = (leg.get("facts") or {}).get("arbitrage_poll_diagnostics") or {}
+    history_checked_at = poll_diagnostics.get("history_checked_at")
+    try:
+        history_checked_time = (
+            datetime.fromisoformat(str(history_checked_at).replace("Z", "+00:00"))
+            if history_checked_at else None
+        )
+    except (TypeError, ValueError):
+        history_checked_time = None
+    if history_checked_time is None or history_checked_time < activity_time:
+        return {
+            "advanced": False,
+            "reason": "waiting_for_order_history_confirmation",
             "seconds_without_transactions": max(0, elapsed),
             "timeout_seconds": timeout_seconds,
         }

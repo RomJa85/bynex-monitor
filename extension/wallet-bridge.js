@@ -609,8 +609,13 @@
         if (activeInstance.orderHistorySyncing) {
             if (requestedOrderId) {
                 activeInstance.pendingOrderHistoryIds ||= [];
-                if (!activeInstance.pendingOrderHistoryIds.includes(requestedOrderId)) {
-                    activeInstance.pendingOrderHistoryIds.push(requestedOrderId);
+                if (!activeInstance.pendingOrderHistoryIds.some(item =>
+                    String(typeof item === "object" ? item.orderId : item) === requestedOrderId
+                )) {
+                    activeInstance.pendingOrderHistoryIds.push({
+                        orderId: requestedOrderId,
+                        fromTimestamp: options.fromTimestamp
+                    });
                 }
             }
             return false;
@@ -618,6 +623,7 @@
         activeInstance.orderHistorySyncing = true;
         const now = Date.now();
         const targetOrderId = requestedOrderId;
+        const requestedFromTimestamp = Number(options.fromTimestamp);
 
         try {
             const stored = await chrome.storage.local.get({
@@ -651,7 +657,11 @@
             const results = await Promise.allSettled(ORDER_HISTORY_CATEGORIES.map(async category => {
                 const cursor = Number(cursors[category]);
                 const from = targetOrderId
-                    ? now - historyWindowMs
+                    ? (
+                        Number.isFinite(requestedFromTimestamp) && requestedFromTimestamp > 0
+                            ? Math.min(now, Math.floor(requestedFromTimestamp))
+                            : now - historyWindowMs
+                    )
                     : Math.max(
                         now - historyWindowMs,
                         (Number.isFinite(cursor) && cursor > 0 ? cursor : now - historyWindowMs) -
@@ -696,12 +706,14 @@
             return true;
         } finally {
             activeInstance.orderHistorySyncing = false;
-            const nextOrderId = activeInstance.pendingOrderHistoryIds?.shift();
-            if (nextOrderId && instance === activeInstance && !activeInstance.stopped) {
+            const nextOrderRequest = activeInstance.pendingOrderHistoryIds?.shift();
+            if (nextOrderRequest && instance === activeInstance && !activeInstance.stopped) {
+                const nextRequest = typeof nextOrderRequest === "object"
+                    ? nextOrderRequest : { orderId: nextOrderRequest };
                 Promise.resolve().then(() =>
-                    syncOrderHistory(token, activeInstance, { orderId: nextOrderId })
+                    syncOrderHistory(token, activeInstance, nextRequest)
                 ).catch(error => bridgeLogger.warn(
-                    "Отложенная точечная сверка истории ордера " + nextOrderId + ":",
+                    "Отложенная точечная сверка истории ордера " + nextRequest.orderId + ":",
                     error?.message || String(error)
                 ));
             }
@@ -907,6 +919,19 @@
                         String(state.order_id), token, transactionEndpoint.toString(),
                         { diagnostics: diagnostic }
                     );
+                }
+                if (state.history_check_required === true) {
+                    const historySynced = await syncOrderHistory(
+                        token, activeInstance,
+                        {
+                            orderId: String(state.order_id),
+                            fromTimestamp: state.history_from_ms
+                        }
+                    );
+                    if (historySynced === true) {
+                        diagnostic.history_checked_at = new Date().toISOString();
+                        diagnostic.history_sync_completed = true;
+                    }
                 }
                 const configuredInterval = Number(state.poll_interval_ms);
                 const baseInterval = Number.isInteger(configuredInterval)
