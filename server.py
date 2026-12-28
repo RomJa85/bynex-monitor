@@ -1091,7 +1091,12 @@ def _process_order_transactions_unlocked(order_id, transactions, open_order_abse
             )
             final_status = (
                 "Ожидает подтверждения истории BYNEX"
-                if is_arbitrage_cancel
+                if execution_leg is not None
+                else "Исполнен полностью"
+                if is_arbitrage_cancel and order_amount > 0
+                and executed_amount >= order_amount
+                else "Частично исполнен, остаток отменён"
+                if is_arbitrage_cancel and executed_amount > 0
                 else "Отменён без исполнения"
             )
             closed = {
@@ -1105,7 +1110,10 @@ def _process_order_transactions_unlocked(order_id, transactions, open_order_abse
                 "execution_percent": str(execution_percent) if is_arbitrage_cancel else "0",
                 "state": "closed",
                 "final_status": final_status,
-                "close_confirmation_source": "transactions",
+                "close_confirmation_source": (
+                    "fresh_open_order_list_provisional"
+                    if execution_leg is not None else "transactions"
+                ),
                 "closed_at": utc_now(),
                 "notification_sent": True,
             }
