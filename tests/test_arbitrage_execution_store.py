@@ -260,7 +260,7 @@ class ArbitrageExecutionStoreTests(unittest.TestCase):
             "fee": "0.02",
             "feeCurrency": None,
             "totalWithoutFee": "30.00",
-            "totalWithFee": "29.98",
+            "totalWithFee": "30.02",
         }])
 
         actual = self.store.get_leg_actual_output(self.execution_id, 1)
@@ -268,6 +268,59 @@ class ArbitrageExecutionStoreTests(unittest.TestCase):
         self.assertEqual(actual["gross_output"], "10")
         self.assertEqual(actual["net_output"], "10")
         self.assertEqual(actual["fees"], {"BYN": "0.02"})
+
+    def test_missing_fee_currency_for_buy_sol_usd_uses_quote_total_increase(self):
+        self.store.add_leg(
+            self.execution_id, 1, "SOL-USD", "BUY", "USD", "SOL",
+            "2.01", "60.27",
+        )
+        self.store.record_placement_intent(
+            self.execution_id, 1, "request-id-sol-usd-buy-fee-123",
+            "2.01", "60.27",
+        )
+        self.store.attach_placement_result(
+            self.execution_id, 1, "command-sol-usd-buy-fee", "5890245993"
+        )
+        self.store.record_transactions(self.execution_id, 1, [{
+            "id": "3077391548",
+            "amount": "0.03333296",
+            "price": "60.27",
+            "fee": "0.005022443748",
+            "feeCurrency": None,
+            "totalWithoutFee": "2.0089774992",
+            "totalWithFee": "2.013999942948",
+        }])
+
+        actual = self.store.get_leg_actual_output(self.execution_id, 1)
+        self.assertEqual(actual["input_spent"], "2.013999942948")
+        self.assertEqual(actual["gross_output"], "0.03333296")
+        self.assertEqual(actual["net_output"], "0.03333296")
+        self.assertEqual(actual["fees"], {"USD": "0.005022443748"})
+        self.assertEqual(actual["fee_currency_inferences"][0]["currency"], "USD")
+
+    def test_missing_fee_currency_for_buy_rejects_sell_direction_totals(self):
+        self.store.add_leg(
+            self.execution_id, 1, "SOL-USD", "BUY", "USD", "SOL",
+            "2.01", "60.27",
+        )
+        self.store.record_placement_intent(
+            self.execution_id, 1, "request-id-buy-wrong-delta-123",
+            "2.01", "60.27",
+        )
+        self.store.attach_placement_result(
+            self.execution_id, 1, "command-buy-wrong-delta", "5890245994"
+        )
+        self.store.record_transactions(self.execution_id, 1, [{
+            "id": "tx-buy-wrong-delta",
+            "amount": "0.03333296",
+            "price": "60.27",
+            "fee": "0.005022443748",
+            "feeCurrency": None,
+            "totalWithoutFee": "2.0089774992",
+            "totalWithFee": "2.003955055452",
+        }])
+        with self.assertRaisesRegex(ValueError, "не подтверждают валюту"):
+            self.store.get_leg_actual_output(self.execution_id, 1)
 
     def test_missing_fee_currency_is_not_inferred_from_inconsistent_totals(self):
         self.store.add_leg(
