@@ -345,10 +345,10 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
             "open": {}, "pending": {}, "closed": [],
             "history_records": {}, "updated_at": None,
         }
-        with patch.object(server, "arbitrage_execution_store", self.store), \\
-             patch.object(server, "bridge_command_store", bridge_store), \\
-             patch.object(server, "orders_state", state), \\
-             patch.object(server, "persist_orders_state"), \\
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.object(server, "bridge_command_store", bridge_store), \
+             patch.object(server, "orders_state", state), \
+             patch.object(server, "persist_orders_state"), \
              patch.object(server, "retry_order_notifications"):
             result = server.process_order_transactions(
                 "5852669117", [], open_order_absent=True
