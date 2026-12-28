@@ -15,6 +15,7 @@ from diagnostic_journal import DiagnosticJournal
 from balance_history import BalanceHistory
 from arbitrage_execution import ArbitrageExecutionStore
 from order_placement import normalize_order_request, DEFAULT_TAKER_FEE, pair_rules
+from orderbook_cache import OrderBookCache
 from bridge_command_channel import (
     BridgeCommandStore, BridgeTicketStore, PROTOCOL_VERSION,
     encode_websocket_text, encode_websocket_control, receive_websocket_message,
@@ -157,6 +158,10 @@ wake_event = threading.Event()
 # Ограничиваем суммарное число одновременных обращений к BYNEX
 # независимо от количества вкладок и фоновых/браузерных запросов.
 orderbook_upstream_semaphore = threading.BoundedSemaphore(3)
+orderbook_cache = OrderBookCache()
+arbitrage_execution_lock = threading.RLock()
+arbitrage_execution_wake_event = threading.Event()
+arbitrage_execution_thread = None
 diagnostic_journal = DiagnosticJournal(os.path.join(BASE_DIR, "diagnostics"))
 diagnostic_event_store = DiagnosticEventStore(journal=diagnostic_journal)
 bridge_command_store = None
@@ -946,7 +951,7 @@ def get_active_arbitrage_order_polling_state():
         "cancel_operation": cancel_operation,
     }
 
-def process_order_transactions(order_id, transactions, open_order_absent=False):
+def _process_order_transactions_unlocked(order_id, transactions, open_order_absent=False):
     """Store transaction diagnostics and confirm command cancellations via fresh open-list + empty transactions."""
     order_id = str(order_id)
     if not isinstance(transactions, list):
@@ -1170,7 +1175,15 @@ def process_order_transactions(order_id, transactions, open_order_absent=False):
                     )
             except Exception:
                 pass
+    arbitrage_execution_wake_event.set()
     return result
+
+
+def process_order_transactions(order_id, transactions, open_order_absent=False):
+    with arbitrage_execution_lock:
+        return _process_order_transactions_unlocked(
+            order_id, transactions, open_order_absent
+        )
 
 
 def process_order_history(exchange_name, category, record):
@@ -1317,6 +1330,7 @@ def process_order_history(exchange_name, category, record):
         )
     if category != "canceled" and was_tracked:
         retry_order_notifications()
+    arbitrage_execution_wake_event.set()
     return dict(result) if result is not None else None
 
 
@@ -1407,6 +1421,7 @@ def accept_open_orders_snapshot(raw_orders):
         orders_state["updated_at"] = utc_now()
         pending_ids = [item.get("id") for item in orders_state["pending"].values()]
     persist_orders_state()
+    arbitrage_execution_wake_event.set()
     return pending_ids
 
 def request_order_close(exchange_name, order_id, source="manual"):
@@ -1887,6 +1902,22 @@ def fetch_full_orderbook(pair):
         record_timing("upstream_fetch_total", time.perf_counter() - total_started, pair)
 
 
+def refresh_orderbook(pair, max_age_seconds=0):
+    """Return one full book from the shared cache, refreshing only this pair when stale."""
+    normalized_pair = str(pair or "").upper().strip()
+
+    def fetch():
+        bids, asks = fetch_full_orderbook(normalized_pair)
+        if not bids or not asks:
+            raise ValueError("Стакан пуст")
+        return {"bids": bids, "asks": asks}
+
+    book, fetched = orderbook_cache.refresh(
+        normalized_pair, fetch, max_age_seconds=max_age_seconds
+    )
+    return book["bids"], book["asks"], fetched
+
+
 def build_arbitrage_edges(order_books, fee):
     edges = []
     for item in order_books:
@@ -2363,11 +2394,13 @@ def persist_arbitrage_execution_plan(route, config_snapshot, execution_mode="aut
                     "forecast_step": leg["forecast_step"],
                 },
             )
-        return arbitrage_execution_store.set_execution_state(
+        persisted = arbitrage_execution_store.set_execution_state(
             execution_id, "preparing_balance",
             reason="execution_plan_persisted",
             current_leg=0,
         )
+        arbitrage_execution_wake_event.set()
+        return persisted
     except Exception as error:
         try:
             arbitrage_execution_store.set_execution_state(
@@ -2820,7 +2853,7 @@ def advance_arbitrage_cancellation():
     return {"advanced": True, "reason": "chain_cancelled"}
 
 
-def request_arbitrage_chain_cancel(execution_id):
+def _request_arbitrage_chain_cancel_unlocked(execution_id):
     """Persist the stop intent first; cancellation is reconciled asynchronously."""
     if arbitrage_execution_store is None:
         raise RuntimeError("Хранилище автоисполнения не инициализировано")
@@ -2834,10 +2867,16 @@ def request_arbitrage_chain_cancel(execution_id):
         reason="user_cancel_requested",
         current_leg=int(execution.get("current_leg", 0)),
     )
+    arbitrage_execution_wake_event.set()
     return advance_arbitrage_cancellation()
 
 
-def request_arbitrage_chain_force_cancel(execution_id):
+def request_arbitrage_chain_cancel(execution_id):
+    with arbitrage_execution_lock:
+        return _request_arbitrage_chain_cancel_unlocked(execution_id)
+
+
+def _request_arbitrage_chain_force_cancel_unlocked(execution_id):
     """Force-finalize only an execution with no placement intent or exchange fills."""
     if arbitrage_execution_store is None:
         raise RuntimeError("Хранилище автоисполнения не инициализировано")
@@ -2849,8 +2888,15 @@ def request_arbitrage_chain_force_cancel(execution_id):
     )
 
 
-def request_arbitrage_chain_resume(execution_id):
-    """Persist a resume request; market profitability is checked in the monitor loop."""
+def request_arbitrage_chain_force_cancel(execution_id):
+    with arbitrage_execution_lock:
+        result = _request_arbitrage_chain_force_cancel_unlocked(execution_id)
+    wake_event.set()
+    return result
+
+
+def _request_arbitrage_chain_resume_unlocked(execution_id):
+    """Persist a resume request; the event-driven execution worker rechecks profitability."""
     if arbitrage_execution_store is None:
         raise RuntimeError("Хранилище автоисполнения не инициализировано")
     execution = arbitrage_execution_store.get_active_execution()
@@ -2898,7 +2944,13 @@ def request_arbitrage_chain_resume(execution_id):
         reason="user_resume_requested",
         current_leg=leg_index,
     )
+    arbitrage_execution_wake_event.set()
     return {"accepted": True, "execution_id": execution["execution_id"]}
+
+
+def request_arbitrage_chain_resume(execution_id):
+    with arbitrage_execution_lock:
+        return _request_arbitrage_chain_resume_unlocked(execution_id)
 
 
 def advance_arbitrage_resume(order_books, arbitrage_settings):
@@ -3047,6 +3099,7 @@ def advance_arbitrage_resume(order_books, arbitrage_settings):
                     "amount_currency": planned_leg["amount_currency"],
                     "expected_output": planned_leg["expected_output"],
                     "expected_gross_output": planned_leg["expected_gross_output"],
+                    "forecast_limit_price": planned_leg["requested_price"],
                     "latest_calculation": planned_leg["forecast_step"],
                     "balance_ready": False,
                     "balance_attempt": 0,
@@ -3556,6 +3609,7 @@ def advance_arbitrage_after_fill(order_books, arbitrage_settings):
                     "amount_currency": planned_leg["amount_currency"],
                     "expected_output": planned_leg["expected_output"],
                     "expected_gross_output": planned_leg["expected_gross_output"],
+                    "forecast_limit_price": planned_leg["requested_price"],
                     "latest_calculation": planned_leg["forecast_step"],
                     "balance_ready": False,
                     "balance_attempt": 0,
@@ -3593,8 +3647,8 @@ def advance_arbitrage_after_fill(order_books, arbitrage_settings):
     }
 
 
-def advance_arbitrage_placement():
-    """Queue the current leg exactly once, using its persisted placement intent."""
+def advance_arbitrage_placement(order_books=None, arbitrage_settings=None):
+    """Revalidate the remaining route against fresh books before creating placement intent."""
     if arbitrage_execution_store is None or bridge_command_store is None:
         return {"advanced": False, "reason": "execution_storage_unavailable"}
     execution = arbitrage_execution_store.get_active_execution()
@@ -3624,6 +3678,16 @@ def advance_arbitrage_placement():
         return {"advanced": False, "reason": "placement_without_confirmed_balance"}
 
     request_id = str(leg.get("request_id") or "").strip()
+    if order_books is not None and not request_id:
+        validation = revalidate_arbitrage_placement_plan(
+            execution, leg_index, order_books, arbitrage_settings or {}
+        )
+        if not validation.get("ready"):
+            return validation
+        execution = arbitrage_execution_store.get_execution(execution["execution_id"])
+        leg = arbitrage_execution_store.get_leg(execution["execution_id"], leg_index)
+        facts = dict(leg.get("facts") or {})
+        request_id = str(leg.get("request_id") or "").strip()
     if not request_id:
         request_id = "arb-place-{}-{}".format(
             execution["execution_id"], leg_index
@@ -4057,6 +4121,222 @@ def recalculate_arbitrage_remaining_route(remaining_steps, order_books,
     }
 
 
+def build_arbitrage_partial_execution_result(execution, completed_count, reason):
+    """Summarize completed legs without calculating profit for an interrupted chain."""
+    actual_legs = []
+    aggregated_fees = {}
+    residual_assets = {}
+    for completed_leg in (execution.get("legs") or [])[:int(completed_count)]:
+        facts = dict(completed_leg.get("facts") or {})
+        for currency, fee_amount in (facts.get("actual_fees") or {}).items():
+            aggregated_fees[currency] = (
+                Decimal(aggregated_fees.get(currency, "0"))
+                + Decimal(str(fee_amount))
+            )
+        residual_currency = str(
+            facts.get("unspent_input_currency") or ""
+        ).upper()
+        residual_amount = decimal_value(facts.get("unspent_input_amount"))
+        if residual_currency and residual_amount > 0:
+            residual_assets[residual_currency] = (
+                Decimal(residual_assets.get(residual_currency, "0"))
+                + residual_amount
+            )
+        actual_legs.append({
+            "leg_index": completed_leg.get("leg_index"),
+            "pair": completed_leg.get("pair"),
+            "side": completed_leg.get("side"),
+            "input_currency": completed_leg.get("input_currency"),
+            "output_currency": completed_leg.get("output_currency"),
+            "state": completed_leg.get("state"),
+            "requested_amount": completed_leg.get("requested_amount"),
+            "requested_price": completed_leg.get("requested_price"),
+            "facts": facts,
+            "transactions": completed_leg.get("transactions", []),
+        })
+    return {
+        "completed_legs": len(actual_legs),
+        "legs": actual_legs,
+        "fees": {currency: str(amount) for currency, amount in aggregated_fees.items()},
+        "residual_assets": {currency: str(amount) for currency, amount in residual_assets.items()},
+        "profit": None,
+        "profit_currency": None,
+        "reason": reason,
+    }
+
+
+def revalidate_arbitrage_placement_plan(execution, leg_index, order_books,
+                                        arbitrage_settings):
+    """Reprice the full remaining suffix immediately before a new placement."""
+    route_steps = (
+        (execution.get("route_snapshot") or {}).get("steps") or []
+    )[int(leg_index):]
+    required_pairs = {
+        str((step.get("edge") or {}).get("pair") or "").upper()
+        for step in route_steps if isinstance(step, dict)
+    }
+    available_pairs = {
+        str(item.get("pair") or "").upper()
+        for item in (order_books or []) if isinstance(item, dict)
+    }
+    if not required_pairs or not required_pairs.issubset(available_pairs):
+        return {"advanced": False, "ready": False, "reason": "waiting_for_fresh_orderbooks"}
+
+    legs = execution.get("legs") or []
+    if int(leg_index) == 0:
+        input_currency = str(execution.get("start_currency") or "").upper()
+        input_amount = Decimal(str(execution.get("start_amount")))
+        cost_basis = input_amount
+    else:
+        previous_leg = legs[int(leg_index) - 1]
+        previous_facts = dict(previous_leg.get("facts") or {})
+        try:
+            input_currency = str(previous_leg["output_currency"]).upper()
+            input_amount = Decimal(str(previous_facts["actual_net_output"]))
+            cost_basis = Decimal(str(previous_facts["cost_basis_start_currency"]))
+        except (KeyError, InvalidOperation, TypeError, ValueError):
+            return {"advanced": False, "ready": False, "reason": "placement_cost_basis_unavailable"}
+
+    start_currency = str(execution.get("start_currency") or "").upper()
+    try:
+        fee_rate = float((arbitrage_settings or {}).get("fee", 0.1)) / 100.0
+        recalculated = recalculate_arbitrage_remaining_route(
+            route_steps,
+            order_books,
+            input_currency,
+            input_amount,
+            fee_rate,
+            end_currency=start_currency,
+            reference_amount=cost_basis,
+        )
+    except Exception as error:
+        arbitrage_execution_store.set_execution_state(
+            execution["execution_id"], "paused",
+            reason="placement_market_revalidation_failed",
+            current_leg=leg_index,
+            details={"error": str(error)[:500]},
+        )
+        return {"advanced": False, "ready": False, "reason": "placement_market_revalidation_failed"}
+
+    if recalculated is None:
+        reason = "remaining_route_unavailable"
+        arbitrage_execution_store.finalize_execution(
+            execution["execution_id"], False,
+            build_arbitrage_partial_execution_result(execution, leg_index, reason),
+            stop_reason=reason,
+        )
+        return {"advanced": True, "ready": False, "reason": reason}
+
+    gate_route = {
+        "currency": start_currency,
+        "profit": recalculated.get("profit"),
+        "margin": recalculated.get("margin"),
+    }
+    if (
+        not is_live_test_execution(execution)
+        and (
+            recalculated.get("profit") is None
+            or recalculated["profit"] <= 0
+            or not arbitrage_route_meets_threshold(gate_route, arbitrage_settings or {})
+        )
+    ):
+        reason = "market_not_profitable"
+        arbitrage_execution_store.finalize_execution(
+            execution["execution_id"], False,
+            build_arbitrage_partial_execution_result(execution, leg_index, reason),
+            stop_reason=reason,
+        )
+        return {"advanced": True, "ready": False, "reason": reason}
+
+    try:
+        suffix_plan = build_arbitrage_execution_plan(recalculated)
+        if len(suffix_plan["legs"]) != len(route_steps):
+            raise ValueError("Число этапов пересчитанного маршрута изменилось")
+        current_balance_ready = False
+        for offset, planned_leg in enumerate(suffix_plan["legs"], start=int(leg_index)):
+            old_leg = arbitrage_execution_store.get_leg(
+                execution["execution_id"], offset
+            )
+            old_facts = dict(old_leg.get("facts") or {})
+            try:
+                old_input_amount = Decimal(str(old_facts.get("input_amount")))
+                new_input_amount = Decimal(str(planned_leg["input_amount"]))
+            except (InvalidOperation, TypeError, ValueError):
+                old_input_amount = Decimal("-1")
+                new_input_amount = Decimal(str(planned_leg["input_amount"]))
+            same_input = old_input_amount == new_input_amount
+            keep_balance = (
+                offset == int(leg_index)
+                and old_facts.get("balance_ready") is True
+                and same_input
+            )
+            if offset == int(leg_index):
+                current_balance_ready = keep_balance
+            try:
+                old_attempt = int(old_facts.get("balance_attempt", 0))
+            except (TypeError, ValueError):
+                old_attempt = 0
+            new_facts = {
+                "input_amount": planned_leg["input_amount"],
+                "amount_currency": planned_leg["amount_currency"],
+                "expected_output": planned_leg["expected_output"],
+                "expected_gross_output": planned_leg["expected_gross_output"],
+                "forecast_limit_price": planned_leg["requested_price"],
+                    "latest_calculation": planned_leg["forecast_step"],
+                "balance_ready": keep_balance,
+                "balance_attempt": old_attempt if keep_balance else (
+                    old_attempt + 1 if offset == int(leg_index) else 0
+                ),
+                "balance_request_id": (
+                    old_facts.get("balance_request_id", "") if keep_balance else ""
+                ),
+                "balance_cancel_order_id": "",
+            }
+            if offset == int(leg_index):
+                current_book = next(
+                    item["book"] for item in order_books
+                    if str(item.get("pair") or "").upper() == planned_leg["pair"]
+                )
+                new_facts.update({
+                    "placement_market_snapshot_at": utc_now(),
+                    "placement_market_best_bid": str(max(
+                        float(item["price"]) for item in current_book["bids"]
+                    )),
+                    "placement_market_best_ask": str(min(
+                        float(item["price"]) for item in current_book["asks"]
+                    )),
+                    "placement_market_revalidated_at": utc_now(),
+                    "placement_market_profit": str(recalculated["profit"]),
+                    "placement_market_margin": str(recalculated["margin"]),
+                })
+            arbitrage_execution_store.update_pending_leg_plan(
+                execution["execution_id"], offset,
+                planned_leg["requested_amount"], planned_leg["requested_price"],
+                facts=new_facts,
+            )
+    except Exception as error:
+        arbitrage_execution_store.set_execution_state(
+            execution["execution_id"], "paused",
+            reason="placement_market_plan_update_failed",
+            current_leg=leg_index,
+            details={"error": str(error)[:500]},
+        )
+        return {"advanced": False, "ready": False, "reason": "placement_market_plan_update_failed"}
+
+    if not current_balance_ready:
+        arbitrage_execution_store.set_execution_state(
+            execution["execution_id"], "preparing_balance",
+            reason="placement_market_repriced_balance_recheck",
+            current_leg=leg_index,
+        )
+        return {
+            "advanced": True,
+            "ready": False,
+            "reason": "placement_market_repriced_balance_recheck",
+        }
+    return {"advanced": False, "ready": True, "reason": "placement_market_revalidated"}
+
+
 def calculate_arbitrage_routes(order_books, assets, fee, min_margin):
     """Единая функция расчёта для ручного и автоматического арбитража."""
     if len(order_books) < 3:
@@ -4104,7 +4384,7 @@ def run_server_arbitrage(current_config, order_books=None):
         order_books = []
         for pair in pairs:
             try:
-                bids, asks = fetch_full_orderbook(pair)
+                bids, asks, _fetched = refresh_orderbook(pair, max_age_seconds=0)
                 if bids and asks:
                     order_books.append({
                         "pair": pair,
@@ -4146,6 +4426,267 @@ def format_arbitrage_message(route, currency=None, amount=None):
 
 
 
+def refresh_arbitrage_execution_orderbooks(execution, interval_seconds,
+                                             start_leg_index=None,
+                                             transaction_poll_interval_seconds=0.5):
+    """Refresh only the active route suffix; force-refresh the leg about to be placed."""
+    if not isinstance(execution, dict):
+        return []
+    try:
+        current_leg = int(execution.get("current_leg", 0))
+    except (TypeError, ValueError):
+        current_leg = 0
+    state = str(execution.get("state") or "")
+    legs = execution.get("legs") or []
+    current = next((
+        item for item in legs
+        if int(item.get("leg_index", -1)) == current_leg
+    ), None)
+    force_pairs = set()
+    if start_leg_index is None:
+        if state == "placing_order":
+            if current and not current.get("request_id") and not (
+                (current.get("facts") or {}).get("placement_enqueue_attempted") is True
+            ):
+                start_leg_index = current_leg
+                force_pairs.add(str(current.get("pair") or "").upper())
+            else:
+                return []
+        elif state == "resume_requested":
+            start_leg_index = current_leg
+        elif state == "reconciling" or (
+            state == "paused"
+            and execution.get("stop_reason") == "actual_fill_reconciliation_failed"
+        ):
+            start_leg_index = current_leg + 1
+        else:
+            return []
+
+    route_steps = ((execution.get("route_snapshot") or {}).get("steps") or [])
+    pairs = []
+    for step in route_steps[int(start_leg_index):]:
+        edge = step.get("edge") if isinstance(step, dict) else None
+        pair = str((edge or {}).get("pair") or "").upper().strip()
+        if pair and pair not in pairs:
+            pairs.append(pair)
+    if not pairs and current and int(start_leg_index) == current_leg:
+        pair = str(current.get("pair") or "").upper().strip()
+        if pair:
+            pairs.append(pair)
+
+    try:
+        configured_interval = max(0.0, float(interval_seconds))
+    except (TypeError, ValueError):
+        configured_interval = 1.0
+    try:
+        transaction_poll_interval = max(
+            0.1, float(transaction_poll_interval_seconds)
+        )
+    except (TypeError, ValueError):
+        transaction_poll_interval = 0.5
+    # Execution market data must be at least as fresh as the faster of the
+    # regular monitor and transaction polling cadences.
+    freshness = min(configured_interval, transaction_poll_interval)
+    books = []
+    for pair in pairs:
+        started = time.perf_counter()
+        try:
+            bids, asks, fetched = refresh_orderbook(
+                pair,
+                max_age_seconds=0 if pair in force_pairs else freshness,
+            )
+            if fetched:
+                record_orderbook_result(pair, True)
+            books.append({"pair": pair, "book": {"bids": bids, "asks": asks}})
+        except Exception as error:
+            record_backend_orderbook_diagnostic(
+                pair, error, time.perf_counter() - started
+            )
+            record_orderbook_result(pair, False, error)
+            print("ARBITRAGE AUTO: не удалось обновить {} ({}).".format(
+                pair, type(error).__name__
+            ))
+    return books
+
+
+def signal_arbitrage_execution_progress(result):
+    if not isinstance(result, dict) or not result.get("advanced"):
+        return
+    if (
+        arbitrage_execution_store is not None
+        and arbitrage_execution_store.get_active_execution() is None
+    ):
+        # Let the regular monitor dispatch terminal notifications promptly.
+        wake_event.set()
+    else:
+        arbitrage_execution_wake_event.set()
+
+
+def advance_active_arbitrage_execution(arbitrage_settings, interval_seconds,
+                                       transaction_poll_interval_seconds=0.5):
+    """Advance one execution; never hold the state lock while fetching market data."""
+    if arbitrage_execution_store is None:
+        return {"advanced": False, "reason": "execution_storage_unavailable"}
+
+    execution = arbitrage_execution_store.get_active_execution()
+    if not execution:
+        return {"advanced": False, "reason": "no_active_execution"}
+    execution_id = execution["execution_id"]
+    state = execution.get("state")
+    current_leg_index = int(execution.get("current_leg", 0))
+    books = []
+
+    # An open order needs no book refresh unless the inactivity check confirms
+    # that the leg is terminal. The timeout check itself is serialized.
+    if state == "order_open" and execution.get("stop_reason") != "user_cancel_requested":
+        with arbitrage_execution_lock:
+            latest = arbitrage_execution_store.get_active_execution()
+            if (
+                not latest
+                or latest.get("execution_id") != execution_id
+                or latest.get("state") != state
+                or int(latest.get("current_leg", 0)) != current_leg_index
+            ):
+                return {"advanced": False, "reason": "execution_changed_during_check"}
+            result = advance_arbitrage_inactivity_timeout()
+            if result.get("reason") != "order_fully_filled":
+                signal_arbitrage_execution_progress(result)
+                return result
+
+        books = refresh_arbitrage_execution_orderbooks(
+            execution, interval_seconds,
+            start_leg_index=current_leg_index + 1,
+            transaction_poll_interval_seconds=transaction_poll_interval_seconds,
+        )
+        with arbitrage_execution_lock:
+            latest = arbitrage_execution_store.get_active_execution()
+            if (
+                not latest
+                or latest.get("execution_id") != execution_id
+                or int(latest.get("current_leg", 0)) != current_leg_index
+                or latest.get("state") not in ("order_open", "reconciling")
+                or latest.get("stop_reason") != execution.get("stop_reason")
+            ):
+                return {"advanced": False, "reason": "execution_changed_during_market_refresh"}
+            result = advance_arbitrage_after_fill(books, arbitrage_settings)
+            signal_arbitrage_execution_progress(result)
+            return result
+
+    # Market I/O is deliberately outside arbitrage_execution_lock. Bridge and
+    # transaction callbacks must be able to persist their results immediately.
+    if state in ("placing_order", "resume_requested", "reconciling") or (
+        state == "paused"
+        and execution.get("stop_reason") == "actual_fill_reconciliation_failed"
+    ):
+        books = refresh_arbitrage_execution_orderbooks(
+            execution, interval_seconds,
+            transaction_poll_interval_seconds=transaction_poll_interval_seconds,
+        )
+
+    with arbitrage_execution_lock:
+        latest = arbitrage_execution_store.get_active_execution()
+        if (
+            not latest
+            or latest.get("execution_id") != execution_id
+            or latest.get("state") != state
+            or int(latest.get("current_leg", 0)) != current_leg_index
+            or latest.get("stop_reason") != execution.get("stop_reason")
+        ):
+            return {"advanced": False, "reason": "execution_changed_during_market_refresh"}
+
+        result = {"advanced": False, "reason": "state_not_actionable"}
+        if latest.get("stop_reason") == "user_cancel_requested":
+            result = advance_arbitrage_cancellation()
+        elif state == "created":
+            result = advance_arbitrage_plan_persistence()
+        elif state == "resume_requested":
+            result = advance_arbitrage_resume(books, arbitrage_settings)
+        elif state == "preparing_balance":
+            result = advance_arbitrage_balance_preparation()
+        elif state == "placing_order":
+            current_leg = next((
+                item for item in latest.get("legs", [])
+                if int(item.get("leg_index", -1)) == current_leg_index
+            ), None)
+            current_pair = str((current_leg or {}).get("pair") or "").upper()
+            placement_attempted = bool(
+                current_leg
+                and (
+                    current_leg.get("request_id")
+                    or (current_leg.get("facts") or {}).get("placement_enqueue_attempted") is True
+                )
+            )
+            if not any(item["pair"] == current_pair for item in books) and not placement_attempted:
+                result = {"advanced": False, "reason": "waiting_for_fresh_target_orderbook"}
+            else:
+                result = advance_arbitrage_placement(
+                    books if books else None, arbitrage_settings
+                )
+        elif (
+            state == "cancelling_remainder"
+            and latest.get("stop_reason") == "no_new_transactions_timeout"
+        ):
+            result = advance_arbitrage_inactivity_timeout()
+        elif state == "reconciling":
+            result = advance_arbitrage_after_fill(books, arbitrage_settings)
+        elif (
+            state == "paused"
+            and latest.get("stop_reason") == "actual_fill_reconciliation_failed"
+        ):
+            result = advance_arbitrage_after_fill(books, arbitrage_settings)
+
+        signal_arbitrage_execution_progress(result)
+        return result
+
+
+def arbitrage_execution_loop():
+    """Event-driven execution controller; it never runs the full market monitor."""
+    poll_ms = 500
+    settings_checked_at = 0.0
+    while not stop_event.is_set():
+        execution = (
+            arbitrage_execution_store.get_active_execution()
+            if arbitrage_execution_store is not None else None
+        )
+        if execution is None:
+            arbitrage_execution_wake_event.wait(1.0)
+            arbitrage_execution_wake_event.clear()
+            continue
+
+        now = time.monotonic()
+        if now - settings_checked_at >= 5.0:
+            try:
+                server_settings = get_server_settings()
+                poll_ms = int(server_settings.get(
+                    "arbitrage_transaction_poll_interval_ms", 500
+                ))
+            except (TypeError, ValueError, AttributeError):
+                poll_ms = 500
+            poll_ms = min(5000, max(100, poll_ms))
+            settings_checked_at = now
+
+        arbitrage_execution_wake_event.wait(poll_ms / 1000.0)
+        arbitrage_execution_wake_event.clear()
+        if stop_event.is_set():
+            break
+
+        try:
+            with lock:
+                current_config = json.loads(json.dumps(config))
+            arb = current_config.get("arbitrage") or {}
+            advance_active_arbitrage_execution(
+                arb,
+                int(current_config.get("interval", 2)),
+                poll_ms / 1000.0,
+            )
+        except Exception as execution_error:
+            print(
+                "ARBITRAGE AUTO: ошибка событийного контроллера ({}).".format(
+                    type(execution_error).__name__
+                )
+            )
+
+
 def monitor_loop():
     print("MONITOR: фоновый поток запущен.")
     update_metrics(thread_started=True)
@@ -4182,7 +4723,7 @@ def monitor_loop():
             pair_set = {
                 card["pair"] for card in cards
             } if (price_monitor_enabled or arbitrage_enabled) else set()
-            if active_execution:
+            if active_execution and (price_monitor_enabled or arbitrage_enabled):
                 route_steps = (
                     active_execution.get("route_snapshot") or {}
                 ).get("steps") or []
@@ -4226,7 +4767,9 @@ def monitor_loop():
                     break
                 pair_started = time.perf_counter()
                 try:
-                    bids, asks = fetch_full_orderbook(pair)
+                    bids, asks, fetched = refresh_orderbook(
+                        pair, max_age_seconds=0
+                    )
                     if not bids or not asks:
                         raise ValueError("Стакан пуст")
 
@@ -4399,6 +4942,7 @@ def monitor_loop():
                         created = persist_arbitrage_execution_plan(
                             best, current_config
                         )
+                        arbitrage_execution_wake_event.set()
                         print(
                             "ARBITRAGE AUTO: создана цепочка {}.".format(
                                 created["execution_id"]
@@ -4410,50 +4954,6 @@ def monitor_loop():
                                 type(start_error).__name__
                             )
                         )
-
-            # An active chain continues even when the auto-execution toggle is
-            # switched off; that toggle gates only the creation of new chains.
-            try:
-                active_execution = (
-                    arbitrage_execution_store.get_active_execution()
-                    if arbitrage_execution_store is not None else None
-                )
-                if active_execution:
-                    execution_state = active_execution.get("state")
-                    if active_execution.get("stop_reason") == "user_cancel_requested":
-                        advance_arbitrage_cancellation()
-                    elif execution_state == "created":
-                        advance_arbitrage_plan_persistence()
-                    elif execution_state == "resume_requested":
-                        advance_arbitrage_resume(order_books, arb)
-                    elif execution_state == "preparing_balance":
-                        advance_arbitrage_balance_preparation()
-                    elif execution_state == "placing_order":
-                        advance_arbitrage_placement()
-                    elif (
-                        execution_state == "cancelling_remainder"
-                        and active_execution.get("stop_reason") == "no_new_transactions_timeout"
-                    ):
-                        advance_arbitrage_inactivity_timeout()
-                    elif execution_state == "order_open":
-                        inactivity = advance_arbitrage_inactivity_timeout()
-                        if inactivity.get("reason") == "order_fully_filled":
-                            advance_arbitrage_after_fill(order_books, arb)
-                    elif execution_state == "reconciling":
-                        advance_arbitrage_after_fill(order_books, arb)
-                    elif (
-                        execution_state == "paused"
-                        and active_execution.get("stop_reason") == "actual_fill_reconciliation_failed"
-                    ):
-                        # Retry only reconciliation of persisted transactions.
-                        # This path does not poll or place an exchange order.
-                        advance_arbitrage_after_fill(order_books, arb)
-            except Exception as execution_error:
-                print(
-                    "ARBITRAGE AUTO: ошибка контроллера ({}) — цепочка не повторяет ордер.".format(
-                        type(execution_error).__name__
-                    )
-                )
 
             with lock:
                 monitor_metrics["cycles"] += 1
@@ -4507,7 +5007,6 @@ def monitor_loop():
                 config.get("auto_enabled") or
                 (config.get("arbitrage") or {}).get("enabled") or
                 (config.get("arbitrage") or {}).get("auto_execution_enabled")
-                or active_execution is not None
             ))
         wake_event.wait(interval if active else 1)
 
@@ -4882,8 +5381,10 @@ class BynexHandler(SimpleHTTPRequestHandler):
                         bridge_command_store.apply_ack(
                             command_id, data.get("status"), ack_reason
                         )
+                        arbitrage_execution_wake_event.set()
                     elif kind == "command_status" and isinstance(command_id, str):
                         bridge_command_store.apply_status(command_id, data.get("status"))
+                        arbitrage_execution_wake_event.set()
                     elif kind == "result" and isinstance(command_id, str):
                         stored = bridge_command_store.apply_result(
                             command_id, data.get("status"),
@@ -4891,14 +5392,16 @@ class BynexHandler(SimpleHTTPRequestHandler):
                         )
                         if stored:
                             try:
-                                reconcile_arbitrage_placement_result(
-                                    command_id, data.get("status"),
-                                    result=data.get("result"), error=data.get("error")
-                                )
+                                with arbitrage_execution_lock:
+                                    reconcile_arbitrage_placement_result(
+                                        command_id, data.get("status"),
+                                        result=data.get("result"), error=data.get("error")
+                                    )
                             except (ValueError, sqlite3.Error) as execution_error:
                                 print("ARBITRAGE EXECUTION: результат размещения не согласован ({}).".format(
                                     type(execution_error).__name__
                                 ))
+                            arbitrage_execution_wake_event.set()
                         send_message({
                             "protocol": PROTOCOL_VERSION,
                             "message_id": str(uuid.uuid4()),
@@ -4931,15 +5434,17 @@ class BynexHandler(SimpleHTTPRequestHandler):
                                 )
                                 if stored:
                                     try:
-                                        reconcile_arbitrage_placement_result(
-                                            cached_id, cached_status,
-                                            result=cached_result.get("result"),
-                                            error=cached_result.get("error")
-                                        )
+                                        with arbitrage_execution_lock:
+                                            reconcile_arbitrage_placement_result(
+                                                cached_id, cached_status,
+                                                result=cached_result.get("result"),
+                                                error=cached_result.get("error")
+                                            )
                                     except (ValueError, sqlite3.Error) as execution_error:
                                         print("ARBITRAGE EXECUTION: сохранённый результат не согласован ({}).".format(
                                             type(execution_error).__name__
                                         ))
+                                    arbitrage_execution_wake_event.set()
                                 send_message({
                                     "protocol": PROTOCOL_VERSION,
                                     "message_id": str(uuid.uuid4()),
@@ -5898,7 +6403,7 @@ class BynexHandler(SimpleHTTPRequestHandler):
                     raise ValueError("Уже выполняется другая цепочка или хранилище недоступно")
                 books = []
                 for pair in ("USDT-USD", "SOL-USD", "SOL-USDT"):
-                    bids, asks = fetch_full_orderbook(pair)
+                    bids, asks, _fetched = refresh_orderbook(pair, max_age_seconds=0)
                     if not bids or not asks:
                         raise ValueError("Нет актуального стакана для " + pair)
                     books.append({"pair": pair, "book": {"bids": bids, "asks": asks}})
@@ -6364,13 +6869,15 @@ class BynexHandler(SimpleHTTPRequestHandler):
 
 
 def main():
-    global config, fired_state, monitor_thread, admin_settings, arbitrage_execution_store
+    global config, fired_state, monitor_thread, arbitrage_execution_thread
+    global admin_settings, arbitrage_execution_store
     global orderbook_upstream_semaphore, diagnostic_journal, diagnostic_event_store
     global DIAGNOSTICS_ROLLING, timing_samples, HTTP_DIAGNOSTICS_MAX_ROUTES
     global EXTENSION_ORIGIN, telegram_notification_settings
 
     stop_event.clear()
     wake_event.clear()
+    arbitrage_execution_wake_event.clear()
     init_arbitrage_history_db()
     global bridge_command_store, bridge_ticket_store
     bridge_command_store = BridgeCommandStore(os.path.join(BASE_DIR, "bridge_commands.db"))
@@ -6455,6 +6962,10 @@ def main():
     )
     balance_history.start()
 
+    arbitrage_execution_thread = threading.Thread(
+        target=arbitrage_execution_loop, daemon=True
+    )
+    arbitrage_execution_thread.start()
     monitor_thread = threading.Thread(target=monitor_loop, daemon=True)
     monitor_thread.start()
 
@@ -6475,6 +6986,8 @@ def main():
         print("\nStopping BYNEX Monitor...")
     finally:
         stop_event.set()
+        arbitrage_execution_wake_event.set()
+        wake_event.set()
         if balance_history is not None:
             balance_history.stop()
         server.server_close()
