@@ -113,8 +113,11 @@ class ArbitrageOrderHistoryConfirmationTests(unittest.TestCase):
 
     def test_cancelled_leg_can_be_corrected_by_authoritative_completed_history(self):
         self.store.set_leg_state(
-            self.execution_id, 0, "cancel_requested",
-            facts={"awaiting_order_history_confirmation": True},
+            self.execution_id, 0, "cancelled",
+            facts={
+                "close_confirmation_source": "fresh_open_order_list_provisional",
+                "awaiting_order_history_confirmation": True,
+            },
         )
         self.store.set_execution_state(
             self.execution_id, "cancelling_remainder",
