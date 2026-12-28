@@ -323,6 +323,45 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
             "cancel_requested",
         )
 
+
+    def test_open_order_absence_does_not_finalize_arbitrage_leg_without_history(self):
+        self.store.attach_placement_result(
+            self.execution_id, 0, self.request_id,
+            order_id="5852669117", command_state="completed",
+        )
+        self.store.set_leg_state(self.execution_id, 0, "cancel_requested")
+        self.store.set_execution_state(
+            self.execution_id, "cancelling_remainder",
+            reason="no_new_transactions_timeout", current_leg=0,
+        )
+        bridge_store = Mock()
+        bridge_store.get_order_close_operation.return_value = {
+            "state": "awaiting_verification",
+            "source": "arbitrage",
+            "order_id": "5852669117",
+        }
+        bridge_store.update_order_close_state.return_value = True
+        state = {
+            "open": {}, "pending": {}, "closed": [],
+            "history_records": {}, "updated_at": None,
+        }
+        with patch.object(server, "arbitrage_execution_store", self.store), \\
+             patch.object(server, "bridge_command_store", bridge_store), \\
+             patch.object(server, "orders_state", state), \\
+             patch.object(server, "persist_orders_state"), \\
+             patch.object(server, "retry_order_notifications"):
+            result = server.process_order_transactions(
+                "5852669117", [], open_order_absent=True
+            )
+
+        self.assertTrue(result["close_confirmed"])
+        execution = self.store.get_execution(self.execution_id)
+        self.assertEqual(execution["state"], "cancelling_remainder")
+        self.assertEqual(execution["legs"][0]["state"], "cancel_requested")
+        self.assertTrue(
+            execution["legs"][0]["facts"]["awaiting_order_history_confirmation"]
+        )
+
     def test_rejected_remainder_cancel_pauses_execution(self):
         self.store.attach_placement_result(
             self.execution_id, 0, self.request_id,
