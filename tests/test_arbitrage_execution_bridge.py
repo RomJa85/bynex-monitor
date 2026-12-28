@@ -530,11 +530,11 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
         self.assertEqual(result["executed_amount"], "20")
         self.assertEqual(result["remaining_amount"], "80")
         self.assertEqual(
-            result["final_status"], "Частично исполнен, остаток отменён"
+            result["final_status"], "Ожидает подтверждения истории BYNEX"
         )
         execution = self.store.get_execution(self.execution_id)
-        self.assertEqual(execution["state"], "reconciling")
-        self.assertEqual(execution["legs"][0]["state"], "partially_filled_cancelled")
+        self.assertEqual(execution["state"], "order_open")
+        self.assertEqual(execution["legs"][0]["state"], "order_open")
         self.assertEqual(len(execution["legs"][0]["transactions"]), 1)
 
     def test_arbitrage_cancel_does_not_depend_on_cached_open_order(self):
@@ -582,6 +582,29 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
 
         self.assertTrue(result["close_confirmed"])
         execution = self.store.get_execution(self.execution_id)
+        self.assertEqual(execution["state"], "cancelling_remainder")
+        self.assertEqual(execution["legs"][0]["state"], "cancel_requested")
+        self.assertTrue(
+            execution["legs"][0]["facts"]["awaiting_order_history_confirmation"]
+        )
+
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.dict(server.orders_state, {
+                 "open": {}, "pending": {}, "closed": [],
+                 "history_records": {}, "updated_at": None,
+             }, clear=False), \
+             patch.object(server, "persist_orders_state"), \
+             patch.object(server, "retry_order_notifications"):
+            server.process_order_history("Bynex", "canceled", {
+                "order": {
+                    "id": "5852669117", "amount": "100", "rest": "100",
+                    "executionPercent": "0", "currencyPair": "USDT-BYN",
+                    "orderType": "sellLimitOrder", "price": "3.00",
+                },
+                "sum": "0", "closeDate": "2026-12-28T18:00:00Z",
+            })
+
+        execution = self.store.get_execution(self.execution_id)
         self.assertEqual(execution["state"], "failed")
         self.assertEqual(execution["result_status"], "Неуспех")
         self.assertEqual(execution["stop_reason"], "order_cancelled_without_fills")
@@ -626,7 +649,27 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
              patch.object(server, "bridge_command_store", Mock()):
             state = server.advance_arbitrage_inactivity_timeout()
 
-        self.assertEqual(state["reason"], "order_cancelled_without_fills")
+        self.assertEqual(state["reason"], "waiting_for_order_history_confirmation")
+        execution = self.store.get_execution(self.execution_id)
+        self.assertEqual(execution["state"], "paused")
+        self.assertEqual(execution["stop_reason"], "awaiting_order_history_confirmation")
+
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.dict(server.orders_state, {
+                 "open": {}, "pending": {}, "closed": [],
+                 "history_records": {}, "updated_at": None,
+             }, clear=False), \
+             patch.object(server, "persist_orders_state"), \
+             patch.object(server, "retry_order_notifications"):
+            server.process_order_history("Bynex", "canceled", {
+                "order": {
+                    "id": "5852669117", "amount": "100", "rest": "100",
+                    "executionPercent": "0", "currencyPair": "USDT-BYN",
+                    "orderType": "sellLimitOrder", "price": "3.00",
+                },
+                "sum": "0", "closeDate": "2026-12-28T18:00:00Z",
+            })
+
         execution = self.store.get_execution(self.execution_id)
         self.assertEqual(execution["state"], "failed")
         self.assertEqual(execution["stop_reason"], "order_cancelled_without_fills")
@@ -1913,6 +1956,27 @@ class ArbitrageExecutionBridgeReconciliationTests(unittest.TestCase):
             )
 
         self.assertTrue(result["close_confirmed"])
+        execution = self.store.get_execution(self.execution_id)
+        self.assertEqual(execution["state"], "cancelling_remainder")
+        self.assertEqual(execution["stop_reason"], "user_cancel_requested")
+        self.assertEqual(execution["legs"][0]["state"], "cancel_requested")
+
+        with patch.object(server, "arbitrage_execution_store", self.store), \
+             patch.dict(server.orders_state, {
+                 "open": {}, "pending": {}, "closed": [],
+                 "history_records": {}, "updated_at": None,
+             }, clear=False), \
+             patch.object(server, "persist_orders_state"), \
+             patch.object(server, "retry_order_notifications"):
+            server.process_order_history("Bynex", "canceled", {
+                "order": {
+                    "id": "5852669232", "amount": "100", "rest": "100",
+                    "executionPercent": "0", "currencyPair": "USDT-BYN",
+                    "orderType": "sellLimitOrder", "price": "3.00",
+                },
+                "sum": "0", "closeDate": "2026-12-28T18:00:00Z",
+            })
+
         execution = self.store.get_execution(self.execution_id)
         self.assertEqual(execution["state"], "failed")
         self.assertEqual(execution["stop_reason"], "user_cancelled")
