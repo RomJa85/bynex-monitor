@@ -1469,72 +1469,34 @@
                 };
             }
 
-            // Manual placement keeps its open-order snapshot refresh, while
-            // the exchange ID itself is already known from the POST response.
-            setCommandStage(command, "POST успешен; обновление списка открытых ордеров");
-            let found = false;
-            let verificationError = null;
-            try {
-                for (let attempt = 0; attempt < 3 && !found; attempt += 1) {
-                    if (attempt > 0) {
-                        await new Promise(resolve => setTimeout(resolve, 400));
-                    }
-                    const listResult = await fetchTextWithTimeout(
-                        "https://bynex.io/trading/ru/api/order/list/trading?page=1&pageSize=25&status=confirmed&status=notConfirmed",
-                        {
-                            method: "GET",
-                            headers: {
-                                "Accept": "application/json, text/plain, */*",
-                                "Authorization": "Bearer " + token
-                            },
-                            referrer: "https://bynex.io/trading/ru/wallets",
-                            mode: "cors",
-                            credentials: "include",
-                            cache: "no-store"
-                        },
-                        10000,
-                        "open_orders"
-                    );
-                    const listResponse = listResult.response;
-                    if (!listResponse.ok) throw new Error("open_orders_http_" + listResponse.status);
-                    let listPayload;
-                    try { listPayload = JSON.parse(listResult.text); }
-                    catch { throw new Error("invalid_open_orders_json"); }
-                    const openOrders = extractOrderList(listPayload);
-                    if (openOrders === null) throw new Error("invalid_open_orders_response");
-                    found = openOrders.some(item => String(item?.id ?? "") === orderId);
-                }
-            } catch (error) {
-                verificationError = String(error?.message || error).slice(0, 250);
-            }
-
-            if (found) {
+            // Manual placement also trusts the ID returned by BYNEX. Refresh
+            // the regular order snapshot for the UI, but do not try to prove the
+            // ID by searching the open list: a fast fill may already be closed.
+            if (!serverTriggered) {
+                setCommandStage(command, "ID получен; обновление снимка ордеров");
                 try {
                     await pollOrders();
                 } catch (error) {
                     bridgeLogger.warn(
-                        "Ордер найден в открытых ордерах, но снимок не обновлён:",
+                        "ID ордера получен BYNEX, но снимок ордеров не обновлён:",
                         error?.message || String(error)
                     );
                 }
+            } else {
+                setCommandStage(command, "BYNEX вернул ID; ожидание проверки истории исполнения");
             }
-
-            setCommandStage(command, found ? "Ордер найден в открытых ордерах" : "ID получен; ордер не найден в открытом списке");
             return {
                 ok: true,
                 started_at: startedAt,
                 duration_ms: Math.max(0, Math.round(performance.now() - started)),
                 result: {
-                    // Never discard a valid ID because a later open-order
-                    // snapshot did not contain it (it may already be closed).
                     outcome: "confirmed",
                     order_id: orderId,
                     pair,
                     side: params.side,
                     amount: baseAmountText,
                     price: String(price),
-                    open_order_found: found,
-                    verification_error: verificationError
+                    confirmation_source: "bynex_placement_response"
                 }
             };
         }
