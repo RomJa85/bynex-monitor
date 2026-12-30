@@ -3,9 +3,9 @@
 
     const INSTANCE_KEY = "__bynexMonitorBridgeInstance";
     const BALANCE_SELECTOR =
-        '[data-testid="wallets.page_h3_total_balance_visibility_visibility"]';
+        '[data-testid="wallet-page-header_h3_if_balancevisible_totalbalance_scale"]';
     const CURRENCY_SELECTOR =
-        '[data-testid="wallets.page_app-drop_currencylabel_wallet_currency_id"] app-drop-label';
+        '[data-testid="wallet-page-header_app-drop-label_currencylabel"]';
 
     const ALLOWED_CURRENCIES = new Set(["BYN", "USD", "BTC"]);
     const DEFAULT_BRIDGE_CONFIG = {
@@ -191,8 +191,7 @@
         const currencyElement = document.querySelector(CURRENCY_SELECTOR);
         if (!balanceElement || !currencyElement) return null;
 
-        const paragraphs = balanceElement.querySelectorAll("p");
-        const rawBalance = paragraphs[1]?.innerText?.trim();
+        const rawBalance = balanceElement.innerText?.trim();
         const currency = currencyElement.innerText.trim().toUpperCase();
 
         if (!rawBalance || !ALLOWED_CURRENCIES.has(currency)) return null;
