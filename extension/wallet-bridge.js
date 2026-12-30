@@ -3,9 +3,9 @@
 
     const INSTANCE_KEY = "__bynexMonitorBridgeInstance";
     const BALANCE_SELECTOR =
-        '[data-testid="wallets.page_h3_total_balance_visibility_visibility"]';
+        '[data-testid="wallet-page-header_h3_if_balancevisible_totalbalance_scale"]';
     const CURRENCY_SELECTOR =
-        '[data-testid="wallets.page_app-drop_currencylabel_wallet_currency_id"] app-drop-label';
+        '[data-testid="wallet-page-header_app-drop-label_currencylabel"]';
 
     const ALLOWED_CURRENCIES = new Set(["BYN", "USD", "BTC"]);
     const DEFAULT_BRIDGE_CONFIG = {
@@ -80,6 +80,27 @@
         error: (...args) => timestampedConsole("error", ...args)
     };
 
+    function getBynexToken() {
+        const rawAuthData = localStorage.getItem("bynex_token");
+        if (typeof rawAuthData !== "string" || !rawAuthData.trim()) return "";
+
+        const value = rawAuthData.trim();
+
+        // Новый формат BYNEX: UUID хранится непосредственно в localStorage.
+        // Старый формат Bridge: JSON-объект с полем token.
+        if (value.startsWith("{")) {
+            try {
+                const authData = JSON.parse(value);
+                return typeof authData?.token === "string"
+                    ? authData.token.trim()
+                    : "";
+            } catch {
+                return "";
+            }
+        }
+
+        return value;
+    }
 
     const historyJournal = globalThis.BynexHistoryJournal.createHistoryJournal({
         storage: chrome.storage.local,
@@ -191,8 +212,7 @@
         const currencyElement = document.querySelector(CURRENCY_SELECTOR);
         if (!balanceElement || !currencyElement) return null;
 
-        const paragraphs = balanceElement.querySelectorAll("p");
-        const rawBalance = paragraphs[1]?.innerText?.trim();
+        const rawBalance = balanceElement.innerText?.trim();
         const currency = currencyElement.innerText.trim().toUpperCase();
 
         if (!rawBalance || !ALLOWED_CURRENCIES.has(currency)) return null;
@@ -265,22 +285,7 @@
         if (!activeInstance || activeInstance.stopped || !activeInstance.apiUrl) return;
 
         try {
-            const rawAuthData = localStorage.getItem("bynex_token");
-            if (!rawAuthData) {
-                await sendConnectionDiagnostic({ page_present: true, api_check: true, auth_state: "no_token", api_ok: false, api_status: null });
-                return;
-            }
-
-            let authData;
-            try {
-                authData = JSON.parse(rawAuthData);
-            } catch {
-                log("Расширенный баланс: некорректный формат авторизации.");
-                await sendConnectionDiagnostic({ page_present: true, api_check: true, auth_state: "invalid_token_data", api_ok: false, api_status: null });
-                return;
-            }
-
-            const token = typeof authData?.token === "string" ? authData.token : "";
+            const token = getBynexToken();
             if (!token) {
                 await sendConnectionDiagnostic({ page_present: true, api_check: true, auth_state: "no_token", api_ok: false, api_status: null });
                 return;
@@ -884,16 +889,8 @@
                     filled_amount_before: state.filled_amount || "0",
                     remaining_amount_before: state.remaining_amount || state.requested_amount || null
                 };
-                const rawAuthData = localStorage.getItem("bynex_token");
-                if (!rawAuthData) throw new Error("BYNEX token недоступен для проверки арбитражного ордера");
-                let authData;
-                try {
-                    authData = JSON.parse(rawAuthData);
-                } catch {
-                    throw new Error("Не удалось прочитать BYNEX token");
-                }
-                const token = typeof authData?.token === "string" ? authData.token : "";
-                if (!token) throw new Error("BYNEX token отсутствует");
+                const token = getBynexToken();
+                if (!token) throw new Error("BYNEX token недоступен для проверки арбитражного ордера");
                 if (instance !== activeInstance || activeInstance.stopped) return;
                 const transactionEndpoint = new URL(activeInstance.apiUrl);
                 transactionEndpoint.pathname = transactionEndpoint.pathname.replace(
@@ -987,15 +984,7 @@
         activeInstance.lastOrdersPollAt = pollStartedAt;
         activeInstance.ordersPolling = true;
         try {
-            const rawAuthData = localStorage.getItem("bynex_token");
-            if (!rawAuthData) return;
-            let authData;
-            try {
-                authData = JSON.parse(rawAuthData);
-            } catch {
-                return;
-            }
-            const token = typeof authData?.token === "string" ? authData.token : "";
+            const token = getBynexToken();
             if (!token) return;
 
             const sourceOrders = [];
@@ -1243,13 +1232,7 @@
                 return { ok: false, error: "bridge_not_running" };
             }
             setCommandStage(command, "Проверка авторизации BYNEX");
-            let authData;
-            try {
-                authData = JSON.parse(localStorage.getItem("bynex_token") || "null");
-            } catch {
-                return { ok: false, error: "invalid_auth_data" };
-            }
-            const token = typeof authData?.token === "string" ? authData.token : "";
+            const token = getBynexToken();
             if (!token) return { ok: false, error: "auth_token_unavailable" };
 
             const [base, quote] = pairParts;
@@ -1519,13 +1502,7 @@
         }
 
         setCommandStage(command, "Проверка авторизации BYNEX для отмены");
-        let authData;
-        try {
-            authData = JSON.parse(localStorage.getItem("bynex_token") || "null");
-        } catch {
-            return { ok: false, error: "invalid_auth_data" };
-        }
-        const token = typeof authData?.token === "string" ? authData.token : "";
+        const token = getBynexToken();
         if (!token) return { ok: false, error: "auth_token_unavailable" };
 
         const orderId = command.params.order_id;
